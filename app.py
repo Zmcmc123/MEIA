@@ -83,6 +83,7 @@ from meia.sidebar import (
 )
 from meia.view import render_2d
 from meia.viewer import atom_viewer, create_3d_figure
+from meia.surface_controls import render_surface_controls, session_surface
 from meia.view_state import (
     AppliedViewState,
     ViewerEventError,
@@ -136,6 +137,7 @@ LOCALE_DRAFT_SNAPSHOT_KEY = "meia_locale_draft_snapshot"
 LOCALE_DRAFT_PREFIXES = (
     "meia_atom_cell_",
     "meia_bond_form_",
+    "meia_surface_",
     "meia_cell_periodic_",
     "meia_atom_selection_",
     "meia_export_form_",
@@ -232,6 +234,7 @@ def _read_uploaded_structure(uploaded) -> tuple[bytes, Atoms]:
 
 
 RESET_WIDGET_PREFIXES = (
+    "meia_surface_",
     "meia_atom_cell_",
     "meia_bond_form_",
     "meia_cell_periodic_",
@@ -275,6 +278,7 @@ def _clear_buffered_visual_widgets() -> None:
         "meia_view_form_",
         "meia_atom_cell_",
         "meia_bond_form_",
+        "meia_surface_",
         "meia_cell_periodic_",
         "meia_atom_selection_",
         "meia_export_form_",
@@ -368,6 +372,7 @@ def _resolve_cached_render_context(
         state,
         topology,
         structure_id=active.structure_id,
+        surface_builder=lambda atoms, settings: session_surface(active, settings),
     )
 
 
@@ -1002,7 +1007,19 @@ def main() -> None:
             count=len(atoms),
         )
     )
+    surface_state = render_surface_controls(active, visual_state, i18n)
+    if surface_state is not visual_state:
+        visual_state = surface_state
+        store_visual_state(st.session_state, visual_state)
     render_context = _resolve_cached_render_context(active, visual_state)
+    if render_context.surface is not None:
+        surface = render_context.surface
+        if visual_state.surface.mode == "density":
+            st.caption(i18n.text("surface.density_status", count=len(surface.indices),
+                                 coverage=f"{surface.coverage:.1%}"))
+        else:
+            st.caption(i18n.text("surface.fit_status", count=len(surface.indices),
+                                 residual=f"{surface.max_residual:.2g}"))
     diagnostic_notice = _periodic_diagnostic_notice(render_context, i18n)
     if diagnostic_notice is not None:
         st.warning(diagnostic_notice)

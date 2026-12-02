@@ -1113,6 +1113,7 @@ def test_app_renderers_keep_one_context_and_fixed_interaction_caption(
         "_reset_visual_state_for_structure",
         lambda *_args, **_kwargs: state,
     )
+    monkeypatch.setattr(app_module, "render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr(app_module, "_render_json_imports", lambda *_args: None)
     monkeypatch.setattr(
         app_module,
@@ -1257,6 +1258,7 @@ def _run_main_with_preview_policy(
         "_reset_visual_state_for_structure",
         lambda *_args, **_kwargs: state,
     )
+    monkeypatch.setattr(app_module, "render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr(app_module, "_render_json_imports", lambda *_args: None)
     monkeypatch.setattr(
         app_module,
@@ -1767,6 +1769,7 @@ def test_loaded_app_sidebar_order_and_downloads_are_complete():
 
     assert not app.exception
     assert [expander.label for expander in app.expander] == [
+        "气液界面曲面",
         "📁 文件",
         "原子",
         "化学键",

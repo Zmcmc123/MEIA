@@ -8,6 +8,8 @@ from hashlib import sha256
 import numpy as np
 from ase import Atoms
 
+from .interface_surface import build_surface
+
 from .atom_styles import (
     AtomHydrogenBondOverride,
     HiddenAtom,
@@ -253,6 +255,7 @@ def compose_render_context(
     topology: RenderTopology,
     *,
     structure_id: str | None = None,
+    surface_builder=build_surface,
 ) -> RenderContext:
     """Apply cheap visual state to a validated topology result."""
     if not isinstance(topology, RenderTopology):
@@ -293,6 +296,8 @@ def compose_render_context(
         else ()
     )
     return RenderContext(
+        surface_settings=state.surface,
+        surface=surface_builder(atoms, state.surface),
         config=_render_config(atoms, state, bonds, cell_periodic),
         bond_settings=bond_settings,
         bond_resolution=topology.bond_resolution,

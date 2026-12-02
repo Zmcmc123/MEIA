@@ -21,6 +21,8 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 - Import and export style presets and workspace snapshots, or batch-render multiple structures.
 - Export SVG, PNG, and PDF; SVG preserves editable groups.
 
+The gas–liquid interface panel can render a number-density isosurface or interpolate through selected atoms. Both modes support 3D preview and projected figure export.
+
 ## Download the project without Git
 
 1. On the GitHub repository page, click the green **Code** button and select **Download ZIP**.

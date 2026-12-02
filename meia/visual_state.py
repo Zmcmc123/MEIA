@@ -37,6 +37,7 @@ from .hydrogen_bonds import (
     HydrogenBondSettings,
 )
 from .i18n import LocalizedError
+from .interface_surface import InterfaceSurface, SurfaceSettings
 from .periodic_display import (
     CellPeriodicSettings,
     PeriodicDisplay,
@@ -244,6 +245,8 @@ class VisualizationState:
         default_factory=AtomSelectionSettings
     )
 
+    surface: SurfaceSettings = field(default_factory=SurfaceSettings)
+
 
 @dataclass(frozen=True)
 class RenderContext:
@@ -256,6 +259,8 @@ class RenderContext:
     periodic_display: PeriodicDisplay
     hydrogen_bonds: tuple[DisplayHydrogenBond, ...]
     hidden_atom_indices: frozenset[int]
+    surface_settings: SurfaceSettings = field(default_factory=SurfaceSettings)
+    surface: InterfaceSurface | None = None
 
 
 def _generated_pair_rule(

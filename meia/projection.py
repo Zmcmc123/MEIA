@@ -53,6 +53,7 @@ class ProjectionResult:
     cell_vectors_projected: object = None  # (3, 3) 旋转缩放后的晶胞向量
     outline_colors: list | None = None  # (N,) 每个原子的描边色
     color_strengths: np.ndarray | None = None  # (N,) 绝对色彩强度
+    offset: np.ndarray | None = None  # Projected origin offset in drawing units.
 
     @property
     def natoms(self) -> int:
@@ -79,6 +80,7 @@ def project_periodic_display(
     display: PeriodicDisplay,
     config: RenderConfig,
     hidden_atom_indices: frozenset[int],
+    surface_bounds=None,
 ) -> ProjectionResult:
     """投影统一周期显示模型，并按原始原子身份应用样式与隐藏过滤。
 
@@ -200,6 +202,11 @@ def project_periodic_display(
         bounds_min.append(cell_vertices_rotated.min(0))
         bounds_max.append(cell_vertices_rotated.max(0))
 
+    if surface_bounds is not None and len(surface_bounds):
+        rotated = surface_bounds @ rotation_matrix
+        bounds_min.append(rotated.min(axis=0))
+        bounds_max.append(rotated.max(axis=0))
+
     if bounds_min:
         X1 = np.min(np.vstack(bounds_min), axis=0)
         X2 = np.max(np.vstack(bounds_max), axis=0)
@@ -256,6 +263,7 @@ def project_periodic_display(
         numbers=numbers,
         scale=scale,
         width=w,
+        offset=offset,
         height=h,
         rotation_matrix=rotation_matrix,
         cell_vertices_2d=cell_vertices_2d,

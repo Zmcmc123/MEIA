@@ -75,11 +75,15 @@ def render_2d(
         bond_stroke_width=bond_settings.style.stroke_width,
         bond_stroke_color=bond_settings.style.stroke_color,
     )
+    surface = render_context.surface if render_context is not None else None
+    settings = render_context.surface_settings if surface is not None else None
+    bounds = surface.vertices if surface is not None and settings.enabled else None
     proj = project_periodic_display(
         atoms,
         periodic_display,
         effective_config,
         hidden_atom_indices,
+        surface_bounds=bounds,
     )
     bond_geoms = compute_bond_geometries(
         periodic_display.bond_instances,
@@ -97,5 +101,7 @@ def render_2d(
         fig=fig,
         ax=ax,
         hydrogen_bond_geoms=hydrogen_bond_geoms,
+        surface=surface,
+        surface_settings=settings,
     )
     return fig
