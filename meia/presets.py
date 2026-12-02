@@ -1301,7 +1301,11 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         structure = _parse_structure(root["structure"])
         surface = SurfaceSettings()
         if "interface_surface" in root:
-            fields = dict(_object(root["interface_surface"], "interface_surface", set(asdict(surface))))
+            raw_surface = root["interface_surface"]
+            # Older snapshots predate the optional SVG detail setting.
+            if isinstance(raw_surface, Mapping):
+                raw_surface = {"svg_detail": surface.svg_detail, **raw_surface}
+            fields = dict(_object(raw_surface, "interface_surface", set(asdict(surface))))
             fields["indices"] = tuple(_array(fields["indices"], "interface_surface.indices"))
             surface = SurfaceSettings(**fields)
         return WorkspaceSnapshot(

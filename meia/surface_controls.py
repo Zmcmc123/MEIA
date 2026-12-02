@@ -81,6 +81,10 @@ def render_surface_controls(active, state, i18n):
             else:
                 length = st.number_input(t("surface.length"), .5, 8., length, .1, key=_PREFIX+"length")
             opacity = st.slider(t("surface.opacity"), .05, 1., current.opacity, .01, key=_PREFIX+"opacity")
+            details = ("editable", "fine", "original")
+            detail = st.selectbox(t("surface.svg_detail"), details, index=details.index(current.svg_detail),
+                                  format_func=lambda value: t("surface.svg_" + value),
+                                  help=t("surface.svg_help"), key=_PREFIX+"svg_detail")
             mark = st.checkbox(t("surface.mark"), current.mark if mode == current.mode else mode == "fit",
                                key=_PREFIX+"mark_"+mode)
             submitted = st.form_submit_button(t("surface.apply"))
@@ -89,7 +93,7 @@ def render_surface_controls(active, state, i18n):
                 indices = parse_indices(text, len(active.atoms)) if group == "custom" and text.strip() else ()
                 settings = SurfaceSettings(enabled=enabled, mode=mode, group=group, indices=indices,
                                            sigma=sigma, threshold=threshold, offset=offset,
-                                           length=length, opacity=opacity, mark=mark)
+                                           length=length, opacity=opacity, mark=mark, svg_detail=detail)
                 session_surface(active, settings)
                 return replace(state, surface=settings)
             except (TypeError, ValueError) as exc:

@@ -9,7 +9,7 @@ from ase import Atoms
 
 from meia.export import export_figure
 from meia.i18n import I18n, LocalizedError
-from meia.interface_surface import SurfaceSettings, build_surface
+from meia.interface_surface import SurfaceSettings, _grid_mesh, _simplified_mesh, build_surface
 from meia.presets import PresetError, load_default_style, parse_preset, workspace_snapshot_to_json
 from meia.preview_state import PreviewKey
 from meia.surface_controls import parse_indices
@@ -54,8 +54,9 @@ def test_fit_anchors_are_mesh_vertices_and_outer_water_excludes_bulk():
     assert set(surface.indices) == set(range(18, 27))
     assert surface.max_residual < 1e-6
     for i in surface.indices:
-        delta = (surface.vertices-atoms.positions[i]) / atoms.cell.lengths()
-        assert np.any(np.linalg.norm(delta-np.round(delta), axis=1)<1e-6)
+        for mesh in (surface, surface.svg_mesh):
+            delta = (mesh.vertices - atoms.positions[i]) / atoms.cell.lengths()
+            assert np.any(np.linalg.norm(delta - np.round(delta), axis=1) < 1e-6)
     assert parse_indices("3, 1–2 3", 4) == (0, 1, 2)
     with pytest.raises(LocalizedError):
         parse_indices("1-99999", 4)
@@ -76,11 +77,13 @@ def test_roundtrip_preview_key_and_shared_mesh_export():
     atoms = slab()
     style = load_default_style().style
     state = VisualizationState(style=style, surface=SurfaceSettings(
-        enabled=True, mode="fit", group="custom", indices=(18, 21, 25, 26), mark=True, opacity=.63,
+        enabled=True, mode="fit", group="custom", indices=(18, 21, 25, 26), mark=True, opacity=.63, svg_detail="fine",
     ))
     snapshot = build_workspace_snapshot(atoms, "slab.xyz", state, "surface", "0.11.0")
     payload = json.loads(workspace_snapshot_to_json(snapshot))
     assert parse_preset(json.dumps(payload)).state.surface == state.surface
+    del payload["interface_surface"]["svg_detail"]
+    assert parse_preset(json.dumps(payload)).state.surface == replace(state.surface, svg_detail="editable")
     payload["interface_surface"]["unknown"] = True
     with pytest.raises(PresetError):
         parse_preset(json.dumps(payload))
@@ -101,3 +104,49 @@ def test_roundtrip_preview_key_and_shared_mesh_export():
         assert len([n for n in root.iter() if n.get("id","").startswith("surface_marker_")]) == 4
     finally:
         plt.close(fig)
+
+
+def test_editable_svg_reduces_paths_and_keeps_atom_depth_order():
+    atoms = slab()
+    state = VisualizationState(style=load_default_style().style, surface=SurfaceSettings(enabled=True, sigma=1.5))
+    ctx = resolve_render_context(atoms, state)
+    fig = render_2d(atoms, ctx.config, render_context=ctx)
+    try:
+        root = ET.fromstring(export_figure(fig, "svg", ctx.config))
+        groups = [node for node in root.iter() if node.get("id", "").startswith("meia-interface-surface-")]
+        paths = [path for group in groups for path in group.findall(".//{*}path")]
+        assert 0 < len(paths) <= 1000
+        assert len(paths) < len(ctx.surface.faces) / 5
+        visible = [c for c in fig.axes[0].collections if c.get_visible()]
+        assert sum(len(c.get_paths()) for c in visible) == len(ctx.surface.faces)
+        ids = [node.get("id", "") for node in root.iter()]
+        atoms_in_order = [i for i, gid in enumerate(ids) if gid.startswith("atom_")]
+        surfaces_in_order = [i for i, gid in enumerate(ids) if gid.startswith("meia-interface-surface-")]
+        assert min(atoms_in_order) < max(surfaces_in_order)
+        assert max(atoms_in_order) > min(surfaces_in_order)
+    finally:
+        plt.close(fig)
+
+
+def test_svg_mesh_preserves_holes_and_offers_original_resolution():
+    from matplotlib.tri import Triangulation
+
+    axis = np.arange(45.)
+    height = np.ones((45, 45))
+    height[6:15, 18:26] = np.nan
+    height[8, 17] = np.nan
+    height[20:24, :6] = np.nan
+    full = _grid_mesh(axis, axis, height, np.eye(3))
+    editable = _simplified_mesh(axis, axis, height, np.eye(3), 18, None)
+    fine = _simplified_mesh(axis, axis, height, np.eye(3), 36, None)
+    assert len(editable.faces) < len(fine.faces) < len(full.faces)
+    # Probe both triangles in every original cell, including all hole edges.
+    x, y = np.meshgrid(axis[:-1], axis[:-1])
+    def covered(mesh):
+        triangulation = Triangulation(*mesh.vertices[:, :2].T, triangles=mesh.faces)
+        finder = triangulation.get_trifinder()
+        return [(finder(x + dx, y + dy) >= 0) for dx, dy in ((.7, .3), (.3, .7))]
+    np.testing.assert_array_equal(covered(editable), covered(full))
+    np.testing.assert_array_equal(covered(fine), covered(full))
+    original = build_surface(slab(), SurfaceSettings(enabled=True, svg_detail="original"))
+    assert original.svg_mesh is None

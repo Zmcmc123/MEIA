@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 from ase.neighborlist import neighbor_list
+from matplotlib.tri import Triangulation
 
 from .i18n import LocalizedError
 
@@ -25,11 +26,14 @@ class SurfaceSettings:
     length: float = 3.0
     opacity: float = 0.51
     mark: bool = False
+    svg_detail: str = "editable"
 
     def __post_init__(self):
         if type(self.enabled) is not bool or type(self.mark) is not bool:
             raise _error("invalid")
         if self.mode not in ("density", "fit") or self.group not in ("water", "outer", "custom"):
+            raise _error("invalid")
+        if self.svg_detail not in ("editable", "fine", "original"):
             raise _error("invalid")
         for name, low, high in (("sigma", 1, 5), ("threshold", .001, .08),
                                 ("offset", -6, 6), ("length", .5, 8), ("opacity", .05, 1)):
@@ -44,13 +48,18 @@ class SurfaceSettings:
 
 
 @dataclass(frozen=True)
-class InterfaceSurface:
+class SurfaceMesh:
     vertices: np.ndarray
     faces: np.ndarray
     colors: np.ndarray
+
+
+@dataclass(frozen=True)
+class InterfaceSurface(SurfaceMesh):
     indices: tuple[int, ...]
     coverage: float
     max_residual: float | None
+    svg_mesh: SurfaceMesh | None = None
 
 
 def _water_indices(atoms):
@@ -193,12 +202,63 @@ def build_surface(atoms, settings):
     else:
         x, y, h = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold)
         h += settings.offset
+    mesh = _grid_mesh(x, y, h, basis)
+    svg_mesh = None
+    if settings.svg_detail != "original" and len(mesh.faces):
+        intervals = 18 if settings.svg_detail == "editable" else 36
+        sites = points[:, :2] if settings.mode == "fit" else None
+        svg_mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
+    return InterfaceSurface(mesh.vertices, mesh.faces, mesh.colors, tuple(map(int, indices)),
+                            float(np.isfinite(h).mean()), residual, svg_mesh)
+
+
+def _sample_axis(axis, transitions, spacing):
+    # Keep both endpoints of every mask change so that holes keep their boundary.
+    edges = np.flatnonzero(transitions)
+    count = min(len(axis) - 1, math.ceil(axis[-1] / spacing))
+    targets = np.linspace(0, axis[-1], count + 1)
+    midpoints = (axis[:-1] + axis[1:]) / 2
+    return np.unique(np.r_[np.searchsorted(midpoints, targets), edges, edges + 1])
+
+
+def _simplified_mesh(x, y, h, basis, intervals, sites):
+    valid = np.isfinite(h)
+    spacing = max(x[-1], y[-1]) / intervals
+    cols = _sample_axis(x, np.any(valid[:, 1:] != valid[:, :-1], axis=0), spacing)
+    rows = _sample_axis(y, np.any(valid[1:] != valid[:-1], axis=1), spacing)
+    if len(cols) == len(x) and len(rows) == len(y):
+        return None
+    if sites is None:
+        return _grid_mesh(x[cols], y[rows], h[np.ix_(rows, cols)], basis)
+
+    # Add individual fit sites without multiplying all their x and y coordinates.
+    row_grid, col_grid = np.meshgrid(rows, cols, indexing="ij")
+    grid_ids = row_grid.ravel() * len(x) + col_grid.ravel()
+    site_ids = np.searchsorted(y, sites[:, 1]) * len(x) + np.searchsorted(x, sites[:, 0])
+    row, col = np.divmod(np.union1d(grid_ids, site_ids), len(x))
+    vertices = np.column_stack((x[col], y[row], h[row, col]))
+    try:
+        faces = Triangulation(vertices[:, 0], vertices[:, 1]).triangles
+    except RuntimeError:
+        # A degenerate triangulation can still use the original structured grid.
+        return None
+    # Very close sites may be treated as coincident by the triangulator.
+    if len(np.unique(faces)) != len(vertices):
+        return None
+    return _shade_mesh(vertices, faces, basis)
+
+
+def _grid_mesh(x, y, h, basis):
     xx, yy = np.meshgrid(x, y)
     vertices = np.column_stack((xx.ravel(), yy.ravel(), h.ravel()))
     idx = np.arange(h.size).reshape(h.shape)
     p, q, r, s = (idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1])
     faces = np.concatenate([np.stack(tri, axis=-1).reshape(-1, 3) for tri in ((p,q,r), (p,r,s))])
     faces = faces[np.isfinite(vertices[faces, 2]).all(axis=1)]
+    return _shade_mesh(vertices, faces, basis)
+
+
+def _shade_mesh(vertices, faces, basis):
     triangles = vertices[faces]
     normals = np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0])
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-25)
@@ -206,5 +266,4 @@ def build_surface(atoms, settings):
     dark, pale = np.array([105, 126, 193]), np.array([215, 223, 247])
     colors = (dark + light[:, None]*(pale-dark)) / 255
     used, remap = np.unique(faces.ravel(), return_inverse=True)
-    return InterfaceSurface(vertices[used] @ basis, remap.reshape(-1, 3), colors, tuple(map(int, indices)),
-                            float(np.isfinite(h).mean()), residual)
+    return SurfaceMesh(vertices[used] @ basis, remap.reshape(-1, 3), colors)

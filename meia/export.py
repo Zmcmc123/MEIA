@@ -5,6 +5,7 @@
 """
 
 import io
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Mapping, Optional
 from xml.etree import ElementTree as ET
@@ -237,12 +238,18 @@ def _export_figure_unchecked(
 
     if format == "svg":
         buf = io.BytesIO()
-        fig.savefig(
-            buf,
-            format="svg",
-            bbox_inches="tight",
-            transparent=config.transparent,
-        )
+        full_layers, svg_layers = getattr(fig, "_meia_svg_surface_layers", ((), ()))
+        with ExitStack() as restore:
+            for layers, visible in ((full_layers, False), (svg_layers, True)):
+                for layer in layers:
+                    restore.callback(layer.set_visible, layer.get_visible())
+                    layer.set_visible(visible)
+            fig.savefig(
+                buf,
+                format="svg",
+                bbox_inches="tight",
+                transparent=config.transparent,
+            )
         data = postprocess_meia_svg(
             buf.getvalue(),
             getattr(fig, "_meia_bond_manifest", None),
