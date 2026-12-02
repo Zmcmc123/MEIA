@@ -702,6 +702,11 @@ def _render_global_forms(
                     )
                     store_visual_state(st.session_state, visual_state)
 
+            surface_state = render_surface_controls(active, visual_state, i18n)
+            if surface_state is not visual_state:
+                visual_state = surface_state
+                store_visual_state(st.session_state, visual_state)
+
         with st.expander(i18n.text("sidebar.export"), expanded=False):
             submitted_export = render_export_form(visual_state.style.export, i18n)
             if submitted_export is not None:
@@ -1007,10 +1012,6 @@ def main() -> None:
             count=len(atoms),
         )
     )
-    surface_state = render_surface_controls(active, visual_state, i18n)
-    if surface_state is not visual_state:
-        visual_state = surface_state
-        store_visual_state(st.session_state, visual_state)
     render_context = _resolve_cached_render_context(active, visual_state)
     if render_context.surface is not None:
         surface = render_context.surface

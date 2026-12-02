@@ -1113,7 +1113,6 @@ def test_app_renderers_keep_one_context_and_fixed_interaction_caption(
         "_reset_visual_state_for_structure",
         lambda *_args, **_kwargs: state,
     )
-    monkeypatch.setattr(app_module, "render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr(app_module, "_render_json_imports", lambda *_args: None)
     monkeypatch.setattr(
         app_module,
@@ -1258,7 +1257,6 @@ def _run_main_with_preview_policy(
         "_reset_visual_state_for_structure",
         lambda *_args, **_kwargs: state,
     )
-    monkeypatch.setattr(app_module, "render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr(app_module, "_render_json_imports", lambda *_args: None)
     monkeypatch.setattr(
         app_module,
@@ -1768,15 +1766,16 @@ def test_loaded_app_sidebar_order_and_downloads_are_complete():
     app.run(timeout=30)
 
     assert not app.exception
-    assert [expander.label for expander in app.expander] == [
-        "气液界面曲面",
+    assert [expander.label for expander in app.sidebar.expander] == [
         "📁 文件",
         "原子",
         "化学键",
         "晶胞与周期性",
         "原子选择",
+        "气液界面曲面",
         "导出",
     ]
+    assert "气液界面曲面" not in [expander.label for expander in app.main.expander]
     assert [button.label for button in app.get("download_button")] == [
         "下载 SVG",
         "下载通用风格预设",
@@ -1831,6 +1830,7 @@ def test_active_sidebar_uses_collapsible_selection_without_synthesizing_pairs(
     monkeypatch.setattr("app.render_atom_cell_form", lambda *_args: None)
     monkeypatch.setattr("app.render_bond_form", lambda *_args: None)
     monkeypatch.setattr("app.render_cell_periodic_form", lambda *_args: None)
+    monkeypatch.setattr("app.render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr("app.render_export_form", lambda *_args: None)
 
     def capture_selection(_current, _atoms, available_pairs, _i18n):
@@ -1892,6 +1892,7 @@ def test_atom_form_submit_reruns_to_refresh_scaled_element_radii(monkeypatch):
     )
     monkeypatch.setattr("app.render_bond_form", lambda *_args: None)
     monkeypatch.setattr("app.render_cell_periodic_form", lambda *_args: None)
+    monkeypatch.setattr("app.render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr("app.render_export_form", lambda *_args: None)
     monkeypatch.setattr("app.render_atom_selection_form", lambda *_args: None)
 
@@ -2118,6 +2119,7 @@ def test_sidebar_reset_button_uses_successful_style_baseline_atomically(monkeypa
     monkeypatch.setattr("app.render_atom_cell_form", lambda *_args: None)
     monkeypatch.setattr("app.render_bond_form", lambda *_args: None)
     monkeypatch.setattr("app.render_cell_periodic_form", lambda *_args: None)
+    monkeypatch.setattr("app.render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr("app.render_export_form", lambda *_args: None)
     monkeypatch.setattr("app.render_atom_selection_form", lambda *_args: None)
 
@@ -2202,6 +2204,7 @@ def test_sidebar_reset_failure_preserves_session_atomically(monkeypatch):
     monkeypatch.setattr(app_module, "render_atom_cell_form", lambda *_args: None)
     monkeypatch.setattr(app_module, "render_bond_form", lambda *_args: None)
     monkeypatch.setattr(app_module, "render_cell_periodic_form", lambda *_args: None)
+    monkeypatch.setattr(app_module, "render_surface_controls", lambda _active, state, _i18n: state)
     monkeypatch.setattr(app_module, "render_export_form", lambda *_args: None)
     monkeypatch.setattr(app_module, "render_atom_selection_form", lambda *_args: None)
     monkeypatch.setattr(
