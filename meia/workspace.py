@@ -10,6 +10,7 @@ import json
 from ase import Atoms
 
 from .i18n import LocalizedError
+from .interface_surface import build_surface
 
 from .presets import (
     PresetError,
@@ -171,6 +172,7 @@ def confirm_pending_snapshot(
     snapshot = pending.snapshot
     atoms = snapshot.structure.to_atoms()
     try:
+        build_surface(atoms, snapshot.state.surface)
         normalized_periodic = normalize_periodic_settings(
             atoms,
             snapshot.state.style.cell_periodic,

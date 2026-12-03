@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 from hashlib import sha256
@@ -50,6 +50,7 @@ from .visual_state import (
     apply_portable_style,
 )
 from .i18n import LocalizedError
+from .interface_surface import SurfaceSettings
 
 
 SCHEMA_VERSION = 7
@@ -472,6 +473,8 @@ class WorkspaceSnapshot:
         pairs = tuple(rule.pair for rule in self.state.style.bonds.pair_rules)
         try:
             validate_atom_selection_settings(atoms, self.state.atom_selection, pairs)
+            if any(i >= len(atoms) for i in self.state.surface.indices):
+                raise ValueError("surface atom index out of range")
         except LocalizedError as exc:
             raise PresetError(
                 str(exc),
@@ -700,6 +703,7 @@ def visual_state_fingerprint(state: VisualizationState) -> str:
         raise TypeError("可视化状态必须是 VisualizationState")
     payload = {
         "style": _style_sections(state.style),
+        "interface_surface": asdict(state.surface),
         "atom_selection": _runtime_atom_selection_mapping(state.atom_selection),
     }
     canonical = json.dumps(
@@ -755,6 +759,8 @@ def workspace_snapshot_to_json(snapshot: WorkspaceSnapshot) -> str:
         )
     root = _metadata_mapping(snapshot.metadata)
     root.update(_style_sections(snapshot.state.style))
+    if snapshot.state.surface != SurfaceSettings():
+        root["interface_surface"] = asdict(snapshot.state.surface)
     root["structure"] = {
         "source_name": snapshot.structure.source_name,
         "symbols": list(snapshot.structure.symbols),
@@ -1289,15 +1295,25 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         root = _object(
             root_value,
             "preset",
-            common | {"structure", "atom_selection"},
+            common | {"structure", "atom_selection"} | ({"interface_surface"} & root_value.keys()),
         )
         style = _parse_style(root)
         structure = _parse_structure(root["structure"])
+        surface = SurfaceSettings()
+        if "interface_surface" in root:
+            raw_surface = root["interface_surface"]
+            # Older snapshots predate the optional SVG detail setting.
+            if isinstance(raw_surface, Mapping):
+                raw_surface = {"svg_detail": surface.svg_detail, **raw_surface}
+            fields = dict(_object(raw_surface, "interface_surface", set(asdict(surface))))
+            fields["indices"] = tuple(_array(fields["indices"], "interface_surface.indices"))
+            surface = SurfaceSettings(**fields)
         return WorkspaceSnapshot(
             metadata=_parse_metadata(root),
             structure=structure,
             state=VisualizationState(
                 style=style,
+                surface=surface,
                 atom_selection=_parse_atom_selection(
                     root["atom_selection"],
                     structure.symbols,

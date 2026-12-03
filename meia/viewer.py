@@ -477,6 +477,27 @@ def create_3d_figure(
             hoverinfo="skip",
         ))
 
+    if render_context is not None and render_context.surface is not None:
+        surface = render_context.surface
+        settings = render_context.surface_settings
+        if settings.enabled and len(surface.faces):
+            fig.add_trace(go.Mesh3d(
+                x=surface.vertices[:, 0], y=surface.vertices[:, 1], z=surface.vertices[:, 2],
+                i=surface.faces[:, 0], j=surface.faces[:, 1], k=surface.faces[:, 2],
+                facecolor=np.round(surface.colors * 255).astype(int),
+                opacity=settings.opacity, lighting=dict(ambient=1, diffuse=0, specular=0),
+                name=figure_messages["surface"], hoverinfo="skip", showlegend=False,
+            ))
+        if settings.mark:
+            members = set(surface.indices)
+            mask = np.asarray([i in members for i in source_atom_indices], dtype=bool)
+            centers = positions[mask]
+            fig.add_trace(go.Scatter3d(
+                x=centers[:, 0], y=centers[:, 1], z=centers[:, 2], mode="markers",
+                marker=dict(symbol="circle-open", size=atom_marker_sizes[mask]*1.2,
+                            color="#B26917", line=dict(width=2)),
+                hoverinfo="skip", showlegend=False, name=figure_messages["surface_atoms"],
+            ))
     active_camera = camera or CameraState()
     background = "rgba(0,0,0,0)" if config.transparent else "#FFFFFF"
     fig.update_layout(

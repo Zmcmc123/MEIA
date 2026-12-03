@@ -26,6 +26,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, Polygon, Ellipse
 from matplotlib.lines import Line2D
+from matplotlib.collections import PolyCollection
 from matplotlib.path import Path
 from matplotlib.patches import PathPatch
 
@@ -47,6 +48,8 @@ def render(
     fig: Optional[plt.Figure] = None,
     ax: Optional[plt.Axes] = None,
     hydrogen_bond_geoms: Sequence[HydrogenBondGeometry] = (),
+    surface=None,
+    surface_settings=None,
 ) -> plt.Figure:
     if fig is None or ax is None:
         fig, ax = plt.subplots(figsize=(8, 6), dpi=config.dpi)
@@ -64,6 +67,24 @@ def render(
         items.append((geom.group_depth * _DEPTH_SCALE, "hydrogen_bond", k))
 
     items.sort(key=lambda x: x[0])
+    if surface is not None:
+        if surface_settings.enabled and len(surface.faces):
+            depths = [z for z, _, _ in items]
+            layers = _draw_surface(ax, proj, surface, surface_settings.opacity, depths)
+            if surface.svg_mesh is not None:
+                svg_layers = _draw_surface(ax, proj, surface.svg_mesh, surface_settings.opacity, depths)
+                for layer in svg_layers:
+                    layer.set_visible(False)
+                fig._meia_svg_surface_layers = (layers, svg_layers)
+        if surface_settings.mark:
+            members = set(surface.indices)
+            for i, source in enumerate(proj.source_atom_indices):
+                if source in members:
+                    ring = Circle(proj.positions_2d[i], 1.12 * proj.radii_2d[i], fill=False,
+                                  edgecolor="#B26917", linewidth=1.2,
+                                  zorder=proj.depths[i] * _DEPTH_SCALE + 5)
+                    ring.set_gid("surface_marker_" + _atom_instance_id(proj, i))
+                    ax.add_patch(ring)
 
     for z, item_type, idx in items:
         if item_type == "atom":
@@ -91,6 +112,26 @@ def render(
     ax.set_xlim(0, proj.width)
     ax.set_ylim(0, proj.height)
     return fig
+
+
+def _draw_surface(ax, proj, surface, opacity, layer_depths):
+    vertices = surface.vertices @ proj.rotation_matrix * proj.scale - proj.offset
+    triangles = vertices[surface.faces]
+    depth = triangles[:, :, 2].mean(axis=1) * _DEPTH_SCALE
+    order = np.argsort(depth, kind="stable")
+    # Keep faces with no intervening atom or bond in one editable SVG group.
+    layers = np.searchsorted(layer_depths, depth[order])
+    cuts = np.flatnonzero(np.diff(layers)) + 1
+    collections = []
+    for group, indices in enumerate(np.split(order, cuts)):
+        collection = PolyCollection(
+            triangles[indices, :, :2], facecolors=surface.colors[indices], edgecolors="none",
+            alpha=opacity, antialiaseds=False, zorder=float(depth[indices[0]]),
+        )
+        collection.set_gid(f"meia-interface-surface-{group}")
+        ax.add_collection(collection)
+        collections.append(collection)
+    return collections
 
 
 def _draw_atom(ax, proj, i, config, zorder):
