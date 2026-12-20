@@ -15,8 +15,13 @@ from meia.atom_styles import (
     HiddenAtom,
     apply_color_strength,
 )
-from meia.bond_rules import BondPairRule, BondSettings, OverrideVisibility, ResolvedBond
-from meia.config import RenderConfig
+from meia.bond_rules import (
+    BondPairRule,
+    BondSettings,
+    OverrideVisibility,
+    ResolvedBond,
+    resolve_bonds,
+)
 from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.periodic_display import (
     CellPeriodicSettings,
@@ -225,6 +230,26 @@ def test_candidate_orients_periodic_donor_offset_from_hydrogen():
     assert candidate.angle_degrees == pytest.approx(180.0)
 
 
+def test_donor_detection_is_decoupled_from_covalent_bond_rules():
+    """O–H 略超过共价上限时供体仍由固定 1.3 Å 阈值判定，普通键规则不再影响氢键。"""
+    stretched = Atoms(
+        "OHO", positions=[[0.0, 0.0, 0.0], [1.20, 0.0, 0.0], [3.1, 0.0, 0.0]]
+    )
+    assert resolve_bonds(
+        stretched,
+        BondSettings(pair_rules=(BondPairRule("H", "O", 0.0, 1.164),)),
+    ).matched == ()
+    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(stretched)
+    assert [(item.donor_oxygen, item.hydrogen, item.acceptor_oxygen) for item in candidates] == [
+        (0, 1, 2)
+    ]
+
+    too_far = Atoms(
+        "OHO", positions=[[0.0, 0.0, 0.0], [1.31, 0.0, 0.0], [3.1, 0.0, 0.0]]
+    )
+    assert hydrogen_bond_module.resolve_hydrogen_bond_candidates(too_far) == ()
+
+
 def _periodic_hydrogen_bond_fixture():
     atoms = Atoms(
         "OHO",
@@ -341,13 +366,17 @@ def test_same_hydrogen_bond_is_dashed_in_2d_and_3d(figure3d):
         "OHO",
         positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
     )
-    settings = BondSettings(
-        pair_rules=(BondPairRule("H", "O", 0.8, 1.2, enabled=True),),
+    state = VisualizationState(
+        style=PortableStyle(
+            bonds=BondModuleSettings(
+                pair_rules=(BondPairRule("H", "O", 0.8, 1.2, enabled=True),)
+            )
+        )
     )
-    config = RenderConfig(show_unit_cell=0)
+    context = resolve_render_context(atoms, state)
 
-    figure_2d = render_2d(atoms, config, bond_settings=settings)
-    figure_3d = figure3d(atoms, config, bond_settings=settings)
+    figure_2d = render_2d(atoms, context.config, render_context=context)
+    figure_3d = figure3d(atoms, context.config, render_context=context)
 
     hydrogen_lines = [
         line

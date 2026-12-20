@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import math
 from typing import Mapping, Sequence
 
@@ -15,18 +16,34 @@ from .atom_styles import (
     apply_color_strength,
     normalize_color_strength,
 )
-from .bond_rules import OverrideVisibility, ResolvedBond
+from .bond_rules import (
+    OverrideVisibility,
+    ResolvedBond,
+    finite_number,
+    periodic_neighbor_source,
+)
 from .geometry import clip_bond_to_spheres
-from .periodic_display import AtomInstanceKey, LatticeShift, PeriodicDisplay
-from .projection import ProjectionResult
 from .i18n import LocalizedError
+from .periodic_display import (
+    AtomInstanceKey,
+    LatticeShift,
+    PeriodicDisplay,
+    add_shifts,
+    negate_shift,
+    shift_token,
+)
+from .projection import ProjectionResult
 
 
 HYDROGEN_BOND_MAX_DISTANCE = 2.5
 HYDROGEN_BOND_MIN_ANGLE = 120.0
+# 供体 O–H 的固定判定阈值（Å）：与普通键规则及其可见性解耦，
+# 避免 O–H 略超过共价上限时氢键静默消失。
+HYDROGEN_BOND_DONOR_MAX_DISTANCE = 1.3
 HYDROGEN_BOND_COLOR = "#78909C"
 HYDROGEN_BOND_2D_WIDTH = 1.0
 HYDROGEN_BOND_3D_WIDTH = 3.0
+_finite_threshold = partial(finite_number, error=LocalizedError, prefix="hydrogen")
 
 
 @dataclass(frozen=True)
@@ -44,28 +61,9 @@ class HydrogenBondSettings:
                 message_key="hydrogen.draw_boolean",
                 message_params={"value": repr(self.draw)},
             )
-        maximum = _finite_threshold(
-            self.max_hydrogen_oxygen_distance,
-            "H···O 最大距离",
-            "maximum H···O distance",
+        maximum, angle = _validated_thresholds(
+            self.max_hydrogen_oxygen_distance, self.min_angle_degrees
         )
-        angle = _finite_threshold(
-            self.min_angle_degrees,
-            "O–H···O 最小夹角",
-            "minimum O–H···O angle",
-        )
-        if maximum <= 0:
-            raise LocalizedError(
-                "H···O 最大距离必须大于 0 Å",
-                message_key="hydrogen.distance_positive",
-                message_params={"value": maximum},
-            )
-        if not 0 <= angle <= 180:
-            raise LocalizedError(
-                "O–H···O 最小夹角必须在 0°–180° 之间",
-                message_key="hydrogen.angle_range",
-                message_params={"value": angle},
-            )
         object.__setattr__(self, "max_hydrogen_oxygen_distance", maximum)
         object.__setattr__(self, "min_angle_degrees", angle)
 
@@ -82,10 +80,6 @@ class HydrogenBondCandidate:
     hydrogen_acceptor_distance: float
     angle_degrees: float
     hydrogen_bond_id: str
-
-
-# v0.7 公共名称继续表示源几何候选；3D 周期实例将在 Task 5 消费新接口。
-HydrogenBond = HydrogenBondCandidate
 
 
 @dataclass(frozen=True)
@@ -117,21 +111,30 @@ class HydrogenBondGeometry:
     acceptor_oxygen_image_shift: LatticeShift
 
 
-def _finite_threshold(value: float, label: str, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+def _validated_thresholds(
+    max_hydrogen_oxygen_distance: float,
+    min_angle_degrees: float,
+) -> tuple[float, float]:
+    """校验并返回 H···O 最大距离与 O–H···O 最小夹角。"""
+    maximum = _finite_threshold(
+        max_hydrogen_oxygen_distance, "H···O 最大距离", "maximum H···O distance"
+    )
+    angle = _finite_threshold(
+        min_angle_degrees, "O–H···O 最小夹角", "minimum O–H···O angle"
+    )
+    if maximum <= 0:
         raise LocalizedError(
-            f"{label}必须是数值",
-            message_key="hydrogen.value_numeric",
-            message_params={"field": field, "value": repr(value)},
+            "H···O 最大距离必须大于 0 Å",
+            message_key="hydrogen.distance_positive",
+            message_params={"value": maximum},
         )
-    result = float(value)
-    if not math.isfinite(result):
+    if not 0 <= angle <= 180:
         raise LocalizedError(
-            f"{label}必须是有限数值",
-            message_key="hydrogen.value_finite",
-            message_params={"field": field, "value": repr(value)},
+            "O–H···O 最小夹角必须在 0°–180° 之间",
+            message_key="hydrogen.angle_range",
+            message_params={"value": angle},
         )
-    return result
+    return maximum, angle
 
 
 def _angle_degrees(vector_a: np.ndarray, vector_b: np.ndarray) -> float | None:
@@ -147,115 +150,76 @@ def _shift(values: Sequence[int]) -> LatticeShift:
     return tuple(int(value) for value in values)  # type: ignore[return-value]
 
 
-def _add_shifts(*shifts: LatticeShift) -> LatticeShift:
-    return tuple(sum(values) for values in zip(*shifts))  # type: ignore[return-value]
-
-
-def _negate_shift(shift: LatticeShift) -> LatticeShift:
-    return tuple(-value for value in shift)  # type: ignore[return-value]
-
-
-def _shift_token(shift: LatticeShift) -> str:
-    return "_".join(str(value) for value in shift)
-
-
 def resolve_hydrogen_bond_candidates(
     atoms: Atoms,
-    matched_covalent_bonds: Sequence[ResolvedBond],
+    matched_covalent_bonds: Sequence[ResolvedBond] = (),
     *,
     max_hydrogen_oxygen_distance: float = HYDROGEN_BOND_MAX_DISTANCE,
     min_angle_degrees: float = HYDROGEN_BOND_MIN_ANGLE,
 ) -> tuple[HydrogenBondCandidate, ...]:
-    """按 matched O–H、H···O 距离与角度解析周期氢键候选。
+    """按 O–H 供体距离、H···O 距离与角度解析周期氢键候选。
 
-    共价键的 ``visible`` 不参与供体识别；候选也不使用 O···O cutoff。
+    供体 O–H 由固定阈值 ``HYDROGEN_BOND_DONOR_MAX_DISTANCE`` 判定，与普通键
+    规则及其可见性解耦，因此 ``matched_covalent_bonds`` 不参与计算（仅为兼容
+    既有调用签名而保留）。候选不使用 O···O cutoff。
     所有偏移均表示相应 O 的周期像相对于源 H 坐标的整数晶格平移。
     """
     if not isinstance(atoms, Atoms):
         raise TypeError("氢键候选必须绑定 ASE Atoms")
-    maximum = _finite_threshold(
-        max_hydrogen_oxygen_distance,
-        "H···O 最大距离",
-        "maximum H···O distance",
+    maximum, minimum_angle = _validated_thresholds(
+        max_hydrogen_oxygen_distance, min_angle_degrees
     )
-    minimum_angle = _finite_threshold(
-        min_angle_degrees,
-        "O–H···O 最小夹角",
-        "minimum O–H···O angle",
-    )
-    if maximum <= 0:
-        raise LocalizedError(
-            "H···O 最大距离必须大于 0 Å",
-            message_key="hydrogen.distance_positive",
-            message_params={"value": maximum},
-        )
-    if not 0 <= minimum_angle <= 180:
-        raise LocalizedError(
-            "O–H···O 最小夹角必须在 0°–180° 之间",
-            message_key="hydrogen.angle_range",
-            message_params={"value": minimum_angle},
-        )
-
-    bonds = tuple(matched_covalent_bonds)
-    if not all(isinstance(bond, ResolvedBond) for bond in bonds):
-        raise TypeError("氢键供体必须来自 ResolvedBond")
-    if len(atoms) == 0 or not bonds:
+    if len(atoms) == 0:
         return ()
 
-    symbols = atoms.get_chemical_symbols()
     positions = np.asarray(atoms.positions, dtype=float)
     cell = np.asarray(atoms.cell, dtype=float)
-    donors: set[tuple[int, int, LatticeShift]] = set()
-    for bond in bonds:
-        endpoints = ((bond.i, symbols[bond.i]), (bond.j, symbols[bond.j]))
-        hydrogens = [index for index, symbol in endpoints if symbol == "H"]
-        oxygens = [index for index, symbol in endpoints if symbol == "O"]
-        if len(hydrogens) != 1 or len(oxygens) != 1:
-            continue
-        hydrogen = hydrogens[0]
-        donor_oxygen = oxygens[0]
-        bond_offset = _shift(bond.offset)
-        donor_offset = (
-            bond_offset if bond.i == hydrogen else _negate_shift(bond_offset)
-        )
-        donors.add((donor_oxygen, hydrogen, donor_offset))
-
-    if not donors:
-        return ()
-
-    cutoff = float(np.nextafter(maximum, math.inf))
+    # 一次邻居搜索同时覆盖供体（≤ 固定阈值）与受体（≤ maximum）的 O···H 对；
+    # neighbor_list 对每对原子给出两个方向，这里只取 H→O 方向以免重复。
+    cutoff = float(
+        np.nextafter(max(maximum, HYDROGEN_BOND_DONOR_MAX_DISTANCE), math.inf)
+    )
     first, second, distances, offsets = neighbor_list(
         "ijdS",
-        atoms,
+        periodic_neighbor_source(atoms),
         cutoff=cutoff,
         self_interaction=False,
     )
+    is_hydrogen_oxygen = (atoms.numbers[first] == 1) & (atoms.numbers[second] == 8)
+    hydrogens, oxygens = first[is_hydrogen_oxygen], second[is_hydrogen_oxygen]
+    distances, offsets = distances[is_hydrogen_oxygen], offsets[is_hydrogen_oxygen]
+
+    is_donor = distances <= HYDROGEN_BOND_DONOR_MAX_DISTANCE
+    donors = sorted(
+        {
+            (int(oxygen), int(hydrogen), _shift(offset))
+            for hydrogen, oxygen, offset in zip(
+                hydrogens[is_donor], oxygens[is_donor], offsets[is_donor]
+            )
+        }
+    )
+    is_acceptor = distances <= maximum
     acceptors_by_hydrogen: dict[
         int,
         list[tuple[int, LatticeShift, float]],
     ] = {}
-    for raw_i, raw_j, raw_distance, raw_offset in zip(
-        first,
-        second,
-        distances,
-        offsets,
+    for hydrogen, acceptor, distance, offset in zip(
+        hydrogens[is_acceptor],
+        oxygens[is_acceptor],
+        distances[is_acceptor],
+        offsets[is_acceptor],
     ):
-        hydrogen = int(raw_i)
-        acceptor = int(raw_j)
-        if symbols[hydrogen] != "H" or symbols[acceptor] != "O":
-            continue
-        distance = float(raw_distance)
-        if distance > maximum:
-            continue
-        acceptors_by_hydrogen.setdefault(hydrogen, []).append(
-            (acceptor, _shift(raw_offset), distance)
+        acceptors_by_hydrogen.setdefault(int(hydrogen), []).append(
+            (int(acceptor), _shift(offset), float(distance))
         )
+    if not donors:
+        return ()
 
     pending: dict[
         tuple[int, int, int, LatticeShift, LatticeShift],
         tuple[float, float],
     ] = {}
-    for donor_oxygen, hydrogen, donor_offset in sorted(donors):
+    for donor_oxygen, hydrogen, donor_offset in donors:
         donor_vector = (
             positions[donor_oxygen]
             + np.dot(np.asarray(donor_offset, dtype=int), cell)
@@ -265,10 +229,7 @@ def resolve_hydrogen_bond_candidates(
             hydrogen,
             (),
         ):
-            if (
-                acceptor_oxygen == donor_oxygen
-                and acceptor_offset == donor_offset
-            ):
+            if acceptor_oxygen == donor_oxygen and acceptor_offset == donor_offset:
                 continue
             acceptor_vector = (
                 positions[acceptor_oxygen]
@@ -312,8 +273,8 @@ def resolve_hydrogen_bond_candidates(
                 hydrogen_bond_id=(
                     f"hydrogen_bond_O{donor_oxygen + 1}_H{hydrogen + 1}_"
                     f"O{acceptor_oxygen + 1}"
-                    f"__donor_offset_{_shift_token(donor_offset)}"
-                    f"__acceptor_offset_{_shift_token(acceptor_offset)}"
+                    f"__donor_offset_{shift_token(donor_offset)}"
+                    f"__acceptor_offset_{shift_token(acceptor_offset)}"
                 ),
             )
         )
@@ -322,12 +283,12 @@ def resolve_hydrogen_bond_candidates(
 
 def resolve_hydrogen_bonds(
     atoms: Atoms,
-    covalent_bonds: Sequence[ResolvedBond],
+    covalent_bonds: Sequence[ResolvedBond] = (),
     *,
     max_hydrogen_oxygen_distance: float = HYDROGEN_BOND_MAX_DISTANCE,
     min_angle_degrees: float = HYDROGEN_BOND_MIN_ANGLE,
 ) -> tuple[HydrogenBondCandidate, ...]:
-    """兼容旧入口；返回保留周期偏移的源候选。"""
+    """供无渲染上下文的 3D 视图使用的同义入口。"""
     return resolve_hydrogen_bond_candidates(
         atoms,
         covalent_bonds,
@@ -391,17 +352,17 @@ def instantiate_periodic_hydrogen_bonds(
             visibility_source = "default_visible"
 
         for hydrogen_replica in periodic_display.replica_translations:
-            donor_replica = _add_shifts(
+            donor_replica = add_shifts(
                 hydrogen_replica,
                 base_shifts[candidate.hydrogen],
                 candidate.donor_oxygen_offset_from_hydrogen,
-                _negate_shift(base_shifts[candidate.donor_oxygen]),
+                negate_shift(base_shifts[candidate.donor_oxygen]),
             )
-            acceptor_replica = _add_shifts(
+            acceptor_replica = add_shifts(
                 hydrogen_replica,
                 base_shifts[candidate.hydrogen],
                 candidate.acceptor_offset_from_hydrogen,
-                _negate_shift(base_shifts[candidate.acceptor_oxygen]),
+                negate_shift(base_shifts[candidate.acceptor_oxygen]),
             )
             donor_key = (candidate.donor_oxygen, donor_replica)
             hydrogen_key = (candidate.hydrogen, hydrogen_replica)
@@ -434,9 +395,9 @@ def instantiate_periodic_hydrogen_bonds(
                     acceptor_oxygen_key=acceptor_key,
                     instance_id=(
                         f"{candidate.hydrogen_bond_id}"
-                        f"__donor_image_{_shift_token(donor_instance.image_shift)}"
-                        f"__hydrogen_image_{_shift_token(hydrogen_instance.image_shift)}"
-                        f"__acceptor_image_{_shift_token(acceptor_instance.image_shift)}"
+                        f"__donor_image_{shift_token(donor_instance.image_shift)}"
+                        f"__hydrogen_image_{shift_token(hydrogen_instance.image_shift)}"
+                        f"__acceptor_image_{shift_token(acceptor_instance.image_shift)}"
                     ),
                     color=apply_color_strength(HYDROGEN_BOND_COLOR, strength),
                     color_strength=strength,
