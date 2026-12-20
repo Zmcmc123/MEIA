@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
 import test from "node:test"
 
 
@@ -116,19 +115,3 @@ test("selection mode consumes the synthetic click before Plotly sees it", async 
 })
 
 
-test("the viewer wires camera starts and selection clicks in capture phase", async () => {
-  const mainSource = await readFile(new URL("./main.mjs", import.meta.url), "utf8")
-
-  assert.match(
-    mainSource,
-    /graph\.addEventListener\(eventName,[\s\S]{0,320}shouldMarkCameraInteraction\(selectionModeActive, event\)[\s\S]{0,180}\{capture: true, passive: true\}/u,
-  )
-  assert.match(
-    mainSource,
-    /viewerWrap\.addEventListener\("click",[\s\S]{0,180}shouldConsumeSelectionClick\(selectionModeActive, event\)[\s\S]{0,180}event\.stopPropagation\(\)[\s\S]{0,80}\{capture: true\}/u,
-  )
-  assert.match(
-    mainSource,
-    /for \(const eventName of SECONDARY_GESTURE_EVENTS\)[\s\S]{0,300}shouldBlockViewerGesture\(event\)[\s\S]{0,160}event\.preventDefault\(\)[\s\S]{0,100}event\.stopPropagation\(\)[\s\S]{0,120}\{capture: true, passive: false\}/u,
-  )
-})

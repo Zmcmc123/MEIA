@@ -3,11 +3,8 @@ import test from "node:test"
 
 import {
   addAtomIndices,
-  atomsInsideRectangle,
   atomSelectionFromPoint,
   makeAtomSelectionBatchEvent,
-  makeAtomSelectionEvent,
-  nearestAtomAtPoint,
   normalizeAtomIndices,
   projectAtomScreenPositions,
   toggleAtomIndex,
@@ -57,66 +54,12 @@ test("non-atom traces and malformed customdata are ignored", () => {
 })
 
 
-test("selection event carries structure identity and zero-based atom index", () => {
-  assert.deepEqual(
-    makeAtomSelectionEvent("structure-a", 1, "O", "event-1"),
-    {
-      event_type: "select_atom",
-      event_id: "event-1",
-      structure_id: "structure-a",
-      atom_index: 1,
-      atom_symbol: "O",
-    },
-  )
-})
-
-
-test("selection event rejects invalid identities", () => {
-  assert.throws(
-    () => makeAtomSelectionEvent("", 1, "O", "event-1"),
-    /structureId/,
-  )
-  assert.throws(
-    () => makeAtomSelectionEvent("structure-a", 1, "O", ""),
-    /eventId/,
-  )
-})
-
-
 test("local atom selection is canonical and click toggles without an event", () => {
   assert.deepEqual(normalizeAtomIndices([3, 1, 3]), [1, 3])
   assert.deepEqual(toggleAtomIndex([1, 3], 1), [3])
   assert.deepEqual(toggleAtomIndex([1, 3], 2), [1, 2, 3])
   assert.deepEqual(addAtomIndices([1], [2, 0, 1]), [0, 1, 2])
   assert.throws(() => normalizeAtomIndices([true]), /atom index/)
-})
-
-
-test("atom centers inside a screen rectangle are selected inclusively", () => {
-  const projected = [
-    { atomIndex: 0, atomSymbol: "H", x: 40, y: 50, depth: 0.1 },
-    { atomIndex: 1, atomSymbol: "O", x: 100, y: 100, depth: 0.2 },
-    { atomIndex: 2, atomSymbol: "Si", x: 160, y: 130, depth: 0.3 },
-  ]
-
-  assert.deepEqual(
-    atomsInsideRectangle(projected, { x0: 100, y0: 40, x1: 30, y1: 100 }),
-    [0, 1],
-  )
-})
-
-
-test("screen click selects only the nearest atom within the hit radius", () => {
-  const projected = [
-    { atomIndex: 2, atomSymbol: "O", x: 60, y: 50, depth: 0.2 },
-    { atomIndex: 4, atomSymbol: "C", x: 52, y: 51, depth: 0.1 },
-  ]
-
-  assert.equal(
-    nearestAtomAtPoint(projected, { x: 50, y: 50 }, 12)?.atomIndex,
-    4,
-  )
-  assert.equal(nearestAtomAtPoint(projected, { x: 10, y: 10 }, 12), null)
 })
 
 

@@ -1,8 +1,9 @@
 """3D 相机、已应用视角、Viewer 事件、组件适配与 Plotly 图元。"""
 
-from unittest.mock import Mock
-
 import json
+import re
+from pathlib import Path
+from unittest.mock import Mock
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -12,7 +13,8 @@ from ase.utils import rotate
 from matplotlib.patches import Ellipse, Polygon
 
 from meia.atom_styles import AtomSelectionSettings, HiddenAtom
-from meia.components.atom_viewer import render_atom_viewer
+from meia.components import atom_viewer as atom_viewer_package
+from meia.components.atom_viewer import REQUIRED_MESSAGE_KEYS, render_atom_viewer
 from meia.config import RenderConfig
 from meia.i18n import I18n, Locale
 from meia.bond_rules import BondPairRule, BondSettings
@@ -388,26 +390,37 @@ def test_applied_view_session_adapter_uses_fixed_keys():
     assert actual.event_id is None
 
 
-def test_component_adapter_crosses_the_json_boundary(monkeypatch):
-    """Adapter 传入标准 JSON 标量、界面语言与 viewer 词条，并回退笛卡尔晶轴相机。"""
-    component = Mock(return_value=None)
-    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+def _viewer_call(**overrides):
+    """返回传给组件适配器的最小完整参数集。"""
     figure = Mock()
     figure.to_json.return_value = '{"data": [], "layout": {}}'
-    messages = I18n(Locale.EN).bundle("viewer")
+    arguments = {
+        "figure": figure,
+        "structure_id": "abc",
+        "view_revision": "preset:abc:90x",
+        "applied_camera": CameraState(),
+        "locale": Locale.EN,
+        "messages": I18n(Locale.EN).bundle("viewer"),
+        "axis_cameras": {
+            axis: camera_for_lattice_axis(np.eye(3), axis) for axis in ("a", "b", "c")
+        },
+        "key": "viewer",
+    }
+    arguments.update(overrides)
+    return arguments
 
-    result = render_atom_viewer(
-        figure=figure,
-        structure_id="abc",
-        view_revision="preset:abc:90x",
-        applied_camera=CameraState(),
+
+def test_component_adapter_crosses_the_json_boundary(monkeypatch):
+    """Adapter 传入标准 JSON 标量、界面语言与 viewer 词条，并转发晶轴预设相机。"""
+    component = Mock(return_value=None)
+    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+    arguments = _viewer_call(
         selected_atom_indices=(0, 2),
         batch_selection_enabled=True,
         extreme_3d_interaction=True,
-        locale=Locale.EN,
-        messages=messages,
-        key="viewer",
     )
+
+    result = render_atom_viewer(**arguments)
 
     assert result is None
     kwargs = component.call_args.kwargs
@@ -415,21 +428,47 @@ def test_component_adapter_crosses_the_json_boundary(monkeypatch):
     assert kwargs["applied_camera"] == CameraState().to_plotly_dict()
     assert kwargs["selected_atom_indices"] == [0, 2]
     assert (kwargs["batch_selection_enabled"], kwargs["extreme_3d_interaction"]) == (True, True)
-    assert (kwargs["locale"], kwargs["messages"], kwargs["default"]) == ("en", messages, None)
-    assert set(kwargs["axis_cameras"]) == {"a", "b", "c"}
+    assert (kwargs["locale"], kwargs["messages"], kwargs["default"]) == (
+        "en", arguments["messages"], None,
+    )
+    assert kwargs["axis_cameras"] == {
+        axis: camera.to_plotly_dict()
+        for axis, camera in arguments["axis_cameras"].items()
+    }
     assert kwargs["axis_cameras"]["c"]["up"] == {"x": 0.0, "y": 1.0, "z": 0.0}
 
     with pytest.raises(TypeError):
-        render_atom_viewer(
-            figure=figure,
-            structure_id="abc",
-            view_revision="v",
-            applied_camera=CameraState(),
-            locale=Locale.EN,
-            messages=messages,
-            key="viewer",
-            extreme_3d_interaction="yes",
-        )
+        render_atom_viewer(**_viewer_call(extreme_3d_interaction="yes"))
+
+
+def test_component_adapter_reports_missing_frontend_messages(monkeypatch):
+    """缺少前端必需词条时在 Python 侧列出缺失键，而不是让 iframe 报技术错误。"""
+    component = Mock(return_value=None)
+    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+    messages = I18n(Locale.EN).bundle("viewer")
+    del messages["selection.confirming"]
+    del messages["orbit.left"]
+
+    with pytest.raises(ValueError, match=r"\['orbit.left', 'selection.confirming'\]"):
+        render_atom_viewer(**_viewer_call(messages=messages))
+
+    component.assert_not_called()
+
+
+def test_frontend_and_python_agree_on_required_viewer_messages():
+    """前端、适配器与两份语言包对 viewer 词条键集合必须完全一致。"""
+    source = (
+        Path(atom_viewer_package.__file__).parent / "frontend" / "src" / "viewer-messages.mjs"
+    ).read_text(encoding="utf-8")
+    declared = re.search(
+        r"REQUIRED_VIEWER_MESSAGE_KEYS = Object\.freeze\(\[(.*?)\]\)", source, re.S
+    )
+
+    frontend_keys = frozenset(re.findall(r'"([^"]+)"', declared.group(1)))
+
+    assert frontend_keys == REQUIRED_MESSAGE_KEYS
+    for locale in Locale:
+        assert REQUIRED_MESSAGE_KEYS <= I18n(locale).bundle("viewer").keys()
 
 
 def _replica_context(**selection):

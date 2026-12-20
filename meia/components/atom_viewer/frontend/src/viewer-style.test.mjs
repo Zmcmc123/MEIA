@@ -31,53 +31,6 @@ test("scene zoom scales atom diameter and bond width together", async () => {
 })
 
 
-test("selection highlight stays on the atom instead of making an outer ring", async () => {
-  const { viewerTraceStyleAtZoom } = await loadViewerStyle()
-
-  assert.deepEqual(
-    viewerTraceStyleAtZoom({
-      meta: {
-        meia_role: "selection",
-        meia_base_marker_sizes: [6, 10, 8],
-        meia_source_atom_indices: [0, 1, 2],
-      },
-    }, 1.5, [1]),
-    {
-      "marker.size": [0, 15, 0],
-      "marker.color": [
-        "rgba(0,0,0,0)",
-        "rgba(255,213,79,0.55)",
-        "rgba(0,0,0,0)",
-      ],
-    },
-  )
-})
-
-
-test("selection trace highlights every replica of a selected source atom", async () => {
-  const { viewerTraceStyleAtZoom } = await loadViewerStyle()
-
-  assert.deepEqual(
-    viewerTraceStyleAtZoom({
-      meta: {
-        meia_role: "selection",
-        meia_base_marker_sizes: [10, 12, 10, 12],
-        meia_source_atom_indices: [0, 1, 0, 1],
-      },
-    }, 1, [0]),
-    {
-      "marker.size": [10, 0, 10, 0],
-      "marker.color": [
-        "rgba(255,213,79,0.55)",
-        "rgba(0,0,0,0)",
-        "rgba(255,213,79,0.55)",
-        "rgba(0,0,0,0)",
-      ],
-    },
-  )
-})
-
-
 test("replica scene zoom scales atoms, covalent layers, and hydrogen colors", async () => {
   const {
     plotlyAtomicUpdateForSingleTrace,

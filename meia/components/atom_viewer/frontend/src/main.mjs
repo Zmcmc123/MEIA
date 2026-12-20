@@ -25,9 +25,7 @@ import {
 } from "./selection-interactions.mjs"
 import {
   addAtomIndices,
-  atomSelectionFromPoint,
   makeAtomSelectionBatchEvent,
-  makeAtomSelectionEvent,
   normalizeAtomIndices,
   projectAtomScreenPositions,
   toggleAtomIndex,
@@ -637,7 +635,6 @@ async function onRender(event) {
     }
     await syncViewerTraceStyles()
     graph.removeAllListeners("plotly_relayout")
-    graph.removeAllListeners("plotly_click")
     graph.on("plotly_relayout", update => {
       if (!isUserInitiatedRelayout(lastUserInteractionAt, performance.now())) {
         return
@@ -662,21 +659,6 @@ async function onRender(event) {
         status.textContent = text("error.camera", {detail: error.message})
         button.disabled = true
       }
-    })
-    graph.on("plotly_click", clickEvent => {
-      if (batchSelectionEnabled) {
-        return
-      }
-      const selection = atomSelectionFromPoint(clickEvent?.points?.[0])
-      if (selection === null) {
-        return
-      }
-      Streamlit.setComponentValue(makeAtomSelectionEvent(
-        structureId,
-        selection.atomIndex,
-        selection.atomSymbol,
-        nextEventId(),
-      ))
     })
     setDirtyState()
     setToolControlsEnabled(true)

@@ -64,46 +64,6 @@ export function addAtomIndices(current, additions) {
 }
 
 
-export function atomsInsideRectangle(projectedAtoms, rectangle) {
-  const left = Math.min(rectangle.x0, rectangle.x1)
-  const right = Math.max(rectangle.x0, rectangle.x1)
-  const top = Math.min(rectangle.y0, rectangle.y1)
-  const bottom = Math.max(rectangle.y0, rectangle.y1)
-  return normalizeAtomIndices(
-    projectedAtoms
-      .filter(atom => (
-        atom.x >= left && atom.x <= right && atom.y >= top && atom.y <= bottom
-      ))
-      .map(atom => atom.atomIndex),
-  )
-}
-
-
-export function nearestAtomAtPoint(projectedAtoms, point, hitRadius) {
-  if (typeof hitRadius !== "number" || !Number.isFinite(hitRadius) || hitRadius < 0) {
-    throw new Error("hit radius must be a non-negative finite number")
-  }
-  const maximumDistanceSquared = hitRadius * hitRadius
-  let nearest = null
-  let nearestDistanceSquared = maximumDistanceSquared
-  for (const atom of projectedAtoms) {
-    const distanceSquared = (atom.x - point.x) ** 2 + (atom.y - point.y) ** 2
-    if (
-      distanceSquared < nearestDistanceSquared
-      || (
-        distanceSquared === nearestDistanceSquared
-        && nearest !== null
-        && atom.depth < nearest.depth
-      )
-    ) {
-      nearest = atom
-      nearestDistanceSquared = distanceSquared
-    }
-  }
-  return nearest
-}
-
-
 export function projectAtomScreenPositions(graph, overlayBounds) {
   const scene = graph?._fullLayout?.scene?._scene
   const atomTrace = Object.values(scene?.traces ?? {}).find(
@@ -163,28 +123,6 @@ export function atomSelectionFromPoint(point) {
     return null
   }
   return { atomIndex, atomSymbol }
-}
-
-
-export function makeAtomSelectionEvent(
-  structureId,
-  atomIndex,
-  atomSymbol,
-  eventId,
-) {
-  nonEmptyString(structureId, "structureId")
-  nonEmptyString(eventId, "eventId")
-  if (!Number.isInteger(atomIndex) || atomIndex < 0) {
-    throw new Error("atomIndex must be a non-negative integer")
-  }
-  nonEmptyString(atomSymbol, "atomSymbol")
-  return {
-    event_type: "select_atom",
-    event_id: eventId,
-    structure_id: structureId,
-    atom_index: atomIndex,
-    atom_symbol: atomSymbol,
-  }
 }
 
 

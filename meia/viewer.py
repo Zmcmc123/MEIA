@@ -16,7 +16,7 @@ from .bond_rules import (
     initialize_bond_settings,
     resolve_bonds,
 )
-from .components.atom_viewer import render_atom_viewer
+from .components.atom_viewer import render_atom_viewer as atom_viewer
 from .config import RenderConfig
 from .hydrogen_bonds import (
     HYDROGEN_BOND_3D_WIDTH,
@@ -44,6 +44,8 @@ _FIGURE_MESSAGE_KEYS = frozenset(
         "bonds",
         "hydrogen_bonds",
         "unit_cell",
+        "surface",
+        "surface_atoms",
     }
 )
 
@@ -482,7 +484,7 @@ def create_3d_figure(
                 i=surface.faces[:, 0], j=surface.faces[:, 1], k=surface.faces[:, 2],
                 facecolor=np.round(surface.colors * 255).astype(int),
                 opacity=settings.opacity, lighting=dict(ambient=1, diffuse=0, specular=0),
-                name=figure_messages["surface"], hoverinfo="skip", showlegend=False,
+                name=figure_text["surface"], hoverinfo="skip", showlegend=False,
             ))
         if settings.mark:
             members = set(surface.indices)
@@ -492,7 +494,7 @@ def create_3d_figure(
                 x=centers[:, 0], y=centers[:, 1], z=centers[:, 2], mode="markers",
                 marker=dict(symbol="circle-open", size=atom_marker_sizes[mask]*1.2,
                             color="#B26917", line=dict(width=2)),
-                hoverinfo="skip", showlegend=False, name=figure_messages["surface_atoms"],
+                hoverinfo="skip", showlegend=False, name=figure_text["surface_atoms"],
             ))
     active_camera = camera or CameraState()
     background = "rgba(0,0,0,0)" if config.transparent else "#FFFFFF"
@@ -511,33 +513,3 @@ def create_3d_figure(
         legend=dict(x=0, y=1),
     )
     return fig
-
-
-def atom_viewer(
-    *,
-    figure: go.Figure,
-    structure_id: str,
-    view_revision: str,
-    applied_camera: CameraState,
-    locale,
-    messages: Mapping[str, str],
-    key: str,
-    axis_cameras: Mapping[str, CameraState] | None = None,
-    selected_atom_indices: Sequence[int] | None = None,
-    batch_selection_enabled: bool = False,
-    extreme_3d_interaction: bool = False,
-) -> Any:
-    """渲染项目自有 Viewer，并返回最新组件事件。"""
-    return render_atom_viewer(
-        figure=figure,
-        structure_id=structure_id,
-        view_revision=view_revision,
-        applied_camera=applied_camera,
-        locale=locale,
-        messages=messages,
-        axis_cameras=axis_cameras,
-        selected_atom_indices=selected_atom_indices,
-        batch_selection_enabled=batch_selection_enabled,
-        extreme_3d_interaction=extreme_3d_interaction,
-        key=key,
-    )

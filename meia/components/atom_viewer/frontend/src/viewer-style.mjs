@@ -7,7 +7,6 @@ const MAX_MARKER_SIZE = 180
 const MIN_LINE_WIDTH = 0.5
 const MAX_LINE_WIDTH = 40
 const SELECTED_COLOR = "rgba(255,213,79,0.55)"
-const TRANSPARENT_COLOR = "rgba(0,0,0,0)"
 
 
 function clamp(value, minimum, maximum) {
@@ -23,16 +22,13 @@ function finitePositive(value, label) {
 }
 
 
-function scaleMarkerSize(baseSize, zoomScale, visible) {
+function scaleMarkerSize(baseSize, zoomScale) {
   const base = finitePositive(baseSize, "base marker size")
-  if (!visible) {
-    return 0
-  }
   return clamp(base * zoomScale, MIN_VISIBLE_MARKER_SIZE, MAX_MARKER_SIZE)
 }
 
 
-export function viewerTraceStyleAtZoom(trace, zoomScale, selectedIndices = []) {
+export function viewerTraceStyleAtZoom(trace, zoomScale) {
   const scale = finitePositive(zoomScale, "zoom scale")
   const role = trace?.meta?.meia_role
   const baseMarkerSizes = trace?.meta?.meia_base_marker_sizes
@@ -41,35 +37,7 @@ export function viewerTraceStyleAtZoom(trace, zoomScale, selectedIndices = []) {
       throw new Error("atom trace is missing base marker sizes")
     }
     return {
-      "marker.size": baseMarkerSizes.map(size => scaleMarkerSize(size, scale, true)),
-    }
-  }
-  if (role === "selection") {
-    if (!Array.isArray(baseMarkerSizes)) {
-      throw new Error("selection trace is missing base marker sizes")
-    }
-    const sourceAtomIndices = trace?.meta?.meia_source_atom_indices
-    if (
-      !Array.isArray(sourceAtomIndices)
-      || sourceAtomIndices.length !== baseMarkerSizes.length
-      || sourceAtomIndices.some(index => !Number.isInteger(index) || index < 0)
-    ) {
-      throw new Error("selection trace is missing source atom indices")
-    }
-    const selected = new Set(selectedIndices)
-    return {
-      "marker.size": baseMarkerSizes.map(
-        (size, index) => scaleMarkerSize(
-          size,
-          scale,
-          selected.has(sourceAtomIndices[index]),
-        ),
-      ),
-      "marker.color": baseMarkerSizes.map(
-        (_size, index) => selected.has(sourceAtomIndices[index])
-          ? SELECTED_COLOR
-          : TRANSPARENT_COLOR,
-      ),
+      "marker.size": baseMarkerSizes.map(size => scaleMarkerSize(size, scale)),
     }
   }
   if (["bonds", "bond_outlines", "hydrogen_bonds"].includes(role)) {
@@ -160,7 +128,7 @@ export function sparseSelectionTraceUpdate(
     update.z.push(z[index])
     update.customdata.push(customdata[index])
     update["marker.size"].push(
-      scaleMarkerSize(baseMarkerSizes[index], scale, true),
+      scaleMarkerSize(baseMarkerSizes[index], scale),
     )
     update["marker.color"].push(SELECTED_COLOR)
   }
@@ -198,13 +166,14 @@ export function plotlyCombinedTraceUpdate(
   const updates = []
   for (let index = 0; index < traces.length; index += 1) {
     const trace = traces[index]
+    // 选择高亮轨迹始终按当前选区稀疏重建，不走按比例缩放的通用样式。
     const update = trace?.meta?.meia_role === "selection"
       ? sparseSelectionTraceUpdate(
         atomTrace,
         selectedIndices,
         zoomScale,
       )
-      : viewerTraceStyleAtZoom(trace, zoomScale, selectedIndices)
+      : viewerTraceStyleAtZoom(trace, zoomScale)
     if (update === null) {
       continue
     }

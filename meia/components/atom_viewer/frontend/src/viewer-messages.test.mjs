@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import test from "node:test"
 
 import {
@@ -69,14 +69,15 @@ test("message-only replacement preserves interaction state", () => {
 
 test("frontend production text has no hardcoded Han runtime strings", async () => {
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8")
-  const sources = await Promise.all([
-    readFile(new URL("./main.mjs", import.meta.url), "utf8"),
-    readFile(new URL("./camera-controls.mjs", import.meta.url), "utf8"),
-  ])
-  const runtimeSource = sources
+  const sourceDirectory = new URL("./", import.meta.url)
+  const runtimeSources = (await readdir(sourceDirectory))
+    .filter(name => name.endsWith(".mjs") && !name.endsWith(".test.mjs"))
+    .map(name => readFile(new URL(name, sourceDirectory), "utf8"))
+  const runtimeSource = (await Promise.all(runtimeSources))
     .map(source => source.replace(/^\s*\/\/.*$/gm, ""))
     .join("\n")
 
+  assert.ok(runtimeSources.length > 0)
   assert.doesNotMatch(html, /[\u3400-\u9fff]/u)
   assert.doesNotMatch(runtimeSource, /[\u3400-\u9fff]/u)
 })

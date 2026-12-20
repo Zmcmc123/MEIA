@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
 import test from "node:test"
 
 import {
@@ -119,13 +118,3 @@ test("malformed or unavailable browser storage fails closed", () => {
 })
 
 
-test("onRender is wired through cache loading and reconciliation before Plotly.react", async () => {
-  const mainSource = await readFile(new URL("./main.mjs", import.meta.url), "utf8")
-
-  assert.match(mainSource, /loadViewerSessionState\(/u)
-  assert.match(mainSource, /reconcileViewerSessionState\(/u)
-  assert.match(
-    mainSource,
-    /async function onRender[\s\S]*loadViewerSessionState\([\s\S]*reconcileViewerSessionState\([\s\S]*Plotly\.react\(/u,
-  )
-})
