@@ -5,15 +5,11 @@ from dataclasses import replace
 import pytest
 from ase import Atoms
 
-from meia.atom_styles import (
-    AtomHydrogenBondOverride,
-    AtomSelectionSettings,
-    HiddenAtom,
-    OverrideVisibility,
-)
+from meia.style import AtomHydrogenBondOverride, AtomSelectionSettings, HiddenAtom
+from meia.bond_rules import OverrideVisibility
 from meia.i18n import LocalizedError
 from meia.render_topology import build_render_topology, compose_render_context, topology_key
-from meia.visual_state import VisualizationState
+from meia.state import VisualizationState
 
 
 def test_hidden_atoms_and_hydrogen_overrides_reuse_the_cached_topology():

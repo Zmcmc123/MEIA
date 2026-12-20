@@ -8,7 +8,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, Ellipse, Polygon
 
 from meia.bond_rules import BondPairRule, BondSettings, resolve_bonds
-from meia.config import RenderConfig
+from meia.state import RenderConfig
 from meia.geometry import compute_bond_geometries
 from meia.periodic_display import CellPeriodicSettings, build_periodic_display
 from meia.projection import project_periodic_display

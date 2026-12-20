@@ -11,7 +11,7 @@ from typing import Mapping, Optional
 from xml.etree import ElementTree as ET
 import matplotlib.pyplot as plt
 
-from .config import RenderConfig
+from .state import RenderConfig
 from .i18n import LocalizedError
 
 

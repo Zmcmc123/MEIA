@@ -16,7 +16,7 @@ from meia.presets import PresetError, load_default_style, parse_preset, workspac
 from meia.preview import PreviewKey
 from meia.renderer import render_2d
 from meia.viewer import create_3d_figure
-from meia.visual_state import VisualizationState, resolve_render_context
+from meia.state import VisualizationState, resolve_render_context
 from meia.workspace import build_workspace_snapshot
 
 

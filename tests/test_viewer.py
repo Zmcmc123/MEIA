@@ -12,17 +12,22 @@ from ase import Atoms
 from ase.utils import rotate
 from matplotlib.patches import Ellipse, Polygon
 
-from meia.atom_styles import AtomSelectionSettings, HiddenAtom
+from meia.style import (
+    AtomSelectionSettings,
+    HiddenAtom,
+    CovalentSizeProfile,
+    SizeProfileSettings,
+    BondModuleSettings,
+    PortableStyle,
+)
 from meia.components import atom_viewer as atom_viewer_package
 from meia.components.atom_viewer import REQUIRED_MESSAGE_KEYS, render_atom_viewer
-from meia.config import RenderConfig
+from meia.state import RenderConfig, VisualizationState, resolve_render_context
 from meia.i18n import I18n, Locale
 from meia.bond_rules import BondPairRule, BondSettings
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
-from meia.presets import PresetError, load_default_style, parse_preset
-from meia.presets import style_preset_to_json
+from meia.presets import PresetError, load_default_style, parse_preset, style_preset_to_json
 from meia.renderer import render_2d
-from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
 from meia.view_state import (
     AcceptedCameraEvent,
     AppliedViewState,
@@ -42,12 +47,6 @@ from meia.view_state import (
     rotation_matrix_to_camera,
     store_applied_view_state,
     update_applied_view,
-)
-from meia.visual_state import (
-    BondModuleSettings,
-    PortableStyle,
-    VisualizationState,
-    resolve_render_context,
 )
 
 

@@ -8,12 +8,16 @@ import numpy as np
 from PIL import Image
 from ase import Atoms
 
-from meia.atom_styles import AtomColorStrength, AtomSelectionSettings
-from meia.config import RenderConfig
-from meia.display_complexity import DisplayComplexity, measure_display_complexity
-from meia.i18n import I18n, Locale
-from meia.presets import visual_state_fingerprint
+from meia.style import AtomColorStrength, AtomSelectionSettings
+from meia.state import (
+    RenderConfig,
+    VisualizationState,
+    replace_atom_selection,
+    resolve_render_context,
+)
 from meia.preview import (
+    DisplayComplexity,
+    measure_display_complexity,
     PREVIEW_CSS_HEIGHT,
     PREVIEW_CSS_WIDTH,
     PREVIEW_PIXEL_HEIGHT,
@@ -26,8 +30,9 @@ from meia.preview import (
     render_preview_png,
     should_render_preview,
 )
+from meia.i18n import I18n, Locale
+from meia.presets import visual_state_fingerprint
 from meia.renderer import render_2d
-from meia.visual_state import VisualizationState, replace_atom_selection, resolve_render_context
 
 
 def test_preview_is_exactly_two_device_pixels_per_css_pixel(sample_atoms):

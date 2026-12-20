@@ -37,11 +37,11 @@ from matplotlib.patches import PathPatch
 
 from ase import Atoms
 
-from .atom_styles import AtomSelectionSettings
+from .style import AtomSelectionSettings
 from .bond_rules import BondSettings, initialize_bond_settings, resolve_bonds
 from .projection import ProjectionResult, project_periodic_display
 from .geometry import BondGeometry, compute_bond_geometries
-from .config import RenderConfig
+from .state import RenderConfig
 from .hydrogen_bonds import (
     HYDROGEN_BOND_2D_WIDTH,
     HydrogenBondGeometry,

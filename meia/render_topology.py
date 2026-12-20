@@ -11,9 +11,15 @@ from ase.data import chemical_symbols
 
 from .interface_surface import build_surface
 
-from .atom_styles import (
+from .style import (
+    BondModuleSettings,
+    HydrogenBondSettings,
+    PairRuleDefaults,
+    RadiusMode,
     atom_color_override_mapping,
     color_strength_mapping,
+    resolve_active_bond_width,
+    resolve_display_radii as resolve_profile_display_radii,
     validate_atom_selection_settings,
 )
 from .bond_rules import (
@@ -24,11 +30,9 @@ from .bond_rules import (
     BondStyle,
     ResolvedBond,
 )
-from .config import RenderConfig
 from .hydrogen_bonds import (
     DisplayHydrogenBond,
     HydrogenBondCandidate,
-    HydrogenBondSettings,
     instantiate_periodic_hydrogen_bonds,
     resolve_hydrogen_bond_candidates,
 )
@@ -39,15 +43,9 @@ from .periodic_display import (
     build_periodic_display,
     normalize_periodic_settings,
 )
-from .size_profiles import (
-    RadiusMode,
-    resolve_active_bond_width,
-    resolve_display_radii as resolve_profile_display_radii,
-)
 from .view_state import camera_to_rotation_matrix
-from .visual_state import (
-    BondModuleSettings,
-    PairRuleDefaults,
+from .state import (
+    RenderConfig,
     RenderContext,
     VisualizationState,
     _resolve_context_bonds,

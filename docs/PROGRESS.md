@@ -12,10 +12,10 @@
 | 3D 交互双语      | 视角、轴向、选择、错误、无障碍标签和 Plotly 图例全部由词典提供；英文成键术语统一为 `Detected Bonds` / `Show Detected Bonds`           | `meia/viewer.py`, `meia/components/atom_viewer/`                              |
 | 切换状态保留       | 语言切换前的结构、侧栏未提交草稿、3D 相机方向、缩放、角度步长、选择模式和临时选区保留；结构或视图修订变化时自动隔离旧状态                                   | `app.py`, `meia/components/atom_viewer/frontend/src/viewer-session-state.mjs` |
 | 可追溯双语错误      | 预设、构型读取、原子尺寸/颜色、键范围/描边、氢键阈值、周期范围/上限、选择和相机均携带稳定翻译键与参数；未知第三方错误保留原始详情和用户路径                          | `meia/i18n.py`, `meia/presets.py`, `meia/io.py`, visual-domain modules        |
-| 双尺寸档案        | 共价半径与相等半径各自保存全局倍率、元素覆盖和化学键粗细；默认分别为 `0.6 / 0.45` 与 `1.0 / 0.35 Å / 0.45`                          | `meia/size_profiles.py`, `meia/sidebar.py`                                    |
-| 原子化模式应用      | 下拉切换只修改草稿；点击“应用原子设置”后，目标档案的原子半径与化学键粗细同时生效                                                        | `app.py`, `meia/sidebar.py`, `meia/visual_state.py`                           |
-| 跨视图半径一致      | 单一 `RenderContext` 解析最终半径，3D、2D、SVG/PNG/PDF、化学键与氢键表面裁剪共用                                         | `meia/config.py`, `meia/projection.py`, `meia/viewer.py`, `meia/renderer.py`  |
-| 一键还原         | 按钮位于侧栏最底部；恢复原子/键/晶胞与周期性/选择，清除已作废草稿，保留相机、导出、结构和快照会话                                               | `app.py`, `meia/sidebar.py`, `meia/visual_state.py`                           |
+| 双尺寸档案        | 共价半径与相等半径各自保存全局倍率、元素覆盖和化学键粗细；默认分别为 `0.6 / 0.45` 与 `1.0 / 0.35 Å / 0.45`                          | `meia/style.py`, `meia/sidebar.py`                                    |
+| 原子化模式应用      | 下拉切换只修改草稿；点击“应用原子设置”后，目标档案的原子半径与化学键粗细同时生效                                                        | `app.py`, `meia/sidebar.py`, `meia/state.py`                           |
+| 跨视图半径一致      | 单一 `RenderContext` 解析最终半径，3D、2D、SVG/PNG/PDF、化学键与氢键表面裁剪共用                                         | `meia/state.py`, `meia/projection.py`, `meia/viewer.py`, `meia/renderer.py`  |
+| 一键还原         | 按钮位于侧栏最底部；恢复原子/键/晶胞与周期性/选择，清除已作废草稿，保留相机、导出、结构和快照会话                                               | `app.py`, `meia/sidebar.py`, `meia/state.py`                           |
 | 严格 schema v7 | 顶层 `size_profiles` 保存当前模式和两套完整档案；当前元数据使用 `meia_version`，旧版与未来版明确拒绝                               | `meia/presets.py`, `meia/workspace.py`, `meia/batch.py`                       |
 | MEIA 持久化产物   | 通用风格和工作状态分别使用 `.style.meia.json` 与 `.workspace.meia.json`，默认导出名为 `meia-visual-state`             | `meia/brand.py`, `meia/presets.py`, `meia/workspace.py`                       |
 | 发布许可与署名   | MEIA 自有代码使用 PolyForm Noncommercial 1.0.0；商业使用需单独书面授权，第三方组件保留原许可；中英文页面统一显示 `Xiaomei_974 & codex` | `LICENSE.md`, `license/`, `app.py` |

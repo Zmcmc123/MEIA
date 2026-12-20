@@ -22,7 +22,7 @@ from .presets import (
     WorkspaceSnapshot,
 )
 from .periodic_display import normalize_periodic_settings
-from .visual_state import VisualizationState
+from .state import VisualizationState
 
 
 class WorkspaceError(LocalizedError):

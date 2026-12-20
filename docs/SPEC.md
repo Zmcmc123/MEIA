@@ -285,7 +285,7 @@ Python 包、导入路径和批处理入口统一为 `meia/`、`meia.*` 和 `pyt
 │  - geometry.py     键几何计算         │
 │  - renderer.py     渲染管线           │
 │  - export.py       导出               │
-│  - config.py       参数配置           │
+│  - state.py       状态与渲染上下文     │
 ├─────────────────────────────────────┤
 │  结构读取层（ASE）                    │
 │  - io.py 统一适配入口                  │
@@ -299,20 +299,16 @@ Python 包、导入路径和批处理入口统一为 `meia/`、`meia.*` 和 `pyt
 
 | 模块 | 职责 | 输入 | 输出 |
 |------|------|------|------|
-| `config.py` | 参数配置与默认值 | — | `RenderConfig` dataclass |
 | `io.py` | 构型文件读取与 LAMMPS data 格式适配 | 文件路径 | `Atoms` |
 | `periodic_display.py` | 元素无关的周期成键图展开、显示实例、诊断与 50,000 实例上限 | atoms, `BondResolution.matched`, `CellPeriodicSettings` | `PeriodicDisplay` |
 | `projection.py` | 周期显示实例 3D→2D 投影 | atoms, `PeriodicDisplay`, rotation | `ProjectionResult`（2D 坐标、源身份、显示像、Z 深度、半径、颜色） |
 | `bonds.py` | 兼容式共价半径成键识别 | atoms, cutoff | `List[Bond]` |
 | `bond_rules.py` | 元素对距离规则、具体原子例外与最终可见键解析 | atoms, `BondSettings` | `BondResolution` |
-| `size_profiles.py` | 共价/相等两套独立原子半径与键宽档案、最终显示半径解析 | `SizeProfileSettings` / 元素序列 | 显示半径 / 活动键宽 |
-| `visual_state.py` | 视角、原子、化学键、晶胞与周期性、导出和具体原子的唯一已应用状态；保留一次性上下文兼容入口 | 模块状态 / atoms | `VisualizationState` / `RenderContext` |
+| `style.py` | 风格与设置的唯一定义处：通用风格（视角、尺寸档案、原子、化学键、氢键、导出）、具体原子选择记录与数值界面边界 `LIMITS` | — | `PortableStyle` / `AtomSelectionSettings` |
+| `state.py` | 已应用可视化状态、状态操作，以及 2D/3D/导出共用的 `RenderContext` 与 `RenderConfig` | `PortableStyle` / atoms | `VisualizationState` / `RenderContext` |
 | `render_topology.py` | 为成键、周期显示和氢键候选构建显式缓存键，将拓扑与便宜的视觉样式组合分层 | atoms / `VisualizationState` | `RenderTopology` / `RenderContext` |
-| `display_complexity.py` | 统计可见原子、键与氢键实例并选择 2D/3D 交互策略 | source count / `RenderContext` | `DisplayComplexity` |
-| `preview_state.py` | 为 2D 字节产物维护当前/过期指纹和下载保护 | structure / state / camera fingerprint | `PreviewArtifact` / `PreviewStatus` |
-| `selection_paging.py` | 大体系侧栏分页选择和跨页并集/移除语义 | atom count / page / current selection | `AtomSelectionPage` / selected indices |
-| `sidebar.py` | 各模块缓冲表单和显式提交边界 | 已应用模块状态 | 完整候选模块状态或 `None` |
-| `atom_styles.py` | 统一选区、具体原子颜色、绝对色彩强度和成键例外操作 | atoms / `AtomSelectionSettings` | 原子化更新后的设置 / 色彩映射 |
+| `preview.py` | 2D 预览产物的当前/过期指纹、下载保护与显示负载估算（2D/3D 交互策略） | structure / state / camera fingerprint / `RenderContext` | `PreviewArtifact` / `PreviewStatus` / `DisplayComplexity` |
+| `sidebar.py` | 各模块缓冲表单、显式提交边界与大体系分页选择 | 已应用模块状态 | 完整候选模块状态或 `None` |
 | `geometry.py` | 键的 2D 几何计算 | Bond, ProjectionResult | `BondGeometry`（矩形/椭圆参数） |
 | `renderer.py` | 渲染管线 | ProjectionResult, List[Bond], RenderConfig | Matplotlib Figure |
 | `export.py` | 图像导出与 SVG 单键真分组 | Figure, 格式 | SVG/PNG/PDF 文件 |

@@ -19,7 +19,7 @@ from ase import Atoms
 from ase.utils import rotate
 
 from .bond_rules import DEGENERATE_CELL_LENGTH_ANGSTROM
-from .config import RenderConfig
+from .state import RenderConfig
 from .periodic_display import (
     AtomInstanceKey,
     CellPeriodicSettings,

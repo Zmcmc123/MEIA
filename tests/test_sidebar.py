@@ -5,22 +5,26 @@ from contextlib import nullcontext
 import pytest
 from ase import Atoms
 
-from meia.atom_styles import (
+from meia.style import (
     AtomColorOverride,
     AtomColorStrength,
     AtomSelectionSettings,
+    HydrogenBondSettings,
+    RadiusMode as ProfileRadiusMode,
+    SizeProfileSettings,
+    UniformSizeProfile,
+    AtomCellSettings,
+    BondModuleSettings,
+    ExportSettings,
 )
 from meia.bond_rules import AtomBondOverride, BondPairRule, BondStrokeStyle, OverrideVisibility
-from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.i18n import LocalizedError
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
-from meia.selection_paging import (
+from meia.sidebar import (
     ATOM_SELECTION_PAGE_SIZE,
     LARGE_SELECTION_THRESHOLD,
     apply_page_selection,
     selection_page,
-)
-from meia.sidebar import (
     ATOM_SELECTION_DRAFT_REVISION_KEY,
     AtomFormSubmission,
     parse_indices,
@@ -30,8 +34,6 @@ from meia.sidebar import (
     render_cell_periodic_form,
     render_export_form,
 )
-from meia.size_profiles import RadiusMode as ProfileRadiusMode, SizeProfileSettings, UniformSizeProfile
-from meia.visual_state import AtomCellSettings, BondModuleSettings, ExportSettings
 
 
 class FakeStreamlit:

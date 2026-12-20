@@ -3,7 +3,7 @@
 import numpy as np
 from ase.data import atomic_numbers, covalent_radii
 
-from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings, resolve_display_radii
+from meia.style import CovalentSizeProfile, SizeProfileSettings, resolve_display_radii
 
 
 def test_display_radii_expand_per_element_values_in_input_order():

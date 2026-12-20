@@ -6,15 +6,23 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-from meia.atom_styles import (
+from meia.style import (
     AtomColorOverride,
     AtomColorStrength,
     AtomHydrogenBondOverride,
     AtomSelectionSettings,
     HiddenAtom,
+    HydrogenBondSettings,
+    CovalentSizeProfile,
+    SizeProfileSettings,
+    AtomCellSettings,
+    BondModuleSettings,
+    ExportSettings,
+    PairRuleDefaults,
+    PortableStyle,
+    ViewSettings,
 )
 from meia.bond_rules import AtomBondOverride, BondPairRule, OverrideVisibility
-from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,
@@ -22,24 +30,8 @@ from meia.periodic_display import (
     normalize_periodic_settings,
 )
 from meia.render_topology import build_render_topology, compose_render_context, topology_key
-from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
 from meia.view_state import CameraState
-from meia.visual_state import (
-    AtomCellSettings,
-    BondModuleSettings,
-    ExportSettings,
-    PairRuleDefaults,
-    PortableStyle,
-    ViewSettings,
-    VisualizationState,
-    apply_camera_only,
-    apply_portable_style,
-    merge_pair_rules_for_structure,
-    merge_portable_style_for_structure,
-    replace_atom_cell,
-    reset_visual_modules_from_style,
-    resolve_render_context,
-)
+from meia.state import VisualizationState, apply_camera_only, apply_portable_style, merge_pair_rules_for_structure, merge_portable_style_for_structure, replace_atom_cell, reset_visual_modules_from_style, resolve_render_context
 
 
 def _default_state() -> VisualizationState:

@@ -10,7 +10,7 @@ import numpy as np
 import plotly.graph_objects as go
 from matplotlib.colors import to_rgb
 
-from .atom_styles import AtomSelectionSettings, apply_color_strength
+from .style import AtomSelectionSettings, apply_color_strength
 from .geometry import clip_bond_to_spheres
 from .bond_rules import (
     BondSettings,
@@ -18,7 +18,7 @@ from .bond_rules import (
     resolve_bonds,
 )
 from .components.atom_viewer import render_atom_viewer as atom_viewer
-from .config import RenderConfig
+from .state import RenderConfig
 from .hydrogen_bonds import (
     HYDROGEN_BOND_3D_WIDTH,
     instantiate_periodic_hydrogen_bonds,

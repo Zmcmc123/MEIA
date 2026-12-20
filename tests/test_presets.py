@@ -13,7 +13,7 @@ from ase.data.colors import jmol_colors
 from matplotlib.colors import to_hex
 
 import meia
-from meia.atom_styles import (
+from meia.style import (
     AtomColorOverride,
     AtomColorStrength,
     AtomHydrogenBondOverride,
@@ -21,6 +21,15 @@ from meia.atom_styles import (
     HiddenAtom,
     compact_color_strengths,
     resolved_color_strengths,
+    CovalentSizeProfile,
+    RadiusMode as ProfileRadiusMode,
+    SizeProfileSettings,
+    UniformSizeProfile,
+    AtomCellSettings,
+    BondModuleSettings,
+    ExportSettings,
+    PortableStyle,
+    ViewSettings,
 )
 from meia.bond_rules import AtomBondOverride, BondPairRule, BondStrokeStyle, OverrideVisibility
 from meia.i18n import APP_LOCALE_KEY, I18n, Locale
@@ -40,17 +49,8 @@ from meia.presets import (
     workspace_snapshot_to_json,
     visual_state_fingerprint,
 )
-from meia.size_profiles import CovalentSizeProfile, RadiusMode as ProfileRadiusMode, SizeProfileSettings, UniformSizeProfile
 from meia.view_state import CameraState
-from meia.visual_state import (
-    AtomCellSettings,
-    BondModuleSettings,
-    ExportSettings,
-    PortableStyle,
-    ViewSettings,
-    VisualizationState,
-    resolve_render_context,
-)
+from meia.state import VisualizationState, resolve_render_context
 from meia.workspace import (
     ActiveWorkspace,
     activate_upload,

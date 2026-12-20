@@ -24,22 +24,19 @@ from meia.batch import (
     main as batch_main,
 )
 from meia.bond_rules import BondPairRule, BondStrokeStyle
-from meia.config import RenderConfig
+from meia.state import RenderConfig, VisualizationState
 from meia.presets import PresetError, load_default_style
-from meia.size_profiles import (
+from meia.style import (
     CovalentSizeProfile,
     RadiusMode as ProfileRadiusMode,
     SizeProfileSettings,
     UniformSizeProfile,
-)
-from meia.view_state import camera_to_rotation_matrix
-from meia.visual_state import (
     AtomCellSettings,
     BondModuleSettings,
     ExportSettings as AppliedExportSettings,
     PortableStyle,
-    VisualizationState,
 )
+from meia.view_state import camera_to_rotation_matrix
 from meia.workspace import build_style_preset, build_workspace_snapshot
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

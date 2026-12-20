@@ -9,17 +9,11 @@ from ase.visualize.plot import plot_atoms
 from matplotlib.patches import Circle as MplCircle
 
 import meia.projection as projection_module
-from meia.atom_styles import AtomSelectionSettings, HiddenAtom
+from meia.style import AtomSelectionSettings, HiddenAtom, BondModuleSettings, PortableStyle
 from meia.bond_rules import BondPairRule
-from meia.config import RenderConfig
+from meia.state import RenderConfig, VisualizationState, resolve_render_context
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 from meia.projection import project_atoms
-from meia.visual_state import (
-    BondModuleSettings,
-    PortableStyle,
-    VisualizationState,
-    resolve_render_context,
-)
 
 
 def _periodic_context(atoms, *, hidden_atoms=(), show_unit_cell=0):

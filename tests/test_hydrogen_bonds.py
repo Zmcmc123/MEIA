@@ -8,12 +8,17 @@ import pytest
 from ase import Atoms
 
 import meia.hydrogen_bonds as hydrogen_bond_module
-from meia.atom_styles import (
+from meia.style import (
     AtomColorStrength,
     AtomHydrogenBondOverride,
     AtomSelectionSettings,
     HiddenAtom,
     apply_color_strength,
+    HydrogenBondSettings,
+    CovalentSizeProfile,
+    SizeProfileSettings,
+    BondModuleSettings,
+    PortableStyle,
 )
 from meia.bond_rules import (
     BondPairRule,
@@ -22,20 +27,13 @@ from meia.bond_rules import (
     ResolvedBond,
     resolve_bonds,
 )
-from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,
     build_periodic_display,
 )
 from meia.renderer import render_2d
-from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
-from meia.visual_state import (
-    BondModuleSettings,
-    PortableStyle,
-    VisualizationState,
-    resolve_render_context,
-)
+from meia.state import VisualizationState, resolve_render_context
 
 
 def _oh_bond(

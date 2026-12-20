@@ -9,18 +9,18 @@ from ase import Atoms
 import meia.projection as projection_module
 import meia.renderer as renderer_module
 import meia.viewer as viewer_module
-from meia.atom_styles import AtomColorStrength, AtomSelectionSettings, HiddenAtom
+from meia.style import (
+    AtomColorStrength,
+    AtomSelectionSettings,
+    HiddenAtom,
+    BondModuleSettings,
+    PortableStyle,
+)
 from meia.bond_rules import BondPairRule, BondSettings
-from meia.config import RenderConfig
+from meia.state import RenderConfig, VisualizationState, resolve_render_context
 from meia.export import export_figure
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 from meia.renderer import render_2d
-from meia.visual_state import (
-    BondModuleSettings,
-    PortableStyle,
-    VisualizationState,
-    resolve_render_context,
-)
 
 
 def _bond_groups(svg_bytes: bytes):

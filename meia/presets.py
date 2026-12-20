@@ -18,15 +18,14 @@ import numpy as np
 from ase import Atoms
 from ase.data import atomic_numbers, chemical_symbols
 
-from .atom_styles import (AtomColorOverride, AtomColorStrength, AtomHydrogenBondOverride, AtomSelectionSettings,
-                          HiddenAtom, compact_color_strengths, resolved_color_strengths, validate_atom_selection_settings)
+from .style import (AtomCellSettings, AtomColorOverride, AtomColorStrength, AtomHydrogenBondOverride,
+                    AtomSelectionSettings, BondModuleSettings, CovalentSizeProfile, ExportSettings, HiddenAtom,
+                    HydrogenBondSettings, PairRuleDefaults, PortableStyle, SizeProfileSettings, UniformSizeProfile,
+                    ViewSettings, compact_color_strengths, resolved_color_strengths, validate_atom_selection_settings)
 from .bond_rules import AtomBondOverride, BondPairRule, BondStrokeStyle, normalize_element_pair
-from .hydrogen_bonds import HydrogenBondSettings
 from .periodic_display import CellPeriodicSettings, PeriodicRange
-from .size_profiles import CovalentSizeProfile, SizeProfileSettings, UniformSizeProfile
 from .view_state import CameraState
-from .visual_state import (AtomCellSettings, BondModuleSettings, ExportSettings, PairRuleDefaults, PortableStyle,
-                           ViewSettings, VisualizationState, apply_portable_style)
+from .state import VisualizationState, apply_portable_style
 from .i18n import LocalizedError
 from .interface_surface import SurfaceSettings
 

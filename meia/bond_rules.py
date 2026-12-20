@@ -7,7 +7,7 @@ from enum import Enum
 from itertools import combinations_with_replacement
 import math
 from types import MappingProxyType
-from typing import Mapping, Sequence, Tuple
+from typing import TYPE_CHECKING, Mapping, Sequence, Tuple
 
 import numpy as np
 from ase import Atoms
@@ -16,8 +16,12 @@ from ase.neighborlist import neighbor_list
 from matplotlib.colors import is_color_like
 from .i18n import LocalizedError
 
-from .config import DEFAULT_STROKE_COLOR, RenderConfig
+if TYPE_CHECKING:
+    from .state import RenderConfig
 
+
+# 原子轮廓与化学键共用的默认描边色。
+DEFAULT_STROKE_COLOR = "#231815"
 
 ElementPair = Tuple[str, str]
 DEFAULT_PAIR_DISTANCE_MULTIPLIERS: Mapping[ElementPair, float] = MappingProxyType(

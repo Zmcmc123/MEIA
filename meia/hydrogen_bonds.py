@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 import math
 from typing import Mapping, Sequence
 
@@ -11,19 +10,20 @@ import numpy as np
 from ase import Atoms
 from ase.neighborlist import neighbor_list
 
-from .atom_styles import (
+from .style import (
+    HYDROGEN_BOND_MAX_DISTANCE,
+    HYDROGEN_BOND_MIN_ANGLE,
     AtomSelectionSettings,
     apply_color_strength,
     normalize_color_strength,
+    validate_hydrogen_thresholds,
 )
 from .bond_rules import (
     OverrideVisibility,
     ResolvedBond,
-    finite_number,
     periodic_neighbor_source,
 )
 from .geometry import clip_bond_to_spheres
-from .i18n import LocalizedError
 from .periodic_display import (
     AtomInstanceKey,
     LatticeShift,
@@ -35,39 +35,12 @@ from .periodic_display import (
 from .projection import ProjectionResult
 
 
-HYDROGEN_BOND_MAX_DISTANCE = 2.5
-HYDROGEN_BOND_MIN_ANGLE = 120.0
 # 供体 O–H 的固定判定阈值（Å）：与普通键规则及其可见性解耦，
 # 避免 O–H 略超过共价上限时氢键静默消失。
 HYDROGEN_BOND_DONOR_MAX_DISTANCE = 1.3
 HYDROGEN_BOND_COLOR = "#78909C"
 HYDROGEN_BOND_2D_WIDTH = 1.0
 HYDROGEN_BOND_3D_WIDTH = 3.0
-_finite_threshold = partial(finite_number, error=LocalizedError, prefix="hydrogen")
-
-
-@dataclass(frozen=True)
-class HydrogenBondSettings:
-    """氢键显示与几何筛选的已应用全局设置。"""
-
-    draw: bool = True
-    max_hydrogen_oxygen_distance: float = HYDROGEN_BOND_MAX_DISTANCE
-    min_angle_degrees: float = HYDROGEN_BOND_MIN_ANGLE
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.draw, bool):
-            raise LocalizedError(
-                "氢键显示开关必须是布尔值",
-                message_key="hydrogen.draw_boolean",
-                message_params={"value": repr(self.draw)},
-            )
-        maximum, angle = _validated_thresholds(
-            self.max_hydrogen_oxygen_distance, self.min_angle_degrees
-        )
-        object.__setattr__(self, "max_hydrogen_oxygen_distance", maximum)
-        object.__setattr__(self, "min_angle_degrees", angle)
-
-
 @dataclass(frozen=True)
 class HydrogenBondCandidate:
     """一根满足几何硬条件、保留周期像身份的 O–H···O 候选。"""
@@ -111,32 +84,6 @@ class HydrogenBondGeometry:
     acceptor_oxygen_image_shift: LatticeShift
 
 
-def _validated_thresholds(
-    max_hydrogen_oxygen_distance: float,
-    min_angle_degrees: float,
-) -> tuple[float, float]:
-    """校验并返回 H···O 最大距离与 O–H···O 最小夹角。"""
-    maximum = _finite_threshold(
-        max_hydrogen_oxygen_distance, "H···O 最大距离", "maximum H···O distance"
-    )
-    angle = _finite_threshold(
-        min_angle_degrees, "O–H···O 最小夹角", "minimum O–H···O angle"
-    )
-    if maximum <= 0:
-        raise LocalizedError(
-            "H···O 最大距离必须大于 0 Å",
-            message_key="hydrogen.distance_positive",
-            message_params={"value": maximum},
-        )
-    if not 0 <= angle <= 180:
-        raise LocalizedError(
-            "O–H···O 最小夹角必须在 0°–180° 之间",
-            message_key="hydrogen.angle_range",
-            message_params={"value": angle},
-        )
-    return maximum, angle
-
-
 def _angle_degrees(vector_a: np.ndarray, vector_b: np.ndarray) -> float | None:
     norm_a = float(np.linalg.norm(vector_a))
     norm_b = float(np.linalg.norm(vector_b))
@@ -166,7 +113,7 @@ def resolve_hydrogen_bond_candidates(
     """
     if not isinstance(atoms, Atoms):
         raise TypeError("氢键候选必须绑定 ASE Atoms")
-    maximum, minimum_angle = _validated_thresholds(
+    maximum, minimum_angle = validate_hydrogen_thresholds(
         max_hydrogen_oxygen_distance, min_angle_degrees
     )
     if len(atoms) == 0:

@@ -24,9 +24,7 @@ from meia import (
     WORKSPACE_JSON_SUFFIX,
     __version__,
 )
-from meia.atom_styles import replace_selected_indices
 from meia.bond_rules import normalize_element_pair
-from meia.display_complexity import measure_display_complexity
 from meia.export import export_figure
 from meia.i18n import (
     APP_LOCALE_SOURCE_KEY,
@@ -56,6 +54,7 @@ from meia.preview import (
     PreviewArtifact,
     PreviewKey,
     PreviewStatus,
+    measure_display_complexity,
     preview_image_html,
     preview_status,
     render_preview_png,
@@ -70,7 +69,6 @@ from meia.render_topology import (
 from meia.sidebar import (
     ATOM_SELECTION_DRAFT_REVISION_KEY,
     atom_selection_draft_widget_key,
-    initialize_visual_state,
     load_visual_state,
     matched_bond_pairs,
     render_atom_cell_form,
@@ -96,15 +94,17 @@ from meia.view_state import (
     store_applied_view_state,
     update_applied_view,
 )
-from meia.visual_state import (
+from meia.state import (
     PortableStyle,
     VisualizationState,
     apply_camera_only,
+    initial_state,
     replace_atom_and_size_profiles,
     replace_atom_selection,
     replace_bonds_and_size_profiles,
     replace_cell_periodic,
     replace_export,
+    replace_selected_indices,
     reset_visual_modules_from_style,
 )
 from meia.workspace import (
@@ -331,7 +331,7 @@ def _reset_visual_state_for_structure(
         or "meia_visual_state" not in st.session_state
     ):
         atoms = active.atoms if active is not None else Atoms()
-        state = initialize_visual_state(atoms, default_style)
+        state = initial_state(atoms, default_style)
         store_visual_state(st.session_state, state)
         st.session_state[VISUAL_STRUCTURE_ID_KEY] = structure_id
         st.session_state["meia_processed_selection_event_id"] = None

@@ -15,7 +15,7 @@ from meia.bond_rules import (
     reapply_bond_visibility,
     resolve_bonds,
 )
-from meia.config import RenderConfig
+from meia.state import RenderConfig
 from meia.geometry import clip_bond_to_spheres, compute_bond_geometries
 from meia.i18n import I18n, Locale
 from meia.periodic_display import BondDisplayInstance

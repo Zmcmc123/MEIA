@@ -31,8 +31,8 @@ from typing import TYPE_CHECKING, List, Optional, Sequence
 from .i18n import LocalizedError
 
 if TYPE_CHECKING:
-    from .config import RenderConfig
     from .presets import StylePreset
+    from .state import RenderConfig
 
 
 class OutputCollisionError(LocalizedError):
@@ -97,7 +97,7 @@ def _style_preset_with_overrides(
     import numpy as np
     from ase.utils import rotate
 
-    from .size_profiles import RadiusMode, replace_active_bond_width
+    from .style import RadiusMode, replace_active_bond_width
     from .view_state import rotation_matrix_to_camera
 
     style = preset.style
@@ -211,7 +211,6 @@ def batch_process(
     import matplotlib.pyplot as plt
     from ase import Atoms
 
-    from .config import RenderConfig
     from .export import export_figure
     from .io import SUPPORTED_STRUCTURE_EXTENSIONS, read_structure
     from .presets import (
@@ -222,7 +221,7 @@ def batch_process(
         load_default_style,
     )
     from .renderer import render_2d
-    from .visual_state import VisualizationState, resolve_render_context
+    from .state import RenderConfig, VisualizationState, resolve_render_context
 
     if isinstance(visualization_preset, WorkspaceSnapshot):
         raise PresetError(

@@ -32,14 +32,14 @@ from app import (
     _reset_snapshot_confirmation_for_payload,
     atom_selection_draft_widget_key,
 )
-from meia.atom_styles import AtomSelectionSettings
+from meia.style import AtomSelectionSettings, AtomCellSettings, PortableStyle
 from meia.i18n import APP_LOCALE_KEY, APP_LOCALE_SOURCE_KEY, Locale, LocalizedError
 from meia.io import StructureReadError
 from meia.periodic_display import CellPeriodicSettings, PeriodicDisplayDiagnostic, PeriodicRange
 from meia.presets import PresetError, load_default_style, style_preset_to_json, workspace_snapshot_to_json
 from meia.preview import PreviewArtifact, PreviewKey
 from meia.sidebar import VISUAL_STATE_KEY
-from meia.visual_state import AtomCellSettings, PortableStyle, VisualizationState
+from meia.state import VisualizationState
 from meia.workspace import ActiveWorkspace, build_style_preset, build_workspace_snapshot, stage_snapshot
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"

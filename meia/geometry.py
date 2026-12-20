@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from typing import List, Sequence
 import numpy as np
 
-from .atom_styles import apply_color_strength
+from .bond_rules import DEFAULT_STROKE_COLOR
 from .periodic_display import BondDisplayInstance, LatticeShift
 from .projection import ProjectionResult
-from .config import DEFAULT_STROKE_COLOR, RenderConfig
+from .state import RenderConfig
+from .style import apply_color_strength
 
 
 @dataclass(frozen=True)

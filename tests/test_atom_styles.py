@@ -5,22 +5,11 @@ import pytest
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 
-from meia.atom_styles import (
+from meia.style import (
     AtomColorOverride,
     AtomColorStrength,
-    AtomSelectionOperation,
     AtomSelectionSettings,
-    apply_atom_selection_operation,
     apply_color_strength,
-    parse_atom_index_expression,
-)
-from meia.bond_rules import (
-    AtomBondOverride,
-    BondPairRule,
-    OverrideVisibility,
-)
-from meia.config import RenderConfig
-from meia.size_profiles import (
     CovalentSizeProfile,
     RadiusMode,
     SizeProfileSettings,
@@ -29,12 +18,21 @@ from meia.size_profiles import (
     replace_active_bond_width,
     resolve_active_bond_width,
     resolve_display_radii,
-)
-from meia.visual_state import (
     BondModuleSettings,
     PortableStyle,
+)
+from meia.state import (
+    AtomSelectionOperation,
+    apply_atom_selection_operation,
+    parse_atom_index_expression,
+    RenderConfig,
     VisualizationState,
     resolve_render_context,
+)
+from meia.bond_rules import (
+    AtomBondOverride,
+    BondPairRule,
+    OverrideVisibility,
 )
 
 
