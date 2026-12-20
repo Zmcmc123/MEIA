@@ -21,6 +21,9 @@ from .presets import (
     SnapshotStructure,
     StylePreset,
     WorkspaceSnapshot,
+    style_preset_to_json,
+    visual_state_fingerprint,
+    workspace_snapshot_to_json,
 )
 from .periodic_display import normalize_periodic_settings
 from .state import VisualizationState
@@ -287,3 +290,42 @@ def build_workspace_snapshot(
         structure=SnapshotStructure.from_atoms(atoms, source_name),
         state=state,
     )
+
+
+DOWNLOAD_BYTES_KEY = "meia_download_bytes"
+
+
+@dataclass(frozen=True)
+class DownloadBytes:
+    """两份 JSON 下载内容的会话缓存及其键。"""
+
+    key: tuple
+    style_bytes: bytes
+    workspace_bytes: bytes
+
+
+def download_bytes_key(active: ActiveWorkspace, state: VisualizationState, name: str, meia_version: str) -> tuple:
+    """缓存键：结构身份、可视化状态指纹、导出名与版本；任一变化都重建。"""
+    return (active.structure_id, visual_state_fingerprint(state), name, meia_version)
+
+
+def cached_download_bytes(
+    session_state,
+    active: ActiveWorkspace,
+    state: VisualizationState,
+    name: str,
+    meia_version: str,
+) -> tuple[bytes, bytes]:
+    """返回风格预设与工作状态快照的 JSON 字节，状态不变时不重新构建和序列化。"""
+    key = download_bytes_key(active, state, name, meia_version)
+    cached = session_state.get(DOWNLOAD_BYTES_KEY)
+    if isinstance(cached, DownloadBytes) and cached.key == key:
+        return cached.style_bytes, cached.workspace_bytes
+    style_bytes = style_preset_to_json(
+        build_style_preset(state, name, meia_version)
+    ).encode("utf-8")
+    workspace_bytes = workspace_snapshot_to_json(
+        build_workspace_snapshot(active.atoms, active.source_name, state, name, meia_version)
+    ).encode("utf-8")
+    session_state[DOWNLOAD_BYTES_KEY] = DownloadBytes(key, style_bytes, workspace_bytes)
+    return style_bytes, workspace_bytes

@@ -371,5 +371,7 @@
   "file.version_notice": "This file was written by MEIA {version} while MEIA {current} is running. It can still be applied, but a few settings may not carry over exactly.",
   "file.restore_upload": "Return to the structure uploaded in this session ({source})",
   "file.upload_restored": "Returned to the structure uploaded in this session ({source}); its visual settings restarted from the default style.",
-  "file.retry_snapshot": "Retry importing this snapshot"
+  "file.retry_snapshot": "Retry importing this snapshot",
+  "export.retry": "Retry export",
+  "export.image_failed": "Image export failed. See the 2D preview for the reason and retry."
 }

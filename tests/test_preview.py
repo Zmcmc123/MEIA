@@ -23,9 +23,11 @@ from meia.preview import (
     PREVIEW_CSS_WIDTH,
     PREVIEW_PIXEL_HEIGHT,
     PREVIEW_PIXEL_WIDTH,
+    ExportRecord,
     PreviewArtifact,
     PreviewKey,
     PreviewStatus,
+    current_export,
     preview_image_html,
     preview_status,
     render_preview_png,
@@ -140,14 +142,24 @@ def test_visual_state_fingerprint_is_deterministic_without_changing_preset_encod
 def test_preview_cache_distinguishes_missing_current_and_stale():
     current = PreviewKey("structure-a", "state-a", "camera-a")
     old = PreviewKey("structure-a", "state-old", "camera-a")
-    artifact = PreviewArtifact(old, b"png", "svg", b"svg")
+    artifact = PreviewArtifact(old, b"png")
 
     assert preview_status(None, current) is PreviewStatus.MISSING
     assert preview_status(artifact, current) is PreviewStatus.STALE
-    assert (
-        preview_status(replace(artifact, key=current), current)
-        is PreviewStatus.CURRENT
-    )
+    assert preview_status(replace(artifact, key=current), current) is PreviewStatus.CURRENT
+
+
+def test_export_record_matches_preview_key_and_format():
+    """导出记录只对同一预览指纹与格式有效；失败记录同样参与匹配。"""
+    key = PreviewKey("structure-a", "state-a", "camera-a")
+    ok = ExportRecord(key, "svg", export_bytes=b"<svg/>")
+    failed = ExportRecord(key, "png", error=RuntimeError("x"))
+
+    assert current_export(ok, key, "svg") is ok and ok.failed is False
+    assert current_export(failed, key, "png") is failed and failed.failed is True
+    assert current_export(ok, key, "png") is None
+    assert current_export(ok, replace(key, camera_sha256="b"), "svg") is None
+    assert current_export(None, key, "svg") is None
 
 
 def test_small_preview_refreshes_automatically_but_large_preview_requires_click():

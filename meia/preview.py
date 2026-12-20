@@ -104,10 +104,38 @@ class PreviewKey:
 
 @dataclass(frozen=True)
 class PreviewArtifact:
+    """与一个预览指纹绑定的 2× PNG 预览。"""
+
     key: PreviewKey
     preview_png: bytes
+
+
+@dataclass(frozen=True)
+class ExportRecord:
+    """一次图像导出的结果，绑定预览指纹与导出格式。
+
+    成功时携带字节；失败时携带异常，供页面说明原因并在用户要求前不再重试。
+    """
+
+    key: PreviewKey
     export_format: str
-    export_bytes: bytes
+    export_bytes: bytes | None = None
+    error: BaseException | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.error is not None
+
+
+def current_export(record: object, key: PreviewKey, export_format: str) -> ExportRecord | None:
+    """返回与当前预览指纹和导出格式一致的导出记录，否则为 None。"""
+    if (
+        isinstance(record, ExportRecord)
+        and record.key == key
+        and record.export_format == export_format
+    ):
+        return record
+    return None
 
 
 def preview_status(

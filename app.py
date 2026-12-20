@@ -45,15 +45,15 @@ from meia.presets import (
     apply_style_preset,
     load_default_style,
     parse_preset,
-    style_preset_to_json,
-    workspace_snapshot_to_json,
 )
 from meia.preview import (
     PREVIEW_CSS_HEIGHT,
     PREVIEW_CSS_WIDTH,
+    ExportRecord,
     PreviewArtifact,
     PreviewKey,
     PreviewStatus,
+    current_export,
     measure_display_complexity,
     preview_image_html,
     preview_status,
@@ -111,8 +111,7 @@ from meia.workspace import (
     SnapshotImport,
     SnapshotImportStatus,
     UploadedStructure,
-    build_style_preset,
-    build_workspace_snapshot,
+    cached_download_bytes,
     confirm_pending_snapshot,
 )
 
@@ -125,6 +124,7 @@ SNAPSHOT_CONFIRM_KEY = "meia_snapshot_overwrite_confirmed"
 TOPOLOGY_CACHE_KEY = "meia_render_topology_cache"
 RESET_STYLE_BASELINE_KEY = "meia_reset_style_baseline"
 PREVIEW_ARTIFACT_KEY = "meia_2d_preview_artifact"
+EXPORT_RECORD_KEY = "meia_image_export_record"
 LOCALE_DRAFT_SNAPSHOT_KEY = "meia_locale_draft_snapshot"
 LOCALE_DRAFT_PREFIXES = (
     "meia_atom_cell_",
@@ -681,51 +681,30 @@ def _show_2d_preview(status: PreviewStatus, png: bytes | None, i18n: I18n) -> No
 
 def _render_export_downloads(
     container,
-    preview_artifact,
-    current_preview_key,
+    export_record: ExportRecord | None,
     active,
     state,
     export_name,
     i18n: I18n | None = None,
 ) -> None:
-    """发布 JSON，并且只在图像与当前状态一致时允许下载。"""
+    """发布两份 JSON；图像下载只在导出字节与当前预览一致时可用。"""
     i18n = i18n or I18n(Locale.ZH_CN)
     with container:
         safe_name = export_name.strip() or DEFAULT_EXPORT_STEM
         try:
-            style_preset = build_style_preset(
-                state,
-                safe_name,
-                __version__,
+            style_bytes, workspace_bytes = cached_download_bytes(
+                st.session_state, active, state, safe_name, __version__
             )
-            workspace_snapshot = build_workspace_snapshot(
-                active.atoms,
-                active.source_name,
-                state,
-                safe_name,
-                __version__,
-            )
-            style_bytes = style_preset_to_json(style_preset).encode("utf-8")
-            workspace_bytes = workspace_snapshot_to_json(
-                workspace_snapshot
-            ).encode("utf-8")
         except Exception as exc:
             st.error(i18n.error_text(exc, "export.generation_failed"))
             return
 
         stem = os.path.splitext(active.source_name)[0]
-        artifact_is_current = (
-            isinstance(preview_artifact, PreviewArtifact)
-            and preview_artifact.key == current_preview_key
-        )
-        if artifact_is_current:
-            export_format = preview_artifact.export_format
+        if export_record is not None and not export_record.failed:
+            export_format = export_record.export_format
             st.download_button(
-                label=i18n.text(
-                    "export.download_image",
-                    format=export_format.upper(),
-                ),
-                data=preview_artifact.export_bytes,
+                label=i18n.text("export.download_image", format=export_format.upper()),
+                data=export_record.export_bytes,
                 file_name=f"{stem}_meia.{export_format}",
                 mime={
                     "svg": "image/svg+xml",
@@ -734,7 +713,9 @@ def _render_export_downloads(
                 }.get(export_format, "application/octet-stream"),
             )
         else:
-            st.caption(i18n.text("export.image_unavailable"))
+            st.caption(i18n.text(
+                "export.image_failed" if export_record else "export.image_unavailable"
+            ))
         st.download_button(
             label=i18n.text("export.download_style"),
             data=style_bytes,
@@ -747,6 +728,59 @@ def _render_export_downloads(
             file_name=f"{safe_name}{WORKSPACE_JSON_SUFFIX}",
             mime="application/json",
         )
+
+
+def _generate_2d_outputs(
+    atoms,
+    output_context,
+    preview_key: PreviewKey,
+    export_format: str,
+    *,
+    preview_needed: bool,
+    export_needed: bool,
+    i18n: I18n,
+) -> None:
+    """渲染一次 2D 图，分别缓存预览 PNG 与导出字节。
+
+    导出失败只记录原因：预览保留，之后的 rerun 不再重渲染，直到用户点击重试。
+    """
+    session_state = st.session_state
+    figure_2d = None
+    error = None
+    try:
+        with st.spinner(i18n.text("preview.rendering")):
+            figure_2d = render_2d(atoms, output_context)
+        if preview_needed:
+            preview_png = render_preview_png(
+                figure_2d,
+                transparent=output_context.config.transparent,
+            )
+            if not preview_png:
+                raise ValueError("preview image data was not generated")
+            session_state[PREVIEW_ARTIFACT_KEY] = PreviewArtifact(preview_key, preview_png)
+        if export_needed:
+            with st.spinner(i18n.text("export.preparing_image", format=export_format.upper())):
+                export_bytes = export_figure(figure_2d, export_format, output_context.config)
+            if not export_bytes:
+                raise ValueError("export image data was not generated")
+            session_state[EXPORT_RECORD_KEY] = ExportRecord(
+                preview_key, export_format, export_bytes=export_bytes
+            )
+    except Exception as exc:
+        error = exc
+    finally:
+        if figure_2d is not None:
+            plt.close(figure_2d)
+    if error is None:
+        return
+    preview_is_current = (
+        preview_status(session_state.get(PREVIEW_ARTIFACT_KEY), preview_key)
+        is PreviewStatus.CURRENT
+    )
+    if preview_needed and not preview_is_current:
+        st.error(i18n.error_text(error, "export.generation_failed"))  # 预览本身失败：下次运行重试
+    else:
+        session_state[EXPORT_RECORD_KEY] = ExportRecord(preview_key, export_format, error=error)
 
 
 def _apply_viewer_event(
@@ -992,14 +1026,12 @@ def main() -> None:
         applied_view.rotation_matrix,
     )
     preview_artifact = st.session_state.get(PREVIEW_ARTIFACT_KEY)
-    if (
-        not isinstance(preview_artifact, PreviewArtifact)
-        or preview_artifact.key.structure_id != active.structure_id
+    if not isinstance(preview_artifact, PreviewArtifact) or (
+        preview_artifact.key.structure_id != active.structure_id
     ):
-        preview_artifact = None
         st.session_state.pop(PREVIEW_ARTIFACT_KEY, None)
+        preview_artifact = None
     status = preview_status(preview_artifact, current_preview_key)
-
     refresh_requested = False
     if complexity.manual_2d_recommended:
         st.caption(
@@ -1016,61 +1048,47 @@ def main() -> None:
             use_container_width=True,
         )
 
-    preview_shown = False
-    if should_render_preview(
-        complexity,
-        status,
-        refresh_requested=refresh_requested,
-    ):
-        figure_2d = None
-        try:
-            with st.spinner(i18n.text("preview.rendering")):
-                figure_2d = render_2d(atoms, output_context)
-                preview_bytes = render_preview_png(
-                    figure_2d,
-                    transparent=output_config.transparent,
-                )
-                if not preview_bytes:
-                    raise ValueError("preview image data was not generated")
-            _show_2d_preview(PreviewStatus.CURRENT, preview_bytes, i18n)
-            preview_shown = True
+    export_format = visual_state.style.export.format
+    export_record = current_export(
+        st.session_state.get(EXPORT_RECORD_KEY), current_preview_key, export_format
+    )
+    preview_needed = should_render_preview(
+        complexity, status, refresh_requested=refresh_requested
+    )
+    # 导出只在预览刚渲染、或预览仍有效但尚无导出记录（重试）时进行；
+    # 大体系的 2D 渲染仍完全由用户点击触发。
+    export_needed = export_record is None and (preview_needed or status is PreviewStatus.CURRENT)
+    if preview_needed or export_needed:
+        _generate_2d_outputs(
+            atoms,
+            output_context,
+            current_preview_key,
+            export_format,
+            preview_needed=preview_needed,
+            export_needed=export_needed,
+            i18n=i18n,
+        )
 
-            export_format = visual_state.style.export.format
-            with st.spinner(
-                i18n.text("export.preparing_image", format=export_format.upper())
-            ):
-                export_bytes = export_figure(
-                    figure_2d,
-                    export_format,
-                    output_config,
-                )
-                if not export_bytes:
-                    raise ValueError("export image data was not generated")
-                preview_artifact = PreviewArtifact(
-                    key=current_preview_key,
-                    preview_png=preview_bytes,
-                    export_format=export_format,
-                    export_bytes=export_bytes,
-                )
-                st.session_state[PREVIEW_ARTIFACT_KEY] = preview_artifact
-        except Exception as exc:
-            st.error(i18n.error_text(exc, "export.generation_failed"))
-        finally:
-            if figure_2d is not None:
-                plt.close(figure_2d)
-
-    if not preview_shown:
-        cached_png = preview_artifact.preview_png if preview_artifact else None
-        _show_2d_preview(status, cached_png, i18n)
-
-    _render_export_downloads(
-        download_container,
-        preview_artifact,
+    preview_artifact = st.session_state.get(PREVIEW_ARTIFACT_KEY)
+    status = preview_status(
+        preview_artifact if isinstance(preview_artifact, PreviewArtifact) else None,
         current_preview_key,
-        active,
-        visual_state,
-        export_name,
+    )
+    _show_2d_preview(
+        status,
+        preview_artifact.preview_png if isinstance(preview_artifact, PreviewArtifact) else None,
         i18n,
+    )
+    export_record = current_export(
+        st.session_state.get(EXPORT_RECORD_KEY), current_preview_key, export_format
+    )
+    if export_record is not None and export_record.failed:
+        st.error(i18n.error_text(export_record.error, "export.generation_failed"))
+        if st.button(i18n.text("export.retry"), key="meia_retry_export"):
+            st.session_state.pop(EXPORT_RECORD_KEY, None)
+            st.rerun()
+    _render_export_downloads(
+        download_container, export_record, active, visual_state, export_name, i18n
     )
 
 

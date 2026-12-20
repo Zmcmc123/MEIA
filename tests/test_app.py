@@ -18,6 +18,7 @@ from meia import __version__ as meia_version
 from app import (
     ACTIVE_WORKSPACE_KEY,
     ATOM_SELECTION_DRAFT_REVISION_KEY,
+    EXPORT_RECORD_KEY,
     PREVIEW_ARTIFACT_KEY,
     RESET_STYLE_BASELINE_KEY,
     SNAPSHOT_IMPORT_KEY,
@@ -39,10 +40,10 @@ from meia.i18n import APP_LOCALE_KEY, APP_LOCALE_SOURCE_KEY, I18n, Locale, Local
 from meia.io import StructureReadError
 from meia.periodic_display import CellPeriodicSettings, PeriodicDisplayDiagnostic, PeriodicRange
 from meia.presets import PresetError, load_default_style, style_preset_to_json, workspace_snapshot_to_json
-from meia.preview import PreviewArtifact, PreviewKey
+from meia.preview import ExportRecord, PreviewKey
 from meia.sidebar import VISUAL_STATE_KEY
 from meia.view_state import CameraState
-from meia.state import VisualizationState
+from meia.state import VisualizationState, replace_atom_selection
 from meia.workspace import (
     ActiveWorkspace,
     SnapshotImport,
@@ -480,7 +481,43 @@ def test_loaded_app_renders_3d_2d_preview_and_downloads():
     assert [button.label for button in app.get("download_button")] == [
         "下载 SVG", "下载通用风格预设", "下载工作状态快照",
     ]
-    assert app.session_state[PREVIEW_ARTIFACT_KEY].export_bytes.startswith(b"<?xml")
+    assert app.session_state[EXPORT_RECORD_KEY].export_bytes.startswith(b"<?xml")
+    assert app.session_state[PREVIEW_ARTIFACT_KEY].preview_png.startswith(b"\x89PNG")
+
+
+def test_failed_export_keeps_the_preview_and_waits_for_a_retry(monkeypatch):
+    """预览成功但导出失败：只报一次带原因的错误，预览保留，rerun 不重渲染。"""
+    import meia.export as meia_export
+
+    calls = []
+
+    def failing_export(fig, export_format, config=None, *args, **kwargs):
+        calls.append(export_format)
+        raise RuntimeError("svg writer exploded")
+
+    # 走真实的 export_figure 包装，验证 export.generation_error 保留原因。
+    monkeypatch.setattr(meia_export, "_export_figure_unchecked", failing_export)
+    active = ActiveWorkspace.from_upload(
+        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "water.xyz"
+    )
+    app = _app_test(str(APP_PATH))
+    app.session_state[ACTIVE_WORKSPACE_KEY] = active
+    app.run(timeout=30)
+
+    assert not app.exception
+    assert any('class="meia-2d-preview"' in item.value for item in app.markdown)
+    assert [item.value for item in app.error] == [
+        "无法生成 memory 的 SVG 导出（RuntimeError）：RuntimeError: svg writer exploded。"
+    ]
+    assert app.session_state[PREVIEW_ARTIFACT_KEY].key is not None
+    app.run(timeout=30)
+    assert calls == ["svg"]  # 没有 rerun 重渲染
+    assert len(app.error) == 1
+
+    app.button(key="meia_retry_export").click()
+    app.run(timeout=30)
+    assert calls == ["svg", "svg"]  # 重试才重新导出
+    assert len(app.error) == 1
 
 
 class _Upload:
@@ -671,6 +708,7 @@ class _DownloadStreamlit:
     def __init__(self):
         self.downloads = []
         self.errors = []
+        self.session_state = {}
 
     def download_button(self, **kwargs):
         self.downloads.append(kwargs)
@@ -691,22 +729,48 @@ def test_export_downloads_need_a_current_image_but_always_offer_json(monkeypatch
     fake = _DownloadStreamlit()
     monkeypatch.setattr(app_module, "st", fake)
     current_key = PreviewKey("structure", "style", "camera")
-    artifact = PreviewArtifact(current_key, b"png", "svg", b"<svg/>")
+    record = ExportRecord(current_key, "svg", export_bytes=b"<svg/>")
 
-    _render_export_downloads(nullcontext(), artifact, current_key, active, state, "   ")
+    _render_export_downloads(nullcontext(), record, active, state, "   ")
+    _render_export_downloads(nullcontext(), None, active, state, "paper-style")
     _render_export_downloads(
-        nullcontext(), artifact, replace(current_key, camera_sha256="other"), active, state, "paper-style"
+        nullcontext(), ExportRecord(current_key, "svg", error=RuntimeError("x")), active, state, "name"
     )
 
     assert [item["label"] for item in fake.downloads] == [
-        "下载 SVG",
-        "下载通用风格预设",
-        "下载工作状态快照",
-        "下载通用风格预设",
-        "下载工作状态快照",
+        "下载 SVG", "下载通用风格预设", "下载工作状态快照",
+        "下载通用风格预设", "下载工作状态快照",
+        "下载通用风格预设", "下载工作状态快照",
     ]
     assert [item["file_name"] for item in fake.downloads[:3]] == [
         "fixture_meia.svg", "meia-visual-state.style.meia.json", "meia-visual-state.workspace.meia.json",
     ]
     assert all(b'"schema_version": 7' in item["data"] for item in fake.downloads[1:])
     assert fake.errors == []
+
+
+def test_download_json_bytes_are_cached_until_the_state_changes(monkeypatch):
+    """风格与快照 JSON 只在结构、状态指纹、导出名或版本变化时重新序列化。"""
+    active = ActiveWorkspace.from_upload(Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]), "fixture.xyz")
+    state = VisualizationState(load_default_style().style)
+    fake = _DownloadStreamlit()
+    monkeypatch.setattr(app_module, "st", fake)
+    builds = []
+    real = app_module.cached_download_bytes
+
+    def counting(session_state, *args):
+        builds.append(1)
+        return real(session_state, *args)
+
+    monkeypatch.setattr(app_module, "cached_download_bytes", counting)
+    for _ in range(3):
+        _render_export_downloads(nullcontext(), None, active, state, "name")
+    assert builds == [1, 1, 1]
+    assert fake.downloads[1]["data"] == fake.downloads[3]["data"] == fake.downloads[5]["data"]
+    session_state = fake.session_state
+    _, first = real(session_state, active, state, "n", "0.11.0")
+    assert real(session_state, active, state, "n", "0.11.0")[1] == first
+    selected = replace_atom_selection(state, AtomSelectionSettings(selected_atom_indices=(0,)))
+    assert real(session_state, active, selected, "n", "0.11.0")[1] != first
+    style_n = real(session_state, active, state, "n", "0.11.0")[0]
+    assert real(session_state, active, state, "other", "0.11.0")[0] != style_n

@@ -371,5 +371,7 @@
   "file.version_notice": "该文件由 MEIA {version} 生成，当前运行的是 {current}；仍可应用，但个别设置可能与新版本不完全对应。",
   "file.restore_upload": "返回本会话上传的构型（{source}）",
   "file.upload_restored": "已返回本会话上传的构型 {source}；视觉设置已按默认风格重新开始。",
-  "file.retry_snapshot": "重试导入该快照"
+  "file.retry_snapshot": "重试导入该快照",
+  "export.retry": "重试导出",
+  "export.image_failed": "图像导出失败；请在 2D 预览处查看原因并重试。"
 }
