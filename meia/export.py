@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Mapping, Optional
 from xml.etree import ElementTree as ET
 import matplotlib.pyplot as plt
+from matplotlib import rc_context
 
 from .state import RenderConfig
 from .i18n import LocalizedError
 
 
+SVG_HASH_SALT = "meia"
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 XLINK_NAMESPACE = "http://www.w3.org/1999/xlink"
 BOND_ROLES = (
@@ -238,12 +240,14 @@ def _export_figure_unchecked(
                 for layer in layers:
                     restore.callback(layer.set_visible, layer.get_visible())
                     layer.set_visible(visible)
-            fig.savefig(
-                buf,
-                format="svg",
-                bbox_inches="tight",
-                transparent=config.transparent,
-            )
+            # 固定 hashsalt：否则裁剪路径 id 跨进程随机，同一输入导出的字节不稳定。
+            with rc_context({"svg.hashsalt": SVG_HASH_SALT}):
+                fig.savefig(
+                    buf,
+                    format="svg",
+                    bbox_inches="tight",
+                    transparent=config.transparent,
+                )
         data = postprocess_meia_svg(
             buf.getvalue(),
             getattr(fig, "_meia_bond_manifest", None),
@@ -304,6 +308,7 @@ def export_figure(
                 "format": str(format).upper(),
                 "path": filepath or "memory",
                 "error_type": type(exc).__name__,
+                "detail": f"{type(exc).__name__}: {exc}",
             },
         ) from exc
 

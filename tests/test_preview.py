@@ -1,7 +1,9 @@
 """2D 预览像素契约、预览指纹与按显示复杂度决定的刷新策略。"""
 
 from dataclasses import replace
+from functools import partial
 from io import BytesIO
+import re
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -33,6 +35,40 @@ from meia.i18n import I18n, Locale
 from meia.periodic_display import CellPeriodicSettings
 from meia.presets import visual_state_fingerprint
 from meia.renderer import render_2d
+from meia.export import export_figure
+from meia.interface_surface import SurfaceSettings
+from meia.presets import load_default_style
+
+
+def _water_slab():
+    oxygens = np.array(
+        [(x, y, z) for z in (9.0, 11.8, 14.6) for x in (0.7, 3.5, 6.3) for y in (1.0, 3.8, 6.6)]
+    )
+    positions = np.vstack([oxygens, oxygens + [0.9, 0, 0], oxygens + [-0.25, 0.9, 0]])
+    atoms = Atoms("O27H54", positions=positions, cell=[8.4, 8.4, 14], pbc=True)
+    atoms.wrap()
+    return atoms
+
+
+def test_svg_export_bytes_are_stable_across_renders():
+    """带曲面裁剪路径的 SVG 重复导出时，除时间戳外字节必须一致。"""
+    atoms = _water_slab()
+    context = resolve_render_context(
+        atoms,
+        VisualizationState(style=load_default_style().style, surface=SurfaceSettings(enabled=True, sigma=1.5)),
+    )
+    outputs = []
+    for _ in range(2):
+        fig = render_2d(atoms, context)
+        try:
+            outputs.append(export_figure(fig, "svg", context.config))
+        finally:
+            plt.close(fig)
+
+    assert all(re.search(rb"<dc:date>", item) for item in outputs)
+    assert all(b"clipPath" in item for item in outputs)
+    strip_date = partial(re.sub, rb"<dc:date>.*?</dc:date>", b"<dc:date/>", flags=re.S)
+    assert strip_date(outputs[0]) == strip_date(outputs[1])
 
 
 def test_preview_is_exactly_two_device_pixels_per_css_pixel(sample_atoms, context_for):
