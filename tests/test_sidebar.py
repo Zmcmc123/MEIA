@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from ase import Atoms
@@ -20,6 +21,7 @@ from meia.style import (
 )
 from meia.bond_rules import AtomBondOverride, BondPairRule, BondStrokeStyle, OverrideVisibility
 from meia.i18n import LocalizedError
+from meia.interface_surface import SurfaceSettings
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 from meia.sidebar import (
     ATOM_SELECTION_PAGE_SIZE,
@@ -34,6 +36,7 @@ from meia.sidebar import (
     render_bond_form,
     render_cell_periodic_form,
     render_export_form,
+    session_surface,
 )
 
 
@@ -277,43 +280,29 @@ def test_atom_form_safely_mounts_legal_imported_radii_outside_preferred_ui_range
     ) == pytest.approx(expected_radius_bound)
 
 
+def _bonds(**changes):
+    return replace(_bond_settings(), **changes)
+
+
 @pytest.mark.parametrize(
     ("form", "applied", "label"),
     [
         ("export", ExportSettings(dpi=2400), "PNG 分辨率 (DPI)"),
         ("export", ExportSettings(dpi=50), "PNG 分辨率 (DPI)"),
-        (
-            "bond",
-            replace(
-                _bond_settings(),
-                hydrogen_bonds=HydrogenBondSettings(True, 0.01, 120.0),
-            ),
-            "H···O 最大距离 / Å",
-        ),
-        (
-            "bond",
-            replace(_bond_settings(), pair_rules=(BondPairRule("H", "O", 0.0, 60.0),)),
-            "H–O 最大距离 / Å",
-        ),
+        ("bond", _bonds(hydrogen_bonds=HydrogenBondSettings(True, 0.01, 120.0)), "H···O 最大距离 / Å"),
+        ("bond", _bonds(pair_rules=(BondPairRule("H", "O", 0.0, 60.0),)), "H–O 最大距离 / Å"),
     ],
 )
-def test_forms_mount_applied_values_outside_preferred_limits(
-    monkeypatch, form, applied, label
-):
+def test_forms_mount_applied_values_outside_preferred_limits(monkeypatch, form, applied, label):
     """严格 schema 放行的已应用值超出常用编辑范围时，控件扩界承接而不是崩溃。"""
     fake = StrictBoundsFakeStreamlit(keyed_session=True)
     monkeypatch.setattr("meia.sidebar.st", fake)
     if form == "export":
         assert render_export_form(applied) is None
     else:
-        assert (
-            render_bond_form(
-                applied,
-                _default_profiles(),
-                Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]]),
-            )
-            is None
-        )
+        assert render_bond_form(
+            applied, _default_profiles(), Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]])
+        ) is None
     kwargs = fake.widget_kwargs[label]
     assert kwargs["min_value"] <= kwargs["value"] <= kwargs["max_value"]
 
@@ -321,9 +310,7 @@ def test_forms_mount_applied_values_outside_preferred_limits(
 def test_cleared_number_inputs_fall_back_to_applied_values(monkeypatch):
     """Streamlit 1.38 清空数值框时返回 None：回退到已应用值并提示，不抛异常。"""
     atoms = Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]])
-    bonds = replace(
-        _bond_settings(), hydrogen_bonds=HydrogenBondSettings(True, 2.3, 135.0)
-    )
+    bonds = _bonds(hydrogen_bonds=HydrogenBondSettings(True, 2.3, 135.0))
     fake = FakeStreamlit(
         submitted={"应用导出设置", "应用化学键设置", "应用晶胞与周期性设置"},
         keyed_session=True,
@@ -336,13 +323,9 @@ def test_cleared_number_inputs_fall_back_to_applied_values(monkeypatch):
     )
     monkeypatch.setattr("meia.sidebar.st", fake)
 
-    assert render_export_form(ExportSettings("png", 300, True)) == ExportSettings(
-        "png", 300, True
-    )
+    assert render_export_form(ExportSettings("png", 300, True)) == ExportSettings("png", 300, True)
     assert render_bond_form(bonds, _default_profiles(), atoms).bonds == bonds
-    assert render_cell_periodic_form(CellPeriodicSettings(), atoms) == (
-        CellPeriodicSettings()
-    )
+    assert render_cell_periodic_form(CellPeriodicSettings(), atoms) == CellPeriodicSettings()
     assert len(fake.warnings) == 4
 
 
@@ -710,3 +693,21 @@ def test_surface_atom_list_parses_ranges_and_rejects_out_of_range_indices():
     assert parse_indices("3, 1–2 3", 4) == (0, 1, 2)
     with pytest.raises(LocalizedError, match="Invalid"):
         parse_indices("1-99999", 4)
+
+
+def test_session_surface_reuses_geometry_across_svg_detail_changes(monkeypatch):
+    """切换 SVG 细节只按级别补充抽稀网格，不重算同一几何的密度或拟合。"""
+    calls = []
+    monkeypatch.setattr("meia.sidebar.build_surface", lambda atoms, settings: calls.append(settings.svg_detail) or settings)
+    monkeypatch.setattr("meia.sidebar.st", SimpleNamespace(session_state={}))
+    active = SimpleNamespace(atoms=None, structure_id="slab")
+    base = SurfaceSettings(enabled=True, svg_detail="editable")
+
+    assert session_surface(active, base) is base
+    assert session_surface(active, replace(base, opacity=0.3, mark=True)) is base
+    session_surface(active, replace(base, svg_detail="fine"))
+    session_surface(active, base)
+    assert calls == ["editable", "fine"]
+
+    session_surface(active, replace(base, sigma=3.5))
+    assert calls == ["editable", "fine", "editable"]
