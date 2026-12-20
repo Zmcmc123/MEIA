@@ -97,26 +97,6 @@ class ActiveWorkspace:
         )
 
 
-def activate_upload(
-    current: ActiveWorkspace | None,
-    last_seen_upload_sha256: str | None,
-    payload: bytes,
-    source_name: str,
-    atoms: Atoms,
-) -> tuple[ActiveWorkspace, str, bool]:
-    """只在上传内容变化时替换活动结构，避免旧 uploader 覆盖快照。"""
-    if not isinstance(payload, bytes):
-        raise TypeError("上传内容必须是 bytes")
-    upload_sha256 = sha256(payload).hexdigest()
-    if current is not None and upload_sha256 == last_seen_upload_sha256:
-        return current, upload_sha256, False
-    return (
-        ActiveWorkspace.from_upload(atoms, source_name),
-        upload_sha256,
-        True,
-    )
-
-
 @dataclass(frozen=True)
 class PendingSnapshot:
     """已严格解析、但尚未得到用户覆盖确认的工作状态快照。"""

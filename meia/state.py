@@ -478,27 +478,20 @@ def reset_visual_modules_from_style(
     baseline: PortableStyle,
     atoms: Atoms,
 ) -> VisualizationState:
-    """以通用风格基准原子化还原视觉模块，保留视角与导出设置。"""
-    if not isinstance(current, VisualizationState):
-        raise TypeError("当前可视化状态必须是 VisualizationState")
-    if not isinstance(baseline, PortableStyle):
-        raise TypeError("还原基准必须是 PortableStyle")
-    normalized_baseline = replace(
+    """以通用风格基准还原视觉模块，保留视角与导出设置并清空具体原子状态。
+
+    只做周期设置等廉价校验；完整拓扑由下一次渲染按需构建。
+    """
+    normalized = replace(
         baseline,
         cell_periodic=normalize_periodic_settings(atoms, baseline.cell_periodic),
     )
-    candidate = merge_portable_style_for_structure(normalized_baseline, atoms)
     candidate = replace(
-        candidate,
+        merge_portable_style_for_structure(normalized, atoms),
         view=current.style.view,
         export=current.style.export,
     )
-    reset_state = VisualizationState(
-        style=candidate,
-        atom_selection=AtomSelectionSettings(),
-    )
-    resolve_render_context(atoms, reset_state)
-    return reset_state
+    return VisualizationState(style=candidate, atom_selection=AtomSelectionSettings())
 
 
 def apply_camera_only(

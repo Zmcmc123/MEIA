@@ -53,7 +53,6 @@ from meia.view_state import CameraState
 from meia.state import VisualizationState, resolve_render_context
 from meia.workspace import (
     ActiveWorkspace,
-    activate_upload,
     build_style_preset,
     build_workspace_snapshot,
     confirm_pending_snapshot,
@@ -632,29 +631,14 @@ def test_structure_identity_is_canonical_and_sensitive_to_structure_fields():
     )
 
 
-def test_new_upload_replaces_active_workspace_and_copies_atoms():
-    active, token, replaced = activate_upload(
-        None,
-        None,
-        b"first",
-        "POSCAR",
-        _atoms(),
-    )
+def test_upload_workspace_copies_atoms():
     source = _atoms(1.4)
-
-    updated, new_token, replaced = activate_upload(
-        active,
-        token,
-        b"second",
-        "CONTCAR",
-        source,
-    )
+    active = ActiveWorkspace.from_upload(source, "CONTCAR")
     source.positions[0, 0] = 99
 
-    assert replaced is True
-    assert new_token != token
-    assert updated.source_name == "CONTCAR"
-    assert updated.atoms.positions[0, 0] == 0
+    assert active.origin == "upload"
+    assert active.source_name == "CONTCAR"
+    assert active.atoms.positions[0, 0] == 0
 
 
 def test_workspace_identity_is_derived_once_per_instance(monkeypatch):

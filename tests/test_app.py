@@ -28,7 +28,6 @@ from app import (
     _offer_upload_restore,
     _periodic_diagnostic_notice,
     _render_json_imports,
-    _reset_state,
     atom_selection_draft_widget_key,
 )
 from meia.style import AtomSelectionSettings, AtomCellSettings, PortableStyle
@@ -551,22 +550,25 @@ def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tm
     assert "snap.xyz" not in session_state["meia_notice"]
 
 
-def test_reset_rebuilds_modules_without_a_throwaway_topology(monkeypatch):
-    """还原只做廉价校验：结果与全量校验版本相同，且不再解析一次随后丢弃的拓扑。"""
+def test_reset_skips_the_throwaway_topology(monkeypatch):
+    """还原只做廉价校验：不构建随后即丢弃的完整拓扑，仍拒绝越界的周期范围。"""
     atoms = Atoms("HO", positions=[[0, 0, 0], [0.96, 0, 0]], cell=[8, 8, 8], pbc=True)
     current = VisualizationState(load_default_style().style)
     baseline = replace(
         _portable_style_with_complete_palette(),
         cell_periodic=CellPeriodicSettings(a=PeriodicRange(0, 2)),
     )
-    expected = reset_visual_modules_from_style(current, baseline, atoms)  # 全量校验版本的产物
     monkeypatch.setattr(meia_render_topology, "build_render_topology", lambda *a, **k: pytest.fail("full topology"))
 
-    reset = _reset_state(current, baseline, atoms)
-    assert reset == expected
+    reset = reset_visual_modules_from_style(current, baseline, atoms)
+
     assert reset.style.cell_periodic.a == PeriodicRange(0, 2)
+    assert reset.style.view is current.style.view
+    assert reset.atom_selection == AtomSelectionSettings()
     with pytest.raises(LocalizedError, match="50,000"):
-        _reset_state(current, replace(baseline, cell_periodic=CellPeriodicSettings(a=PeriodicRange(0, 25_001))), atoms)
+        reset_visual_modules_from_style(
+            current, replace(baseline, cell_periodic=CellPeriodicSettings(a=PeriodicRange(0, 25_001))), atoms
+        )
 
 
 def test_reset_click_builds_the_topology_once(monkeypatch):

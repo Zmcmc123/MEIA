@@ -29,7 +29,7 @@ from meia.i18n import (
     snapshot_locale_drafts,
 )
 from meia.io import StructureReadError, is_supported_structure_filename, read_structure
-from meia.periodic_display import normalize_periodic_settings, periodic_diagnostic_notice
+from meia.periodic_display import periodic_diagnostic_notice
 from meia.presets import PresetError, StylePreset, WorkspaceSnapshot, apply_style_preset, load_default_style, parse_preset
 from meia.preview import measure_display_complexity, render_2d_section, render_export_downloads
 from meia.render_topology import TopologyCacheEntry, build_render_topology, compose_render_context, topology_key
@@ -48,18 +48,17 @@ from meia.sidebar import (
     store_visual_state,
 )
 from meia.state import (
-    AtomSelectionSettings,
     PortableStyle,
     VisualizationState,
     apply_camera_only,
     initial_state,
-    merge_portable_style_for_structure,
     replace_atom_and_size_profiles,
     replace_atom_selection,
     replace_bonds_and_size_profiles,
     replace_cell_periodic,
     replace_export,
     replace_selected_indices,
+    reset_visual_modules_from_style,
 )
 from meia.viewer import atom_viewer, create_3d_figure
 from meia.view_state import (
@@ -265,20 +264,6 @@ def _resolve_cached_render_context(active: ActiveWorkspace, state: Visualization
         structure_id=active.structure_id,
         surface_builder=lambda atoms, settings: session_surface(active, settings),
     )
-
-
-def _reset_state(visual_state: VisualizationState, baseline: PortableStyle, atoms: Atoms) -> VisualizationState:
-    """以基准风格重建视觉模块，保留视角与导出设置，并清空具体原子状态。
-
-    只做周期设置等廉价校验；完整拓扑由下一次渲染按需构建，不再解析后丢弃。
-    """
-    normalized = replace(baseline, cell_periodic=normalize_periodic_settings(atoms, baseline.cell_periodic))
-    candidate = replace(
-        merge_portable_style_for_structure(normalized, atoms),
-        view=visual_state.style.view,
-        export=visual_state.style.export,
-    )
-    return VisualizationState(style=candidate, atom_selection=AtomSelectionSettings())
 
 
 def _adopt_visual_state(session_state, active, state, baseline) -> None:
@@ -490,7 +475,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
             if not isinstance(baseline, PortableStyle):
                 baseline = default_style.style
             try:
-                reset_state = _reset_state(visual_state, baseline, atoms)
+                reset_state = reset_visual_modules_from_style(visual_state, baseline, atoms)
             except (TypeError, ValueError) as exc:
                 st.error(i18n.error_text(exc, "sidebar.reset_failed"))
             else:
