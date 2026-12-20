@@ -17,6 +17,12 @@ import {
 import { createLatestFrameTask } from "./frame-scheduler.mjs"
 import { createIdleTask } from "./idle-scheduler.mjs"
 import {
+  expensiveLayerPlan,
+  restorationPlan,
+} from "./interaction-layers.mjs"
+import { createSerialQueue } from "./serial-queue.mjs"
+import {
+  installSelectionTouchGuard,
   isPrimarySelectionPointer,
   shouldBlockViewerGesture,
   shouldConsumeSelectionClick,
@@ -110,7 +116,9 @@ let waitingForSelection = false
 let viewerLocale = null
 let viewerMessages = null
 let extreme3dInteraction = false
-let interactionLayerVisibility = null
+let hiddenLayers = null
+// 图层的隐藏与恢复排成一条顺序执行的队列，onRender 在 Plotly.react 前等待它清空。
+const layerQueue = createSerialQueue()
 
 
 function browserSessionStorage() {
@@ -301,29 +309,23 @@ const scheduleProjectedAtomsRefresh = createLatestFrameTask(
     projectedAtoms = []
   },
 )
+function reportError(error, key = "error.zoom") {
+  status.textContent = viewerMessages === null
+    ? String(error.message)
+    : text(key, {detail: error.message})
+}
+
 const scheduleViewerTraceStyleSync = createLatestFrameTask(
   requestViewerFrame,
-  error => {
-    status.textContent = viewerMessages === null
-      ? String(error.message)
-      : text("error.zoom", {detail: error.message})
-  },
+  reportError,
 )
 const scheduleFinalViewerTraceStyleSync = createIdleTask({
   delayMs: 80,
-  onError: error => {
-    status.textContent = viewerMessages === null
-      ? String(error.message)
-      : text("error.zoom", {detail: error.message})
-  },
+  onError: reportError,
 })
 const scheduleInteractionLayerRestore = createIdleTask({
   delayMs: 120,
-  onError: error => {
-    status.textContent = viewerMessages === null
-      ? String(error.message)
-      : text("error.zoom", {detail: error.message})
-  },
+  onError: reportError,
 })
 
 
@@ -336,45 +338,40 @@ function scheduleTraceStyleSync() {
 async function hideExpensiveInteractionLayers() {
   if (
     !extreme3dInteraction
-    || interactionLayerVisibility !== null
+    || hiddenLayers !== null
     || !Array.isArray(graph.data)
   ) {
     return
   }
-  const traceIndices = []
-  const visible = []
-  for (let index = 0; index < graph.data.length; index += 1) {
-    const meia_role = graph.data[index]?.meta?.meia_role
-    if (meia_role === "bond_outlines" || meia_role === "hydrogen_bonds") {
-      traceIndices.push(index)
-      visible.push(graph.data[index].visible ?? true)
-    }
-  }
-  if (traceIndices.length === 0) {
+  const plan = expensiveLayerPlan(graph.data)
+  if (plan.length === 0) {
     return
   }
-  interactionLayerVisibility = {traceIndices, visible}
+  hiddenLayers = plan
   await Plotly.update(
     graph,
-    {visible: traceIndices.map(() => false)},
+    {visible: plan.map(() => false)},
     {},
-    traceIndices,
+    plan.map(entry => entry.index),
   )
 }
 
 
 async function restoreInteractionLayers() {
-  scheduleInteractionLayerRestore.cancel()
-  const hidden = interactionLayerVisibility
-  interactionLayerVisibility = null
-  if (hidden === null) {
+  const hidden = hiddenLayers
+  hiddenLayers = null
+  if (hidden === null || !Array.isArray(graph.data)) {
+    return
+  }
+  const plan = restorationPlan(graph.data, hidden)
+  if (plan.length === 0) {
     return
   }
   await Plotly.update(
     graph,
-    {visible: hidden.visible},
+    {visible: plan.map(entry => entry.visible)},
     {},
-    hidden.traceIndices,
+    plan.map(entry => entry.index),
   )
 }
 
@@ -451,11 +448,11 @@ function nextEventId() {
 
 function markUserInteraction() {
   lastUserInteractionAt = performance.now()
-  void hideExpensiveInteractionLayers().catch(error => {
-    status.textContent = text("error.zoom", {detail: error.message})
-    void restoreInteractionLayers()
+  layerQueue.run(hideExpensiveInteractionLayers).catch(error => {
+    reportError(error)
+    void layerQueue.run(restoreInteractionLayers).catch(reportError)
   })
-  scheduleInteractionLayerRestore(restoreInteractionLayers)
+  scheduleInteractionLayerRestore(() => layerQueue.run(restoreInteractionLayers))
 }
 
 
@@ -476,6 +473,8 @@ for (const eventName of SECONDARY_GESTURE_EVENTS) {
     event.stopPropagation()
   }, {capture: true, passive: false})
 }
+// 选择模式下触屏框选不得带动场景旋转；这一层必须独立于指针事件。
+installSelectionTouchGuard(viewerWrap, () => selectionModeActive)
 
 
 async function showDraftCamera(nextCamera) {
@@ -532,9 +531,7 @@ viewerWrap.addEventListener("wheel", event => {
   markUserInteraction()
   void showDraftAspectRatio(
     zoomAspectRatioForWheel(draftAspectRatio, event.deltaY),
-  ).catch(error => {
-    status.textContent = text("error.zoom", {detail: error.message})
-  })
+  ).catch(reportError)
 }, {capture: true, passive: false})
 
 
@@ -543,7 +540,10 @@ async function onRender(event) {
     const args = event.detail.args
     scheduleFinalViewerTraceStyleSync.cancel()
     scheduleInteractionLayerRestore.cancel()
-    interactionLayerVisibility = null
+    // Plotly.react 会按新 figure 重置每条轨迹，所以先等挂起的图层隐藏或恢复
+    // 落地；否则迟到的 Plotly.update 会作用在新图上，把轨迹永久隐藏。
+    await layerQueue.settled()
+    hiddenLayers = null
     applyViewerMessages(args.locale, args.messages)
     const nextApplied = normalizeCamera(args.applied_camera)
     axisCameras = {
@@ -665,10 +665,8 @@ async function onRender(event) {
     updateSelectionControls()
     scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
   } catch (error) {
-    void restoreInteractionLayers()
-    status.textContent = viewerMessages === null
-      ? String(error.message)
-      : text("error.load", {detail: error.message})
+    void layerQueue.run(restoreInteractionLayers).catch(reportError)
+    reportError(error, "error.load")
     button.disabled = true
     setToolControlsEnabled(false)
     batchSelectionEnabled = false
@@ -787,7 +785,7 @@ viewerWrap.addEventListener("pointerup", event => {
 
 
 viewerWrap.addEventListener("pointercancel", event => {
-  void restoreInteractionLayers()
+  void layerQueue.run(restoreInteractionLayers).catch(reportError)
   if (selectionGesture?.pointerId !== event.pointerId) {
     return
   }

@@ -115,3 +115,56 @@ test("selection mode consumes the synthetic click before Plotly sees it", async 
 })
 
 
+test("selection mode isolates touch gestures from the Plotly scene", async () => {
+  const { installSelectionTouchGuard } = await import("./selection-interactions.mjs")
+  const listeners = new Map()
+  let selectionModeActive = true
+  installSelectionTouchGuard(
+    {
+      addEventListener(type, handler, options) {
+        listeners.set(type, {handler, options})
+      },
+    },
+    () => selectionModeActive,
+  )
+
+  // Plotly 通过 touchstart/touchmove/touchend/touchcancel 旋转场景；拦截必须发生在
+  // 捕获阶段且 passive: false，否则 preventDefault 无效。
+  assert.deepEqual(
+    [...listeners.keys()],
+    ["touchstart", "touchmove", "touchend", "touchcancel"],
+  )
+  for (const [type, {handler, options}] of listeners) {
+    assert.deepEqual(options, {capture: true, passive: false}, type)
+
+    const touched = {type, prevented: 0, stopped: 0}
+    touched.preventDefault = () => {
+      touched.prevented += 1
+    }
+    touched.stopPropagation = () => {
+      touched.stopped += 1
+    }
+
+    handler(touched)
+    assert.deepEqual([touched.prevented, touched.stopped], [1, 1], type)
+
+    // 选择模式关闭后，同一条触摸事件必须原样放行给 Plotly。
+    selectionModeActive = false
+    handler(touched)
+    assert.deepEqual([touched.prevented, touched.stopped], [1, 1], type)
+    selectionModeActive = true
+  }
+
+  // 指针事件由框选手势自己处理，不由这一层拦截。
+  const pointer = {type: "pointerdown", prevented: 0, stopped: 0}
+  pointer.preventDefault = () => {
+    pointer.prevented += 1
+  }
+  pointer.stopPropagation = () => {
+    pointer.stopped += 1
+  }
+  listeners.get("touchstart").handler(pointer)
+  assert.deepEqual([pointer.prevented, pointer.stopped], [0, 0])
+})
+
+
