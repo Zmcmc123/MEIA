@@ -7,18 +7,22 @@ from dataclasses import dataclass, field, replace
 from itertools import product
 from numbers import Integral
 from types import MappingProxyType
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 from ase import Atoms
 
-from .bond_rules import ElementPair, ResolvedBond
-from .i18n import LocalizedError
+from .bond_rules import ElementPair, ResolvedBond, degenerate_pbc_axes
+from .i18n import I18n, LocalizedError
 
 
 LatticeShift = tuple[int, int, int]
 AtomInstanceKey = tuple[int, LatticeShift]
 MAX_PERIODIC_ATOM_INSTANCES = 50_000
+# 超过该原子数的有限分量改用确定性的双扫 BFS 近似图中心；
+# 仅这类超大分量的展开结果可能与精确算法不同。
+LARGE_COMPONENT_ATOM_COUNT = 2_000
+_PERIODIC_AXES = ("a", "b", "c")
 _ZERO_SHIFT: LatticeShift = (0, 0, 0)
 
 
@@ -106,17 +110,13 @@ class BondDisplayInstance:
 
 @dataclass(frozen=True)
 class PeriodicDisplayDiagnostic:
-    """周期图无法唯一展开时的可追溯诊断。"""
+    """周期图无法唯一展开或晶胞异常时的可追溯诊断。"""
 
     code: str
     atom_indices: tuple[int, ...]
     conflicting_bond_ids: tuple[str, ...]
     conflicting_element_pairs: tuple[ElementPair, ...] = ()
-
-    @property
-    def bond_ids(self) -> tuple[str, ...]:
-        """为调用端提供简短的键标识别名。"""
-        return self.conflicting_bond_ids
+    details: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -163,22 +163,21 @@ def normalize_periodic_settings(
     atoms: Atoms,
     settings: CellPeriodicSettings,
 ) -> CellPeriodicSettings:
-    """禁用非 PBC 轴的重复，并拒绝超过安全上限的实例数量。"""
+    """禁用非 PBC 轴与零长度晶胞轴的重复，并拒绝超过安全上限的实例数量。"""
     if not isinstance(atoms, Atoms):
         raise TypeError("周期显示必须绑定 ASE Atoms")
     if not isinstance(settings, CellPeriodicSettings):
         raise TypeError("周期显示设置必须是 CellPeriodicSettings")
+    degenerate = degenerate_pbc_axes(atoms)
+    active = [bool(atoms.pbc[index]) and not degenerate[index] for index in range(3)]
     normalized = replace(
         settings,
-        **{
-            axis: value if bool(atoms.pbc[index]) else PeriodicRange()
-            for index, (axis, value) in enumerate(
-                (("a", settings.a), ("b", settings.b), ("c", settings.c))
-            )
-        },
+        a=settings.a if active[0] else PeriodicRange(),
+        b=settings.b if active[1] else PeriodicRange(),
+        c=settings.c if active[2] else PeriodicRange(),
     )
-    if estimate_periodic_atom_instances(atoms, normalized) > MAX_PERIODIC_ATOM_INSTANCES:
-        estimated = estimate_periodic_atom_instances(atoms, normalized)
+    estimated = estimate_periodic_atom_instances(atoms, normalized)
+    if estimated > MAX_PERIODIC_ATOM_INSTANCES:
         raise LocalizedError(
             "预计显示原子数超过 50,000",
             message_key="periodic.atom_limit",
@@ -190,16 +189,28 @@ def normalize_periodic_settings(
     return normalized
 
 
-def _add_shifts(*shifts: LatticeShift) -> LatticeShift:
+def add_shifts(*shifts: LatticeShift) -> LatticeShift:
     return tuple(sum(values) for values in zip(*shifts))  # type: ignore[return-value]
 
 
-def _negate_shift(shift: LatticeShift) -> LatticeShift:
+def negate_shift(shift: LatticeShift) -> LatticeShift:
     return tuple(-value for value in shift)  # type: ignore[return-value]
 
 
 def _subtract_shifts(first: LatticeShift, second: LatticeShift) -> LatticeShift:
-    return _add_shifts(first, _negate_shift(second))
+    return add_shifts(first, negate_shift(second))
+
+
+def shift_token(shift: LatticeShift) -> str:
+    return "_".join(str(value) for value in shift)
+
+
+def _internal_error(check: str) -> LocalizedError:
+    return LocalizedError(
+        f"周期图内部一致性检查失败：{check}",
+        message_key="periodic.internal_error",
+        message_params={"check": check},
+    )
 
 
 def _validate_graph_edges(
@@ -259,7 +270,7 @@ def _build_adjacency(
     for edge in edges:
         adjacency[edge.i].append((edge.edge_id, edge.j, edge.offset))
         adjacency[edge.j].append(
-            (edge.edge_id, edge.i, _negate_shift(edge.offset))
+            (edge.edge_id, edge.i, negate_shift(edge.offset))
         )
     return tuple(
         tuple(sorted(entries, key=lambda item: (item[1], item[2], item[0])))
@@ -270,38 +281,92 @@ def _build_adjacency(
 def _connected_components(
     adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
 ) -> tuple[tuple[int, ...], ...]:
-    remaining = set(range(len(adjacency)))
+    """按最小原子索引升序返回连通分量，各分量内部升序（线性标号 BFS）。"""
+    labels = [-1] * len(adjacency)
     components = []
-    while remaining:
-        start = min(remaining)
-        queue = deque([start])
-        remaining.remove(start)
-        component = []
-        while queue:
-            current = queue.popleft()
-            component.append(current)
+    for start in range(len(adjacency)):
+        if labels[start] >= 0:
+            continue
+        component = [start]
+        labels[start] = start
+        for current in component:  # 列表边遍历边追加，等价于 FIFO 队列
             for _, neighbor, _ in adjacency[current]:
-                if neighbor in remaining:
-                    remaining.remove(neighbor)
-                    queue.append(neighbor)
+                if labels[neighbor] < 0:
+                    labels[neighbor] = start
+                    component.append(neighbor)
         components.append(tuple(sorted(component)))
     return tuple(components)
 
 
-def _eccentricity(
+def _has_periodic_edge(
+    component: tuple[int, ...],
+    adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
+) -> bool:
+    return any(
+        offset != _ZERO_SHIFT
+        for atom in component
+        for _, _, offset in adjacency[atom]
+    )
+
+
+def _eccentricities(
+    component: tuple[int, ...],
+    adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
+) -> np.ndarray:
+    """分量内每个原子的图偏心距（全对最短路径，由 SciPy 在 C 层计算）。"""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import shortest_path
+
+    nodes = np.asarray(component)
+    rows: list[int] = []
+    columns: list[int] = []
+    for row, atom in enumerate(component):
+        rows.extend([row] * len(adjacency[atom]))
+        columns.extend(
+            int(np.searchsorted(nodes, neighbor)) for _, neighbor, _ in adjacency[atom]
+        )
+    graph = csr_matrix(
+        (np.ones(len(rows)), (rows, columns)),
+        shape=(len(component), len(component)),
+    )
+    return shortest_path(graph, unweighted=True, directed=False).max(axis=1)
+
+
+def _bfs_levels(
     source: int,
-    component_atoms: set[int],
+    adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
+) -> tuple[list[list[int]], dict[int, int | None]]:
+    """按层 BFS，返回各层原子与父节点表。"""
+    parents: dict[int, int | None] = {source: None}
+    levels = [[source]]
+    while True:
+        frontier = []
+        for current in levels[-1]:
+            for _, neighbor, _ in adjacency[current]:
+                if neighbor not in parents:
+                    parents[neighbor] = current
+                    frontier.append(neighbor)
+        if not frontier:
+            return levels, parents
+        levels.append(frontier)
+
+
+def _approximate_center(
+    component: tuple[int, ...],
+    atomic_numbers: np.ndarray,
     adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
 ) -> int:
-    distances = {source: 0}
-    queue = deque([source])
-    while queue:
-        current = queue.popleft()
-        for _, neighbor, _ in adjacency[current]:
-            if neighbor in component_atoms and neighbor not in distances:
-                distances[neighbor] = distances[current] + 1
-                queue.append(neighbor)
-    return max(distances.values(), default=0)
+    """双扫 BFS：取近似直径路径的中点为根，并列时沿用原子序数大、索引小的次序。"""
+    levels, _ = _bfs_levels(component[0], adjacency)
+    first = min(levels[-1])
+    levels, parents = _bfs_levels(first, adjacency)
+    last = min(levels[-1])
+    path = []
+    while last is not None:
+        path.append(last)
+        last = parents[last]
+    middle = path[(len(path) - 1) // 2 : len(path) // 2 + 1]
+    return min(middle, key=lambda atom: (-int(atomic_numbers[atom]), atom))
 
 
 def _graph_center(
@@ -309,33 +374,37 @@ def _graph_center(
     atomic_numbers: np.ndarray,
     adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
 ) -> int:
-    component_atoms = set(component)
-    return min(
-        component,
-        key=lambda source: (
-            _eccentricity(source, component_atoms, adjacency),
-            -int(atomic_numbers[source]),
-            source,
+    """返回有限分量的根原子：偏心距最小，其次原子序数大者，再次索引小者。
+
+    不超过 LARGE_COMPONENT_ATOM_COUNT 的分量精确计算；更大的分量仅使用
+    确定性的双扫近似，其展开结果可能与精确算法不同。
+    """
+    if len(component) > LARGE_COMPONENT_ATOM_COUNT:
+        return _approximate_center(component, atomic_numbers, adjacency)
+    eccentricity = _eccentricities(component, adjacency)
+    position = min(
+        range(len(component)),
+        key=lambda index: (
+            eccentricity[index],
+            -int(atomic_numbers[component[index]]),
+            component[index],
         ),
     )
+    return component[position]
 
 
 def _propagate_shifts(
-    atoms_to_visit: set[int],
     root: int,
-    root_shift: LatticeShift,
     adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
-    ignored_edges: set[int] | frozenset[int] = frozenset(),
 ) -> tuple[dict[int, LatticeShift], bool]:
-    shifts = {root: root_shift}
+    """从根原子沿拓扑边传播整数位移；返回位移表以及是否存在缠绕矛盾。"""
+    shifts = {root: _ZERO_SHIFT}
     contradiction = False
     queue = deque([root])
     while queue:
         current = queue.popleft()
-        for edge_id, neighbor, signed_offset in adjacency[current]:
-            if edge_id in ignored_edges or neighbor not in atoms_to_visit:
-                continue
-            expected = _add_shifts(shifts[current], signed_offset)
+        for _, neighbor, signed_offset in adjacency[current]:
+            expected = add_shifts(shifts[current], signed_offset)
             if neighbor not in shifts:
                 shifts[neighbor] = expected
                 queue.append(neighbor)
@@ -396,20 +465,19 @@ def _two_edge_connected_blocks(
     adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
     bridges: frozenset[int],
 ) -> tuple[tuple[int, ...], ...]:
-    remaining = set(component)
+    """删除桥边后的连通块，按最小原子索引升序（线性标号 BFS）。"""
+    labels = dict.fromkeys(component, -1)
     blocks = []
-    while remaining:
-        start = min(remaining)
-        queue = deque([start])
-        remaining.remove(start)
-        block = []
-        while queue:
-            current = queue.popleft()
-            block.append(current)
+    for start in component:
+        if labels[start] >= 0:
+            continue
+        block = [start]
+        labels[start] = start
+        for current in block:
             for edge_id, neighbor, _ in adjacency[current]:
-                if edge_id not in bridges and neighbor in remaining:
-                    remaining.remove(neighbor)
-                    queue.append(neighbor)
+                if edge_id not in bridges and labels[neighbor] < 0:
+                    labels[neighbor] = start
+                    block.append(neighbor)
         blocks.append(tuple(sorted(block)))
     return tuple(blocks)
 
@@ -437,7 +505,7 @@ def _block_cycle_residuals(
                 or neighbor in shifts
             ):
                 continue
-            shifts[neighbor] = _add_shifts(shifts[current], signed_offset)
+            shifts[neighbor] = add_shifts(shifts[current], signed_offset)
             tree_edges.add(edge_id)
             queue.append(neighbor)
 
@@ -446,7 +514,7 @@ def _block_cycle_residuals(
         if edge.edge_id in tree_edges:
             continue
         residual = _subtract_shifts(
-            _add_shifts(shifts[edge.i], edge.offset),
+            add_shifts(shifts[edge.i], edge.offset),
             shifts[edge.j],
         )
         residuals.append((edge, residual))
@@ -482,34 +550,6 @@ def _integer_vector_rank(vectors: Iterable[LatticeShift]) -> int:
     return 2
 
 
-def _minimal_periodic_backbone(
-    block_count: int,
-    periodic_blocks: set[int],
-    block_tree: dict[int, list[tuple[int, int, int, int, LatticeShift]]],
-) -> set[int]:
-    active = set(range(block_count))
-    degrees = {block: len(block_tree[block]) for block in active}
-    queue = deque(
-        sorted(
-            block
-            for block in active
-            if block not in periodic_blocks and degrees[block] <= 1
-        )
-    )
-    while queue:
-        block = queue.popleft()
-        if block not in active or block in periodic_blocks or degrees[block] > 1:
-            continue
-        active.remove(block)
-        for neighbor, _, _, _, _ in block_tree[block]:
-            if neighbor not in active:
-                continue
-            degrees[neighbor] -= 1
-            if neighbor not in periodic_blocks and degrees[neighbor] <= 1:
-                queue.append(neighbor)
-    return active
-
-
 def _periodic_component_shifts(
     component: tuple[int, ...],
     edges: tuple[_GraphEdge, ...],
@@ -530,20 +570,19 @@ def _periodic_component_shifts(
         block_index: [] for block_index in range(len(blocks))
     }
     for edge in edges:
-        if edge.i not in atom_to_block:
-            continue
-        if edge.edge_id in bridges:
+        if edge.i not in atom_to_block or edge.edge_id in bridges:
             continue
         block_index = atom_to_block[edge.i]
         # After removing all bridges, every remaining edge must stay inside one
         # block; consequently all winding contradictions live inside blocks.
         if block_index != atom_to_block[edge.j]:
-            raise RuntimeError("非桥边跨越二边连通块")
+            raise _internal_error("non_bridge_edge_crosses_blocks")
         edges_by_block[block_index].append(edge)
 
     block_relative_shifts: dict[int, dict[int, LatticeShift]] = {}
-    block_is_ambiguous: dict[int, bool] = {}
-    periodic_blocks = set()
+    periodic_blocks: set[int] = set()
+    periodic_edges: dict[int, tuple[_GraphEdge, ...]] = {}
+    ambiguous_blocks: set[int] = set()
     diagnostics = []
     for block_index, block in enumerate(blocks):
         block_edges = tuple(edges_by_block[block_index])
@@ -555,17 +594,18 @@ def _periodic_component_shifts(
         block_relative_shifts[block_index] = relative_shifts
         cycle_dimension = len(block_edges) - len(block) + 1
         if len(cycle_residuals) != cycle_dimension:
-            raise RuntimeError("二边连通块的循环空间维数与非树边不一致")
+            raise _internal_error("cycle_dimension")
         residual_span_rank = _integer_vector_rank(
             residual for _, residual in cycle_residuals
         )
-        if residual_span_rank > 0:
-            periodic_blocks.add(block_index)
-        ambiguous = (
-            residual_span_rank > 0 and cycle_dimension > residual_span_rank
+        if residual_span_rank == 0:
+            continue
+        periodic_blocks.add(block_index)
+        periodic_edges[block_index] = tuple(
+            edge for edge, residual in cycle_residuals if residual != _ZERO_SHIFT
         )
-        block_is_ambiguous[block_index] = ambiguous
-        if ambiguous:
+        if cycle_dimension > residual_span_rank:
+            ambiguous_blocks.add(block_index)
             diagnostics.append(
                 PeriodicDisplayDiagnostic(
                     "ambiguous_periodic_attachment",
@@ -589,35 +629,47 @@ def _periodic_component_shifts(
             (second_block, edge_id, edge.i, edge.j, edge.offset)
         )
         block_tree[second_block].append(
-            (first_block, edge_id, edge.j, edge.i, _negate_shift(edge.offset))
+            (first_block, edge_id, edge.j, edge.i, negate_shift(edge.offset))
         )
     for entries in block_tree.values():
         entries.sort(key=lambda item: (item[0], item[2], item[3], item[1]))
 
-    backbone = _minimal_periodic_backbone(
-        len(blocks),
-        periodic_blocks,
-        block_tree,
-    )
+    # Only one periodic block can stay in place; every other block, including
+    # further periodic blocks, unfolds from it along the block tree so that
+    # bridges between periodic blocks stay connected.
+    anchor, *detached = sorted(periodic_blocks)
+    if detached:
+        diagnostics.append(
+            PeriodicDisplayDiagnostic(
+                "multiple_periodic_blocks",
+                tuple(sorted(
+                    atom_index for block_index in detached for atom_index in blocks[block_index]
+                )),
+                tuple(
+                    edge.bond.bond_id
+                    for block_index in detached
+                    for edge in periodic_edges[block_index]
+                ),
+                tuple(sorted({
+                    edge.bond.pair
+                    for block_index in detached
+                    for edge in periodic_edges[block_index]
+                })),
+            )
+        )
     shifts: dict[int, LatticeShift] = {}
     reasons: dict[int, str] = {}
-    ambiguous_blocks = {
-        block_index
-        for block_index, ambiguous in block_is_ambiguous.items()
-        if ambiguous
-    }
-    for block_index in sorted(backbone):
-        reason = (
-            "ambiguous_periodic_attachment"
-            if block_index in ambiguous_blocks
-            else "periodic_backbone"
-        )
-        for atom_index in blocks[block_index]:
-            shifts[atom_index] = _ZERO_SHIFT
-            reasons[atom_index] = reason
+    anchor_reason = (
+        "ambiguous_periodic_attachment"
+        if anchor in ambiguous_blocks
+        else "periodic_backbone"
+    )
+    for atom_index in blocks[anchor]:
+        shifts[atom_index] = _ZERO_SHIFT
+        reasons[atom_index] = anchor_reason
 
-    visited_blocks = set(backbone)
-    queue = deque(sorted(backbone))
+    visited_blocks = {anchor}
+    queue = deque([anchor])
     while queue:
         source_block = queue.popleft()
         for target_block, _, source_atom, target_atom, signed_offset in block_tree[
@@ -625,14 +677,14 @@ def _periodic_component_shifts(
         ]:
             if target_block in visited_blocks:
                 continue
-            target_root_shift = _add_shifts(shifts[source_atom], signed_offset)
+            target_root_shift = add_shifts(shifts[source_atom], signed_offset)
             relative = block_relative_shifts[target_block]
             adjustment = _subtract_shifts(
                 target_root_shift,
                 relative[target_atom],
             )
             for atom_index in blocks[target_block]:
-                shifts[atom_index] = _add_shifts(relative[atom_index], adjustment)
+                shifts[atom_index] = add_shifts(relative[atom_index], adjustment)
                 reasons[atom_index] = "bridge_unwrap"
             visited_blocks.add(target_block)
             queue.append(target_block)
@@ -650,10 +702,11 @@ def _base_image_shifts(
     tuple[str, ...],
     tuple[PeriodicDisplayDiagnostic, ...],
 ]:
+    atom_count = len(atoms)
     if not unwrap_bonded_groups:
         return (
-            (_ZERO_SHIFT,) * len(atoms),
-            ("unwrapping_disabled",) * len(atoms),
+            (_ZERO_SHIFT,) * atom_count,
+            ("unwrapping_disabled",) * atom_count,
             (),
         )
 
@@ -662,19 +715,20 @@ def _base_image_shifts(
     diagnostics = []
     atomic_numbers = np.asarray(atoms.numbers)
     for component in _connected_components(adjacency):
+        if not _has_periodic_edge(component, adjacency):
+            # Without a nonzero-offset edge every root yields zero shifts, so
+            # the graph center is irrelevant (result identical to the exact path).
+            shifts.update(dict.fromkeys(component, _ZERO_SHIFT))
+            reasons.update(dict.fromkeys(component, "finite_component"))
+            continue
         periodic = _periodic_component_shifts(component, edges, adjacency)
         if periodic is None:
             root = _graph_center(component, atomic_numbers, adjacency)
-            component_shifts, contradiction = _propagate_shifts(
-                set(component),
-                root,
-                _ZERO_SHIFT,
-                adjacency,
-            )
+            component_shifts, contradiction = _propagate_shifts(root, adjacency)
             if contradiction:  # 二边连通块残差应已覆盖所有矛盾。
-                raise RuntimeError("周期图内部矛盾分类失败")
+                raise _internal_error("contradiction_classification")
             shifts.update(component_shifts)
-            reasons.update({atom_index: "finite_component" for atom_index in component})
+            reasons.update(dict.fromkeys(component, "finite_component"))
             continue
         component_shifts, component_reasons, component_diagnostics = periodic
         shifts.update(component_shifts)
@@ -682,19 +736,15 @@ def _base_image_shifts(
         diagnostics.extend(component_diagnostics)
 
     return (
-        tuple(shifts[index] for index in range(len(atoms))),
-        tuple(reasons[index] for index in range(len(atoms))),
+        tuple(shifts[index] for index in range(atom_count)),
+        tuple(reasons[index] for index in range(atom_count)),
         tuple(diagnostics),
     )
 
 
-def _shift_token(shift: LatticeShift) -> str:
-    return "_".join(str(value) for value in shift)
-
-
 def _canonical_source_edge(edge: _GraphEdge) -> tuple[int, int, LatticeShift]:
     forward = (edge.i, edge.j, edge.offset)
-    reverse = (edge.j, edge.i, _negate_shift(edge.offset))
+    reverse = (edge.j, edge.i, negate_shift(edge.offset))
     return min(forward, reverse)
 
 
@@ -730,6 +780,16 @@ def build_periodic_display(
         adjacency,
         normalized.unwrap_bonded_groups,
     )
+    degenerate_axes = tuple(
+        axis
+        for axis, is_degenerate in zip(_PERIODIC_AXES, degenerate_pbc_axes(atoms))
+        if is_degenerate
+    )
+    if degenerate_axes:
+        diagnostics = (
+            PeriodicDisplayDiagnostic("degenerate_cell_axis", (), (), (), degenerate_axes),
+            *diagnostics,
+        )
     translations = _replica_translations(normalized)
     cell = np.asarray(atoms.cell, dtype=float)
 
@@ -737,7 +797,7 @@ def build_periodic_display(
     atom_by_key: dict[AtomInstanceKey, AtomDisplayInstance] = {}
     for replica_translation in translations:
         for source_atom_index in range(len(atoms)):
-            image_shift = _add_shifts(
+            image_shift = add_shifts(
                 base_shifts[source_atom_index],
                 replica_translation,
             )
@@ -751,7 +811,7 @@ def build_periodic_display(
                 image_shift=image_shift,
                 position=position,
                 instance_id=(
-                    f"atom_{source_atom_index:04d}__image_{_shift_token(image_shift)}"
+                    f"atom_{source_atom_index:04d}__image_{shift_token(image_shift)}"
                 ),
             )
             key = (source_atom_index, replica_translation)
@@ -766,11 +826,11 @@ def build_periodic_display(
     for edge in display_edges:
         bond = edge.bond
         for replica_translation in translations:
-            j_replica = _add_shifts(
+            j_replica = add_shifts(
                 replica_translation,
                 base_shifts[edge.i],
                 edge.offset,
-                _negate_shift(base_shifts[edge.j]),
+                negate_shift(base_shifts[edge.j]),
             )
             if j_replica not in translation_set:
                 continue
@@ -800,11 +860,11 @@ def build_periodic_display(
                     atom_j_key=atom_j_key,
                     bond_instance_id=(
                         f"{bond.bond_id}__source_{source_i}_{source_j}"
-                        f"_offset_{_shift_token(source_offset)}"
+                        f"_offset_{shift_token(source_offset)}"
                         f"__display_{first_displayed[0]}_"
-                        f"{_shift_token(first_displayed[1])}"
+                        f"{shift_token(first_displayed[1])}"
                         f"__{second_displayed[0]}_"
-                        f"{_shift_token(second_displayed[1])}"
+                        f"{shift_token(second_displayed[1])}"
                     ),
                 )
             )
@@ -818,3 +878,53 @@ def build_periodic_display(
         diagnostics=diagnostics,
         atom_by_key=MappingProxyType(atom_by_key),
     )
+
+
+def periodic_diagnostic_notice(
+    diagnostics: Sequence[PeriodicDisplayDiagnostic],
+    i18n: I18n,
+) -> str | None:
+    """把周期诊断代码转换为可本地化的提示；界面层直接展示返回值。"""
+    notices = []
+    degenerate = sorted(
+        {
+            axis
+            for item in diagnostics
+            if item.code == "degenerate_cell_axis"
+            for axis in item.details
+        }
+    )
+    if degenerate:
+        notices.append(i18n.text("periodic.degenerate_axis", axes=", ".join(degenerate)))
+    detached = [item for item in diagnostics if item.code == "multiple_periodic_blocks"]
+    if detached:
+        notices.append(
+            i18n.text(
+                "periodic.multiple_periodic_blocks",
+                blocks=len(detached),
+                atoms=len({atom for item in detached for atom in item.atom_indices}),
+            )
+        )
+    conflicts = [
+        item for item in diagnostics
+        if item.code not in {"degenerate_cell_axis", "multiple_periodic_blocks"}
+    ]
+    if conflicts:
+        pair_text = i18n.text("common.list_separator").join(
+            f"{element_a}–{element_b}"
+            for element_a, element_b in sorted({
+                pair for item in conflicts for pair in item.conflicting_element_pairs
+            })
+        )
+        pair_clause = (
+            i18n.text("periodic.diagnostic_pairs", pairs=pair_text) if pair_text else ""
+        )
+        notices.append(
+            i18n.text(
+                "periodic.diagnostic",
+                conflicts=len(conflicts),
+                atoms=len({atom for item in conflicts for atom in item.atom_indices}),
+                pair_clause=pair_clause,
+            )
+        )
+    return "\n".join(notices) if notices else None

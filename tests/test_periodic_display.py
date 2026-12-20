@@ -1,5 +1,6 @@
 """元素无关的周期成键图引擎：周期展开、桥接判定与歧义诊断。"""
 
+import time
 from dataclasses import replace
 
 import numpy as np
@@ -7,10 +8,14 @@ import pytest
 from ase import Atoms
 
 from meia.bond_rules import ResolvedBond
+from meia.i18n import I18n, Locale, LocalizedError
+import meia.periodic_display as periodic_display_module
 from meia.periodic_display import (
+    LARGE_COMPONENT_ATOM_COUNT,
     CellPeriodicSettings,
     PeriodicRange,
     build_periodic_display,
+    periodic_diagnostic_notice,
 )
 
 
@@ -350,3 +355,131 @@ def test_invalid_bond_indices_and_offsets_are_rejected(bond):
 
     with pytest.raises((TypeError, ValueError)):
         build_periodic_display(atoms, (bond,), CellPeriodicSettings())
+
+
+def test_components_without_periodic_edges_unwrap_in_linear_time():
+    """无周期边的分量直接给零位移，不再对每个原子做全图 BFS。"""
+    chain = Atoms("C" * 5000, positions=np.arange(15000.0).reshape(-1, 3) * 0.5)
+    bonds = tuple(
+        resolved(index, index + 1, (0, 0, 0), "C", "C") for index in range(4999)
+    )
+    isolated = Atoms("H" * 20000, positions=np.arange(60000.0).reshape(-1, 3) * 0.5)
+    started = time.perf_counter()
+
+    display = build_periodic_display(chain, bonds, CellPeriodicSettings())
+    lone = build_periodic_display(isolated, (), CellPeriodicSettings())
+
+    assert display.base_image_shifts == ((0, 0, 0),) * 5000
+    assert set(display.base_shift_reasons) == {"finite_component"}
+    assert len(lone.atom_instances) == 20000 and not lone.diagnostics
+    # 修复前两者合计约 14 s；留出充分余量只防止平方增长回归。
+    assert time.perf_counter() - started < 5
+
+
+def test_huge_component_with_periodic_edge_uses_deterministic_double_sweep():
+    """超过阈值的分量改用双扫 BFS：结果确定，且沿链所有键仍保持连通。"""
+    count = LARGE_COMPONENT_ATOM_COUNT + 500
+    cut = count // 2
+    atoms = Atoms(
+        "C" * count,
+        positions=[[index * 1.3, 0.0, 0.0] for index in range(count)],
+        cell=[count * 1.3, 10.0, 10.0],
+        pbc=True,
+    )
+    bonds = tuple(
+        resolved(index, index + 1, (0, 0, 0), "C", "C")
+        for index in range(count - 1)
+        if index != cut
+    ) + (resolved(count - 1, 0, (1, 0, 0), "C", "C"),)
+
+    display = build_periodic_display(atoms, bonds, CellPeriodicSettings())
+    repeated = build_periodic_display(atoms, tuple(reversed(bonds)), CellPeriodicSettings())
+
+    assert display.base_image_shifts == repeated.base_image_shifts
+    assert set(display.base_shift_reasons) == {"finite_component"}
+    positions = np.array(
+        [display.atom_by_key[(index, (0, 0, 0))].position for index in range(count)]
+    )
+    distances = [np.linalg.norm(positions[bond.i] - positions[bond.j]) for bond in bonds]
+    assert set(np.round(distances, 9)) == {1.3}
+
+
+def test_multiple_periodic_blocks_unfold_from_one_anchor_with_diagnostic():
+    """两个周期块由带偏移的桥键相连时，只有编号最小的块保持原位，桥键不再被切断。"""
+    atoms = Atoms(
+        "C6",
+        scaled_positions=[
+            [0.1, 0.1, 0.1], [0.2, 0.1, 0.1], [0.15, 0.2, 0.1],
+            [0.6, 0.1, 0.1], [0.7, 0.1, 0.1], [0.65, 0.2, 0.1],
+        ],
+        cell=[10, 10, 10],
+        pbc=True,
+    )
+    bonds = (
+        resolved(0, 1, (0, 0, 0), "C", "C"),
+        resolved(1, 2, (0, 0, 0), "C", "C"),
+        resolved(0, 2, (0, 0, 1), "C", "C"),
+        resolved(2, 3, (0, 1, 0), "C", "C"),
+        resolved(3, 4, (0, 0, 0), "C", "C"),
+        resolved(4, 5, (0, 0, 0), "C", "C"),
+        resolved(3, 5, (1, 0, 0), "C", "C"),
+    )
+
+    display = build_periodic_display(atoms, bonds, CellPeriodicSettings())
+
+    assert display.base_image_shifts == (
+        (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 1, 0), (0, 1, 0), (1, 1, 0)
+    )
+    assert display.base_shift_reasons == ("periodic_backbone",) * 3 + (
+        "bridge_unwrap",
+    ) * 3
+    diagnostic, = display.diagnostics
+    assert (diagnostic.code, diagnostic.atom_indices) == ("multiple_periodic_blocks", (3, 4, 5))
+    assert "separate periodic blocks" in periodic_diagnostic_notice(
+        display.diagnostics, I18n(Locale.EN)
+    )
+    bridge = next(
+        item for item in display.bond_instances if item.source_bond.bond_id == "bond_2_3_0_1_0"
+    )
+    assert (bridge.atom_i_key, bridge.atom_j_key) == ((2, (0, 0, 0)), (3, (0, 0, 0)))
+
+
+def test_zero_length_periodic_axis_is_treated_as_non_periodic():
+    """零长度晶胞矢量没有可用周期像：按非周期处理并给出可本地化诊断。"""
+    atoms = Atoms(
+        "H2", positions=[[0.0, 0.0, 0.0], [0.9, 0.0, 0.0]],
+        cell=[5.0, 0.0, 5.0], pbc=True,
+    )
+
+    display = build_periodic_display(
+        atoms, (), CellPeriodicSettings(b=PeriodicRange(0, 3))
+    )
+
+    assert display.replica_translations == ((0, 0, 0),)
+    diagnostic, = display.diagnostics
+    assert (diagnostic.code, diagnostic.details) == ("degenerate_cell_axis", ("b",))
+    notice = periodic_diagnostic_notice(display.diagnostics, I18n(Locale.EN))
+    assert "b" in notice and "non-periodic" in notice
+
+
+def test_internal_consistency_failures_are_localized(monkeypatch):
+    atoms = Atoms("C3", positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0]])
+    monkeypatch.setattr(
+        periodic_display_module,
+        "_two_edge_connected_blocks",
+        lambda component, adjacency, bridges: tuple((atom,) for atom in component),
+    )
+
+    with pytest.raises(LocalizedError) as captured:
+        build_periodic_display(
+            atoms,
+            (
+                resolved(0, 1, (0, 0, 0), "C", "C"),
+                resolved(1, 2, (0, 0, 0), "C", "C"),
+                resolved(0, 2, (0, 0, 1), "C", "C"),
+            ),
+            CellPeriodicSettings(),
+        )
+
+    assert captured.value.message_key == "periodic.internal_error"
+    assert captured.value.message_params == {"check": "non_bridge_edge_crosses_blocks"}
