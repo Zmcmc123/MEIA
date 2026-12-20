@@ -86,7 +86,6 @@
   "preset.invalid_kind": "Invalid preset type: {value}.",
   "preset.workspace_in_style_slot": "This file is a workspace snapshot. Import it through the workspace snapshot field below.",
   "preset.style_in_workspace_slot": "This file does not contain structure coordinates and cannot be imported as a workspace snapshot.",
-  "preset.structure_required": "Import a structure before applying a general style preset.",
   "preset.invalid_value": "The preset contains an invalid value.",
   "preset.invalid_value_type": "The preset contains an invalid value ({error_type}).",
   "preset.number_required": "Preset field {field} must be a number; received {value}.",

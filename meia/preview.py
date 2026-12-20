@@ -1,4 +1,4 @@
-"""Streamlit 2D 预览：固定像素窗口、预览产物的指纹、显示负载与刷新策略。"""
+"""Streamlit 2D 预览与导出：固定像素窗口、产物指纹、显示负载、刷新策略与渲染流程。"""
 
 from __future__ import annotations
 
@@ -10,12 +10,19 @@ from hashlib import sha256
 from html import escape
 import io
 import json
+import os
 
 import matplotlib.pyplot as plt
 import numpy as np
+import streamlit as st
 
+from . import DEFAULT_EXPORT_STEM, STYLE_JSON_SUFFIX, WORKSPACE_JSON_SUFFIX, __version__
+from .export import export_figure
+from .i18n import I18n
 from .presets import visual_state_fingerprint
+from .renderer import render_2d
 from .state import VisualizationState
+from .workspace import ActiveWorkspace, cached_download_bytes
 
 if TYPE_CHECKING:
     from .state import RenderContext
@@ -256,3 +263,163 @@ def measure_display_complexity(
         visible_bond_instance_count,
         sum(1 for hydrogen_bond in context.hydrogen_bonds if hydrogen_bond.visible),
     )
+
+
+PREVIEW_ARTIFACT_KEY = "meia_2d_preview_artifact"
+EXPORT_RECORD_KEY = "meia_image_export_record"
+
+
+def cached_preview(session_state, structure_id: str) -> PreviewArtifact | None:
+    """返回仍属于当前结构的预览产物；换结构后丢弃旧预览。"""
+    artifact = session_state.get(PREVIEW_ARTIFACT_KEY)
+    if isinstance(artifact, PreviewArtifact) and artifact.key.structure_id == structure_id:
+        return artifact
+    session_state.pop(PREVIEW_ARTIFACT_KEY, None)
+    return None
+
+
+def _show_preview(status: PreviewStatus, png: bytes | None, i18n: I18n) -> None:
+    st.caption(i18n.text(f"preview.{status.value}"))
+    if png:
+        st.markdown(preview_image_html(png, alt_text=i18n.text("preview.alt")), unsafe_allow_html=True)
+        st.caption(i18n.text("preview.pixel_density", width=PREVIEW_CSS_WIDTH, height=PREVIEW_CSS_HEIGHT))
+
+
+def _generate_2d_outputs(
+    atoms,
+    output_context,
+    preview_key: PreviewKey,
+    export_format: str,
+    *,
+    preview_needed: bool,
+    export_needed: bool,
+    i18n: I18n,
+) -> None:
+    """渲染一次 2D 图，分别缓存预览 PNG 与导出字节。
+
+    导出失败只记录原因：预览保留，之后的 rerun 不再重渲染，直到用户点击重试。
+    """
+    session_state = st.session_state
+    figure_2d = None
+    error = None
+    try:
+        with st.spinner(i18n.text("preview.rendering")):
+            figure_2d = render_2d(atoms, output_context)
+        if preview_needed:
+            preview_png = render_preview_png(figure_2d, transparent=output_context.config.transparent)
+            if not preview_png:
+                raise ValueError("preview image data was not generated")
+            session_state[PREVIEW_ARTIFACT_KEY] = PreviewArtifact(preview_key, preview_png)
+        if export_needed:
+            with st.spinner(i18n.text("export.preparing_image", format=export_format.upper())):
+                export_bytes = export_figure(figure_2d, export_format, output_context.config)
+            if not export_bytes:
+                raise ValueError("export image data was not generated")
+            session_state[EXPORT_RECORD_KEY] = ExportRecord(preview_key, export_format, export_bytes=export_bytes)
+    except Exception as exc:
+        error = exc
+    finally:
+        if figure_2d is not None:
+            plt.close(figure_2d)
+    if error is None:
+        return
+    preview_is_current = preview_status(session_state.get(PREVIEW_ARTIFACT_KEY), preview_key) is PreviewStatus.CURRENT
+    if preview_needed and not preview_is_current:
+        st.error(i18n.error_text(error, "export.generation_failed"))  # 预览本身失败：下次运行重试
+    else:
+        session_state[EXPORT_RECORD_KEY] = ExportRecord(preview_key, export_format, error=error)
+
+
+def render_2d_section(
+    atoms,
+    output_context,
+    structure_id: str,
+    state: VisualizationState,
+    complexity: DisplayComplexity,
+    *,
+    i18n: I18n,
+) -> ExportRecord | None:
+    """渲染“2D 扁平化输出”区块，返回与当前预览一致的图像导出记录（可能是失败记录）。"""
+    session_state = st.session_state
+    st.subheader(i18n.text("preview.title"))
+    preview_key = PreviewKey.build(structure_id, state, output_context.config.rotation_matrix)
+    status = preview_status(cached_preview(session_state, structure_id), preview_key)
+    refresh_requested = False
+    if complexity.manual_2d_recommended:
+        st.caption(i18n.text(
+            "preview.complexity",
+            source=complexity.source_atom_count,
+            instances=complexity.atom_instance_count,
+            artists=complexity.estimated_2d_artist_count,
+        ))
+        refresh_requested = st.button(
+            i18n.text("preview.refresh"), key="meia_refresh_2d_preview", use_container_width=True
+        )
+
+    export_format = state.style.export.format
+    record = current_export(session_state.get(EXPORT_RECORD_KEY), preview_key, export_format)
+    preview_needed = should_render_preview(complexity, status, refresh_requested=refresh_requested)
+    # 导出只在预览刚渲染、或预览仍有效但尚无导出记录（重试）时进行；
+    # 大体系的 2D 渲染仍完全由用户点击触发。
+    export_needed = record is None and (preview_needed or status is PreviewStatus.CURRENT)
+    if preview_needed or export_needed:
+        _generate_2d_outputs(
+            atoms, output_context, preview_key, export_format,
+            preview_needed=preview_needed, export_needed=export_needed, i18n=i18n,
+        )
+
+    artifact = cached_preview(session_state, structure_id)
+    _show_preview(preview_status(artifact, preview_key), artifact.preview_png if artifact else None, i18n)
+    record = current_export(session_state.get(EXPORT_RECORD_KEY), preview_key, export_format)
+    if record is not None and record.failed:
+        st.error(i18n.error_text(record.error, "export.generation_failed"))
+        if st.button(i18n.text("export.retry"), key="meia_retry_export"):
+            session_state.pop(EXPORT_RECORD_KEY, None)
+            st.rerun()
+    return record
+
+
+def render_export_downloads(
+    container,
+    export_record: ExportRecord | None,
+    active: ActiveWorkspace,
+    state: VisualizationState,
+    export_name: str,
+    i18n: I18n,
+) -> None:
+    """发布两份 JSON；图像下载只在导出字节与当前预览一致时可用。"""
+    with container:
+        safe_name = export_name.strip() or DEFAULT_EXPORT_STEM
+        try:
+            style_bytes, workspace_bytes = cached_download_bytes(
+                st.session_state, active, state, safe_name, __version__
+            )
+        except Exception as exc:
+            st.error(i18n.error_text(exc, "export.generation_failed"))
+            return
+
+        stem = os.path.splitext(active.source_name)[0]
+        if export_record is not None and not export_record.failed:
+            export_format = export_record.export_format
+            st.download_button(
+                label=i18n.text("export.download_image", format=export_format.upper()),
+                data=export_record.export_bytes,
+                file_name=f"{stem}_meia.{export_format}",
+                mime={"svg": "image/svg+xml", "png": "image/png", "pdf": "application/pdf"}.get(
+                    export_format, "application/octet-stream"
+                ),
+            )
+        else:
+            st.caption(i18n.text("export.image_failed" if export_record else "export.image_unavailable"))
+        st.download_button(
+            label=i18n.text("export.download_style"),
+            data=style_bytes,
+            file_name=f"{safe_name}{STYLE_JSON_SUFFIX}",
+            mime="application/json",
+        )
+        st.download_button(
+            label=i18n.text("export.download_workspace"),
+            data=workspace_bytes,
+            file_name=f"{safe_name}{WORKSPACE_JSON_SUFFIX}",
+            mime="application/json",
+        )

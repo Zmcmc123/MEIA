@@ -17,8 +17,11 @@ from meia.i18n import (
     initialize_locale,
     locale_cookie_markup,
     load_locale,
+    restore_locale_drafts,
     set_manual_locale,
+    snapshot_locale_drafts,
     validate_catalog_pair,
+    LOCALE_DRAFT_SNAPSHOT_KEY,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -133,3 +136,18 @@ def test_stored_or_manual_locale_wins_and_is_persisted_as_cookie():
     session[APP_LOCALE_KEY] = "fr"
     assert load_locale(session) is None
     assert APP_LOCALE_KEY not in session
+
+
+def test_locale_draft_snapshot_round_trips_only_form_widgets():
+    """切换语言只暂存指定控件的草稿，并在下一轮原样写回。"""
+    session = {"meia_bond_form_draw": False, "meia_surface_mode": "fit", "meia_preset_name": "draft", "meia_visual_state": "keep"}
+    snapshot_locale_drafts(session, ("meia_bond_form_", "meia_surface_"), keys=("meia_preset_name",))
+    assert session[LOCALE_DRAFT_SNAPSHOT_KEY] == {
+        "meia_bond_form_draw": False, "meia_surface_mode": "fit", "meia_preset_name": "draft"
+    }
+    del session["meia_preset_name"]
+    restore_locale_drafts(session)
+    assert session == {
+        "meia_bond_form_draw": False, "meia_surface_mode": "fit", "meia_visual_state": "keep", "meia_preset_name": "draft"
+    }
+    restore_locale_drafts(session)  # 没有快照时静默

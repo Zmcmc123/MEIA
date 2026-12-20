@@ -204,4 +204,28 @@ def set_manual_locale(
     return resolved
 
 
+LOCALE_DRAFT_SNAPSHOT_KEY = "meia_locale_draft_snapshot"
+
+
+def snapshot_locale_drafts(
+    session_state: MutableMapping[str, object],
+    prefixes: tuple[str, ...],
+    *,
+    keys: tuple[str, ...] = (),
+) -> None:
+    """切换语言前暂存表单草稿，避免控件按新文案重建时丢失未提交的输入。"""
+    session_state[LOCALE_DRAFT_SNAPSHOT_KEY] = {
+        key: value
+        for key, value in session_state.items()
+        if key.startswith(prefixes) or key in keys
+    }
+
+
+def restore_locale_drafts(session_state: MutableMapping[str, object]) -> None:
+    """语言切换后的首次运行写回暂存草稿；必须在对应控件实例化之前调用。"""
+    snapshot = session_state.pop(LOCALE_DRAFT_SNAPSHOT_KEY, None)
+    if isinstance(snapshot, dict):
+        session_state.update(snapshot)
+
+
 validate_catalog_pair()

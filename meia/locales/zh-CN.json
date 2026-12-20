@@ -86,7 +86,6 @@
   "preset.invalid_kind": "非法预设类型：{value}。",
   "preset.workspace_in_style_slot": "该文件是工作状态快照，请使用下方快照导入口。",
   "preset.style_in_workspace_slot": "该文件不含结构坐标，不能作为工作状态快照导入。",
-  "preset.structure_required": "请先导入一个结构，再应用通用风格预设。",
   "preset.invalid_value": "预设包含无效参数。",
   "preset.invalid_value_type": "预设包含无效参数（{error_type}）。",
   "preset.number_required": "预设字段 {field} 必须是数值；收到 {value}。",

@@ -18,37 +18,34 @@ from meia import __version__ as meia_version
 from app import (
     ACTIVE_WORKSPACE_KEY,
     ATOM_SELECTION_DRAFT_REVISION_KEY,
-    EXPORT_RECORD_KEY,
-    PREVIEW_ARTIFACT_KEY,
     RESET_STYLE_BASELINE_KEY,
     SNAPSHOT_IMPORT_KEY,
     RESET_WIDGET_REINITIALIZE_KEY,
-    SNAPSHOT_CONFIRM_KEY,
-    UPLOADED_WORKSPACE_KEY,
     VISUAL_STRUCTURE_ID_KEY,
     _active_workspace_from_upload,
     _apply_pending_snapshot,
     _consume_reset_widget_reinitialize,
     _offer_upload_restore,
     _periodic_diagnostic_notice,
-    _render_export_downloads,
     _render_json_imports,
+    _reset_state,
     atom_selection_draft_widget_key,
 )
 from meia.style import AtomSelectionSettings, AtomCellSettings, PortableStyle
 from meia.i18n import APP_LOCALE_KEY, APP_LOCALE_SOURCE_KEY, I18n, Locale, LocalizedError
 from meia.io import StructureReadError
 from meia.periodic_display import CellPeriodicSettings, PeriodicDisplayDiagnostic, PeriodicRange
-from meia.presets import PresetError, load_default_style, style_preset_to_json, workspace_snapshot_to_json
-from meia.preview import ExportRecord, PreviewKey
+from meia.presets import load_default_style, style_preset_to_json, workspace_snapshot_to_json
+import meia.preview as meia_preview
+import meia.render_topology as meia_render_topology
+from meia.preview import EXPORT_RECORD_KEY, PREVIEW_ARTIFACT_KEY, ExportRecord, PreviewKey, render_export_downloads
 from meia.sidebar import VISUAL_STATE_KEY
 from meia.view_state import CameraState
-from meia.state import VisualizationState, replace_atom_selection
+from meia.state import VisualizationState, replace_atom_selection, reset_visual_modules_from_style
 from meia.workspace import (
     ActiveWorkspace,
     SnapshotImport,
     SnapshotImportStatus,
-    UploadedStructure,
     build_style_preset,
     build_workspace_snapshot,
 )
@@ -175,6 +172,16 @@ def test_language_switch_preserves_visual_workspace_and_drafts():
         for item in app.number_input
         if item.label == "O Final Display Radius / Å"
     ).value == pytest.approx(0.8)
+
+
+def _loaded_app(atoms=None, name="fixture.xyz", *, locale=Locale.ZH_CN):
+    """返回已载入一个小构型并完成首轮运行的 AppTest 及其工作区。"""
+    active = ActiveWorkspace.from_upload(atoms or Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]), name)
+    app = _app_test(str(APP_PATH), locale=locale)
+    app.session_state[ACTIVE_WORKSPACE_KEY] = active
+    app.run(timeout=30)
+    assert not app.exception
+    return app, active
 
 
 def _portable_style_with_complete_palette(**changes):
@@ -352,15 +359,7 @@ def test_reset_reinitialize_consumes_browser_rehydrated_visual_drafts():
 
 def test_app_reset_clears_browser_rehydrated_selection_draft():
     """还原后的重跑不得让浏览器把旧选择输入重新写回侧栏。"""
-    app_path = str(APP_PATH)
-    active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
-        "fixture.xyz",
-    )
-    app = _app_test(app_path)
-    app.session_state[ACTIVE_WORKSPACE_KEY] = active
-    app.run(timeout=30)
-
+    app, _active = _loaded_app()
     next(
         item for item in app.text_input if item.label == "按序号加入选择"
     ).set_value("1")
@@ -395,13 +394,7 @@ def _selected(app):
 
 def test_reset_invalidates_the_lingering_3d_selection_event():
     """一键还原后，浏览器里仍滞留的旧框选事件不得被立即重放。"""
-    active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
-        "fixture.xyz",
-    )
-    app = _app_test(str(APP_PATH))
-    app.session_state[ACTIVE_WORKSPACE_KEY] = active
-    app.run(timeout=30)
+    app, active = _loaded_app()
     stale = _viewer_event(app, active, event_type="select_atoms", atom_indices=[1])
     app.session_state["meia_3d_viewer"] = stale
     app.run(timeout=30)
@@ -419,13 +412,7 @@ def test_reset_invalidates_the_lingering_3d_selection_event():
 
 def test_applied_preset_view_survives_the_lingering_camera_event():
     """应用风格预设后，滞留的旧“应用视角”事件不得覆盖预设视角。"""
-    active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
-        "fixture.xyz",
-    )
-    app = _app_test(str(APP_PATH))
-    app.session_state[ACTIVE_WORKSPACE_KEY] = active
-    app.run(timeout=30)
+    app, active = _loaded_app()
     stale = _viewer_event(
         app, active, event_type="apply_camera", camera=CameraState(eye=(0.0, 2.0, 0.0)).to_plotly_dict()
     )
@@ -447,15 +434,7 @@ def test_applied_preset_view_survives_the_lingering_camera_event():
 
 
 def test_english_interface_renders_without_chinese_text():
-    active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]),
-        "english.xyz",
-    )
-    app = _app_test(str(APP_PATH), locale=Locale.EN)
-    app.session_state[ACTIVE_WORKSPACE_KEY] = active
-    app.run(timeout=30)
-
-    assert not app.exception
+    app, _active = _loaded_app(Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "english.xyz", locale=Locale.EN)
     visible = "".join(
         str(getattr(element, "value", "") or getattr(element, "label", ""))
         for collection in ("title", "markdown", "caption", "subheader", "button")
@@ -467,15 +446,7 @@ def test_english_interface_renders_without_chinese_text():
 
 def test_loaded_app_renders_3d_2d_preview_and_downloads():
     """上传后的核心路径：3D 组件、2D 预览与三种下载同时可用。"""
-    active = ActiveWorkspace.from_upload(
-        Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]]),
-        "water.xyz",
-    )
-    app = _app_test(str(APP_PATH))
-    app.session_state[ACTIVE_WORKSPACE_KEY] = active
-    app.run(timeout=30)
-
-    assert not app.exception
+    app, _active = _loaded_app(Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]]), "water.xyz")
     assert len(app.get("component_instance")) == 1
     assert any('class="meia-2d-preview"' in item.value for item in app.markdown)
     assert [button.label for button in app.get("download_button")] == [
@@ -497,14 +468,7 @@ def test_failed_export_keeps_the_preview_and_waits_for_a_retry(monkeypatch):
 
     # 走真实的 export_figure 包装，验证 export.generation_error 保留原因。
     monkeypatch.setattr(meia_export, "_export_figure_unchecked", failing_export)
-    active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "water.xyz"
-    )
-    app = _app_test(str(APP_PATH))
-    app.session_state[ACTIVE_WORKSPACE_KEY] = active
-    app.run(timeout=30)
-
-    assert not app.exception
+    app, _active = _loaded_app(Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "water.xyz")
     assert any('class="meia-2d-preview"' in item.value for item in app.markdown)
     assert [item.value for item in app.error] == [
         "无法生成 memory 的 SVG 导出（RuntimeError）：RuntimeError: svg writer exploded。"
@@ -585,6 +549,47 @@ def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tm
     assert actions == ["meia_restore_upload", "rerun"]
     assert session_state[ACTIVE_WORKSPACE_KEY] is uploaded
     assert "snap.xyz" not in session_state["meia_notice"]
+
+
+def test_reset_rebuilds_modules_without_a_throwaway_topology(monkeypatch):
+    """还原只做廉价校验：结果与全量校验版本相同，且不再解析一次随后丢弃的拓扑。"""
+    atoms = Atoms("HO", positions=[[0, 0, 0], [0.96, 0, 0]], cell=[8, 8, 8], pbc=True)
+    current = VisualizationState(load_default_style().style)
+    baseline = replace(
+        _portable_style_with_complete_palette(),
+        cell_periodic=CellPeriodicSettings(a=PeriodicRange(0, 2)),
+    )
+    expected = reset_visual_modules_from_style(current, baseline, atoms)  # 全量校验版本的产物
+    monkeypatch.setattr(meia_render_topology, "build_render_topology", lambda *a, **k: pytest.fail("full topology"))
+
+    reset = _reset_state(current, baseline, atoms)
+    assert reset == expected
+    assert reset.style.cell_periodic.a == PeriodicRange(0, 2)
+    with pytest.raises(LocalizedError, match="50,000"):
+        _reset_state(current, replace(baseline, cell_periodic=CellPeriodicSettings(a=PeriodicRange(0, 25_001))), atoms)
+
+
+def test_reset_click_builds_the_topology_once(monkeypatch):
+    """点击还原时不再做一次结果被丢弃的全量拓扑解析。"""
+    calls = []
+    real = meia_render_topology.build_render_topology
+    monkeypatch.setattr(
+        meia_render_topology, "build_render_topology", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    app, _active = _loaded_app()
+    state = app.session_state[VISUAL_STATE_KEY]
+    bonds = replace(state.style.bonds, defaults=replace(state.style.bonds.defaults, bond_cutoff=0.5))
+    app.session_state[VISUAL_STATE_KEY] = replace(state, style=replace(state.style, bonds=bonds))
+    app.run(timeout=30)  # 会话缓存里现在是改动后状态的拓扑
+    calls.clear()
+
+    app.button(key="meia_reset_visual_modules").click()
+    app.run(timeout=30)
+
+    assert not app.exception
+    assert len(calls) == 1  # 只有还原后真正的渲染
+    assert app.session_state[VISUAL_STATE_KEY].style.bonds.defaults.bond_cutoff != 0.5
+    assert "已还原到最近应用的风格（预设或快照）；尚未应用过时为默认风格。" in [item.value for item in app.success]
 
 
 def test_import_shows_a_non_blocking_notice_for_other_meia_versions(monkeypatch):
@@ -730,12 +735,12 @@ def test_export_downloads_need_a_current_image_but_always_offer_json(monkeypatch
     monkeypatch.setattr(app_module, "st", fake)
     current_key = PreviewKey("structure", "style", "camera")
     record = ExportRecord(current_key, "svg", export_bytes=b"<svg/>")
+    zh = I18n(Locale.ZH_CN)
+    monkeypatch.setattr(meia_preview, "st", fake)
 
-    _render_export_downloads(nullcontext(), record, active, state, "   ")
-    _render_export_downloads(nullcontext(), None, active, state, "paper-style")
-    _render_export_downloads(
-        nullcontext(), ExportRecord(current_key, "svg", error=RuntimeError("x")), active, state, "name"
-    )
+    render_export_downloads(nullcontext(), record, active, state, "   ", zh)
+    render_export_downloads(nullcontext(), None, active, state, "paper-style", zh)
+    render_export_downloads(nullcontext(), ExportRecord(current_key, "svg", error=RuntimeError("x")), active, state, "name", zh)
 
     assert [item["label"] for item in fake.downloads] == [
         "下载 SVG", "下载通用风格预设", "下载工作状态快照",
@@ -754,17 +759,17 @@ def test_download_json_bytes_are_cached_until_the_state_changes(monkeypatch):
     active = ActiveWorkspace.from_upload(Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]), "fixture.xyz")
     state = VisualizationState(load_default_style().style)
     fake = _DownloadStreamlit()
-    monkeypatch.setattr(app_module, "st", fake)
+    monkeypatch.setattr(meia_preview, "st", fake)
     builds = []
-    real = app_module.cached_download_bytes
+    real = meia_preview.cached_download_bytes
 
     def counting(session_state, *args):
         builds.append(1)
         return real(session_state, *args)
 
-    monkeypatch.setattr(app_module, "cached_download_bytes", counting)
+    monkeypatch.setattr(meia_preview, "cached_download_bytes", counting)
     for _ in range(3):
-        _render_export_downloads(nullcontext(), None, active, state, "name")
+        render_export_downloads(nullcontext(), None, active, state, "name", I18n(Locale.ZH_CN))
     assert builds == [1, 1, 1]
     assert fake.downloads[1]["data"] == fake.downloads[3]["data"] == fake.downloads[5]["data"]
     session_state = fake.session_state
