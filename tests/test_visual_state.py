@@ -10,7 +10,6 @@ from ase import Atoms
 from matplotlib.patches import Circle
 
 import meia.periodic_display as periodic_display_module
-import meia.pipeline as pipeline_module
 import meia.render_topology as render_topology_module
 import meia.view as view_module
 import meia.visual_state as visual_state_module
@@ -31,7 +30,6 @@ from meia.bond_rules import (
 )
 from meia.projection import project_periodic_display
 from meia.view import render_2d
-from meia.pipeline import render_atoms
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,
@@ -653,7 +651,6 @@ def test_context_is_not_resolved_again_by_either_2d_entry_point(monkeypatch):
         visual_state_module,
         render_topology_module,
         view_module,
-        pipeline_module,
     ):
         monkeypatch.setattr(
             module,
@@ -671,12 +668,10 @@ def test_context_is_not_resolved_again_by_either_2d_entry_point(monkeypatch):
     context = resolve_render_context(atoms, state)
     assert calls == {"bonds": 1, "display": 1}
 
-    figure_from_view = render_2d(atoms, context.config, render_context=context)
-    figure_from_pipeline = render_atoms(atoms, render_context=context)
+    figure_2d = render_2d(atoms, context.config, render_context=context)
 
     assert calls == {"bonds": 1, "display": 1}
-    plt.close(figure_from_view)
-    plt.close(figure_from_pipeline)
+    plt.close(figure_2d)
 
 
 def test_render_context_can_drive_both_legacy_2d_and_3d_entry_points():

@@ -106,7 +106,6 @@ from app import (
     PENDING_SNAPSHOT_HASH_KEY,
     RESET_STYLE_BASELINE_KEY,
     RESET_WIDGET_REINITIALIZE_KEY,
-    THREE_D_INTERACTION_CAPTION,
     SNAPSHOT_CONFIRMATION_KEY,
     SNAPSHOT_CONFIRMATION_RESET_KEY,
     VISUAL_STRUCTURE_ID_KEY,
@@ -447,7 +446,7 @@ def test_app_explains_confirmed_camera_sync():
     app.run(timeout=30)
 
     captions = [caption.value for caption in app.caption]
-    assert THREE_D_INTERACTION_CAPTION in captions
+    assert I18n(Locale.ZH_CN).text("viewer.interaction_caption") in captions
     assert not any("不会自动同步" in caption for caption in captions)
 
 
@@ -1180,7 +1179,7 @@ def test_app_renderers_keep_one_context_and_fixed_interaction_caption(
     assert output_context.hidden_atom_indices is base_context.hidden_atom_indices
     assert isinstance(captured["export_artifact"], PreviewArtifact)
     assert captured["export_artifact"].key == captured["export_current_key"]
-    assert app_module.st.captions.count(THREE_D_INTERACTION_CAPTION) == 1
+    assert app_module.st.captions.count(I18n(Locale.ZH_CN).text("viewer.interaction_caption")) == 1
     assert all("氢键" not in caption for caption in app_module.st.captions)
     assert "3D 交互预览" in app_module.st.subheaders
     assert "📥 导出" not in app_module.st.subheaders
@@ -1655,16 +1654,6 @@ def test_new_snapshot_requires_a_fresh_overwrite_confirmation():
     _consume_snapshot_confirmation_reset(state)
     assert state[SNAPSHOT_CONFIRMATION_KEY] is False
     assert SNAPSHOT_CONFIRMATION_RESET_KEY not in state
-
-
-def test_three_d_caption_is_fixed_and_excludes_hydrogen_parameters():
-    assert THREE_D_INTERACTION_CAPTION == (
-        "拖拽调整视角；开启“选择模式”后可连续点击或拖框，点击“确认选择”才一次同步到侧栏，"
-        "选择模式下滚轮仍可缩放。应用当前视角把 3D 相机传给 2D。"
-    )
-    assert "氢键" not in THREE_D_INTERACTION_CAPTION
-
-
 def test_reset_cleanup_only_remains_in_visual_module_scope():
     session_state = {
         "meia_atom_cell_global_scale": 1,

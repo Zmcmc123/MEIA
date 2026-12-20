@@ -165,68 +165,14 @@ def test_specific_atom_color_precedes_element_color_then_strength():
 
     assert config.get_atom_colors(["O", "O"]) == ["#99B2CC", "#E5A6A6"]
     assert config.get_atom_outline_colors(2) == ["#918C8A", "#231815"]
-
-
-def test_atom_color_state_overwrites_absolute_targets_and_applies_atomically():
-    """对同一批原子重复设置 30% 必须保持精确 30%，不能变为 9%。"""
+def test_atom_index_expression_parses_ranges_and_rejects_bad_input():
     styles = _styles_module()
-    atoms = Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]])
-    state = styles.initialize_atom_color_state("structure-a")
-    state = styles.set_selected_atom_indices(state, (0, 1), len(atoms))
 
-    once = styles.set_selected_color_strength(state, atoms, 0.30)
-    twice = styles.set_selected_color_strength(once, atoms, 0.30)
-
-    assert twice.draft == once.draft
-    assert styles.color_strength_mapping(twice.draft) == {0: 0.30, 1: 0.30}
-    assert twice.is_dirty is True
-
-    applied = styles.apply_atom_color_draft(twice, atoms)
-    assert applied.applied == twice.draft
-    assert applied.is_dirty is False
-    assert applied.revision == 1
-
-
-def test_atom_color_state_validates_symbol_identity_and_restores_full_strength():
-    styles = _styles_module()
-    atoms = Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]])
-    invalid = styles.AtomColorStrength(0, "O", 0.30)
-
-    with pytest.raises(ValueError, match="元素"):
-        styles.validate_atom_color_strengths(atoms, (invalid,))
-
-    state = styles.initialize_atom_color_state("structure-a")
-    state = styles.set_selected_atom_indices(state, (0,), len(atoms))
-    state = styles.set_selected_color_strength(state, atoms, 0.30)
-    restored = styles.set_selected_color_strength(state, atoms, 1.0)
-
-    assert restored.draft == ()
-
-
-def test_batch_selection_supports_toggle_ranges_invert_and_session_round_trip():
-    styles = _styles_module()
-    atoms = Atoms("HHOCO", positions=np.zeros((5, 3)))
-    state = styles.initialize_atom_color_state("structure-a")
-
-    assert styles.parse_atom_index_expression("1-3, 5, 3", len(atoms)) == (
-        0,
-        1,
-        2,
-        4,
-    )
-    selected = styles.set_selected_atom_indices(state, (0, 2), len(atoms))
-    toggled = styles.toggle_selected_atom(selected, 1, len(atoms))
-    inverted = styles.invert_selected_atoms(toggled, len(atoms))
-    assert inverted.selected_atom_indices == (3, 4)
-
-    session = {}
-    styles.store_atom_color_state(session, inverted)
-    assert styles.load_atom_color_state(session) == inverted
-
+    assert styles.parse_atom_index_expression("1-3, 5, 3", 5) == (0, 1, 2, 4)
     with pytest.raises(ValueError, match="原子序号"):
-        styles.parse_atom_index_expression("0, 2", len(atoms))
+        styles.parse_atom_index_expression("0, 2", 5)
     with pytest.raises(ValueError, match="原子序号"):
-        styles.parse_atom_index_expression("4-2", len(atoms))
+        styles.parse_atom_index_expression("4-2", 5)
 
 
 def test_mixed_selection_applies_only_compatible_bond_overrides():

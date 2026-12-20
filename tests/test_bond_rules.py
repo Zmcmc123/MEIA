@@ -7,13 +7,10 @@ from ase import Atoms
 from meia.bond_rules import (
     AtomBondOverride,
     BondPairRule,
-    BondOverrideConflict,
     BondRuleError,
     BondSettings,
     BondStyle,
     OverrideVisibility,
-    count_drawable_bonds,
-    find_override_conflicts,
     initialize_bond_settings,
     normalize_element_pair,
     reapply_bond_visibility,
@@ -275,42 +272,3 @@ def test_default_initialization_matches_normal_oh_distance():
         (("H", "O"), pytest.approx(1.164)),
     ]
     assert [(bond.i, bond.j) for bond in resolution.visible] == [(0, 1)]
-
-
-def test_drawable_counts_distinguish_matched_bonds_hidden_inside_atom_spheres():
-    """距离规则命中但显示球相交时，应报告匹配而不是虚构可见键体。"""
-    atoms = Atoms("OO", positions=[[0.0, 0.0, 0.0], [0.75, 0.0, 0.0]])
-    settings = BondSettings(
-        pair_rules=(BondPairRule("O", "O", 0.5, 0.8, enabled=True),),
-    )
-
-    resolution = resolve_bonds(atoms, settings)
-    drawable = count_drawable_bonds(atoms, settings, radius_scale=0.6)
-
-    assert resolution.match_counts[("O", "O")] == 1
-    assert drawable[("O", "O")] == 0
-
-
-def test_conflicting_endpoint_overrides_are_reported_with_hide_precedence():
-    """界面需要可解释地展示同一根键两端相反的强制例外。"""
-    atoms = Atoms("CaO", positions=[[0, 0, 0], [2.3, 0, 0]])
-    settings = BondSettings(
-        pair_rules=(BondPairRule("Ca", "O", 2.1, 2.8),),
-        atom_overrides=(
-            AtomBondOverride(0, "Ca", "Ca", "O", "hide"),
-            AtomBondOverride(1, "O", "Ca", "O", "show"),
-        ),
-    )
-
-    conflicts = find_override_conflicts(atoms, settings)
-
-    assert conflicts == (
-        BondOverrideConflict(
-            bond_id="bond_0001_Ca1_O2",
-            atom_i=0,
-            atom_j=1,
-            element_pair=("Ca", "O"),
-            hidden_atom_index=0,
-            shown_atom_index=1,
-        ),
-    )

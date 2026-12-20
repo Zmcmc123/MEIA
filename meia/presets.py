@@ -1382,15 +1382,3 @@ def apply_style_preset(
             f"通用风格无法应用：{exc}",
             message_key="preset.apply_failed",
         ) from exc
-
-
-def apply_workspace_snapshot(
-    snapshot: WorkspaceSnapshot,
-) -> tuple[Atoms, str, VisualizationState]:
-    if not isinstance(snapshot, WorkspaceSnapshot):
-        raise PresetError(
-            "只能应用 WorkspaceSnapshot",
-            message_key="preset.type_required",
-            message_params={"field": "snapshot", "expected": "WorkspaceSnapshot"},
-        )
-    return snapshot.structure.to_atoms(), snapshot.structure.source_name, snapshot.state

@@ -21,8 +21,9 @@ import argparse
 from dataclasses import replace
 import os
 import sys
+import unicodedata
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 import matplotlib
 matplotlib.use("Agg")
@@ -33,12 +34,12 @@ from ase.utils import rotate
 
 from .config import RenderConfig
 from .export import export_figure
+from .i18n import LocalizedError
 from .io import (
     SUPPORTED_STRUCTURE_EXTENSIONS,
     is_supported_structure_filename,
     read_structure,
 )
-from .pipeline import plan_output_paths, render_atoms, render_file
 from .presets import (
     PresetError,
     StylePreset,
@@ -47,6 +48,7 @@ from .presets import (
     load_default_style,
     parse_preset,
 )
+from .view import render_2d
 from .view_state import rotation_matrix_to_camera
 from .size_profiles import RadiusMode, replace_active_bond_width
 from .visual_state import VisualizationState, resolve_render_context
@@ -54,6 +56,52 @@ from .visual_state import VisualizationState, resolve_render_context
 
 # 支持的构型文件扩展名
 SUPPORTED_EXTENSIONS = SUPPORTED_STRUCTURE_EXTENSIONS
+
+
+class OutputCollisionError(LocalizedError):
+    """多个输入会映射到同一个输出路径。"""
+
+
+def plan_output_paths(
+    filepaths: Sequence[str],
+    output_dir: str,
+    output_format: str,
+    *,
+    overwrite: bool = False,
+) -> List[str]:
+    """在渲染前一次性验证批处理输出，避免同名或旧文件被覆盖。"""
+    suffix = output_format.lower().lstrip(".")
+    targets = [Path(output_dir) / f"{Path(path).stem}.{suffix}" for path in filepaths]
+    owners: dict[str, tuple[Path, list[str]]] = {}
+    for source, target in zip(filepaths, targets):
+        resolved = target.resolve(strict=False)
+        # macOS 常见卷不区分大小写，并可能归一化 Unicode 文件名。
+        # 为了保证批处理在任何目标卷上都不静默覆盖，
+        # 预检使用保守的 NFC + casefold 键。
+        collision_key = unicodedata.normalize("NFC", str(resolved)).casefold()
+        if collision_key not in owners:
+            owners[collision_key] = (target, [])
+        owners[collision_key][1].append(str(source))
+    collisions = [
+        (target, sources)
+        for target, sources in owners.values()
+        if len(sources) > 1
+    ]
+    if collisions:
+        details = "; ".join(
+            f"{target.name} <- {', '.join(Path(item).name for item in sources)}"
+            for target, sources in sorted(collisions, key=lambda item: str(item[0]))
+        )
+        raise OutputCollisionError(
+            f"批处理输出同名冲突：{details}",
+            message_key="export.output_collision",
+            message_params={"details": details},
+        )
+    existing = [target for target in targets if target.exists()]
+    if existing and not overwrite:
+        names = ", ".join(str(path) for path in existing)
+        raise FileExistsError(f"输出文件已存在：{names}")
+    return [str(path) for path in targets]
 
 
 def _style_preset_with_overrides(
@@ -238,9 +286,13 @@ def batch_process(
                 active_config = context.config
                 active_draw_bonds = context.bond_settings.draw_bonds
                 active_format = visualization_preset.style.export.format
-                fig = render_atoms(atoms, active_config, render_context=context)
+                fig = render_2d(atoms, active_config, render_context=context)
             else:
-                fig = render_file(filepath, active_config, draw_bonds=active_draw_bonds)
+                fig = render_2d(
+                    read_structure(filepath),
+                    active_config,
+                    draw_bonds=active_draw_bonds,
+                )
             out_name = os.path.basename(out_path)
             export_figure(
                 fig,

@@ -31,7 +31,6 @@ from meia.export import export_figure
 from meia.i18n import I18n, Locale, LocalizedError
 from meia.io import StructureReadError, is_supported_structure_filename, read_structure
 from meia.locale_state import (
-    APP_LOCALE_KEY,
     APP_LOCALE_SOURCE_KEY,
     APP_LOCALE_WIDGET_KEY,
     initialize_locale,
@@ -106,7 +105,6 @@ from meia.visual_state import (
     replace_cell_periodic,
     replace_export,
     reset_visual_modules_from_style,
-    resolve_render_context,
 )
 from meia.workspace import (
     ActiveWorkspace,
@@ -130,9 +128,6 @@ SNAPSHOT_CONFIRMATION_KEY = "meia_snapshot_overwrite_confirmed"
 SNAPSHOT_CONFIRMATION_RESET_KEY = "meia_reset_snapshot_confirmation"
 RESET_STYLE_BASELINE_KEY = "meia_reset_style_baseline"
 PREVIEW_ARTIFACT_KEY = "meia_2d_preview_artifact"
-THREE_D_INTERACTION_CAPTION = I18n(Locale.ZH_CN).text(
-    "viewer.interaction_caption"
-)
 LOCALE_DRAFT_SNAPSHOT_KEY = "meia_locale_draft_snapshot"
 LOCALE_DRAFT_PREFIXES = (
     "meia_atom_cell_",
@@ -1085,11 +1080,9 @@ def main() -> None:
         locale=i18n.locale,
         messages=i18n.bundle("viewer"),
         axis_cameras=axis_cameras,
-        selected_atom_index=None,
         selected_atom_indices=selected_indices,
         batch_selection_enabled=True,
         extreme_3d_interaction=complexity.extreme_3d_interaction,
-        style_dirty=False,
         key="meia_3d_viewer",
     )
     _apply_viewer_event(raw_event, active, visual_state, applied_view, i18n)

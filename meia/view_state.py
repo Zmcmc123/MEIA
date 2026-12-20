@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from hashlib import sha256
 from math import sqrt
 from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
 from .i18n import LocalizedError
-from ase.utils import rotate
 
 
 Vector3 = tuple[float, float, float]
@@ -265,21 +263,6 @@ class AppliedViewState:
     view_revision: str
 
 
-def initial_applied_view(
-    rotation: str,
-    *,
-    view_revision: str,
-) -> AppliedViewState:
-    """从视角预设建立一致的 Plotly 相机和 2D 旋转矩阵。"""
-    matrix = np.asarray(rotate(rotation), dtype=float)
-    return AppliedViewState(
-        camera=rotation_matrix_to_camera(matrix),
-        rotation_matrix=matrix,
-        event_id=None,
-        view_revision=view_revision,
-    )
-
-
 def update_applied_view(
     current: AppliedViewState,
     accepted: AcceptedCameraEvent,
@@ -316,11 +299,6 @@ def load_applied_view_state(session_state: Any) -> AppliedViewState:
         event_id=session_state["meia_processed_viewer_event_id"],
         view_revision=session_state["meia_view_revision"],
     )
-
-
-def structure_id_from_bytes(content: bytes) -> str:
-    """用上传文件原始内容生成稳定结构身份。"""
-    return sha256(content).hexdigest()
 
 
 def parse_apply_camera_event(value: object) -> ApplyCameraEvent | None:

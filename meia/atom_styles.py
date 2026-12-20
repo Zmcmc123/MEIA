@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import math
 import re
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from ase import Atoms
 from ase.data import atomic_numbers
@@ -583,114 +583,6 @@ def apply_atom_selection_operation(
     return candidate
 
 
-@dataclass(frozen=True)
-class AtomColorState:
-    """与一个构型绑定的已应用/草稿色彩强度和临时批量选择。"""
-
-    structure_id: str
-    applied: tuple[AtomColorStrength, ...] = ()
-    draft: tuple[AtomColorStrength, ...] = ()
-    selected_atom_indices: tuple[int, ...] = ()
-    revision: int = 0
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.structure_id, str) or not self.structure_id.strip():
-            raise ValueError("structure_id 必须是非空字符串")
-        object.__setattr__(self, "applied", _canonical_overrides(self.applied))
-        object.__setattr__(self, "draft", _canonical_overrides(self.draft))
-        selected = tuple(self.selected_atom_indices)
-        if any(
-            isinstance(index, bool) or not isinstance(index, int) or index < 0
-            for index in selected
-        ):
-            raise ValueError("批量选择只能包含非负整数原子索引")
-        object.__setattr__(self, "selected_atom_indices", tuple(sorted(set(selected))))
-        if isinstance(self.revision, bool) or not isinstance(self.revision, int):
-            raise TypeError("revision 必须是整数")
-        if self.revision < 0:
-            raise ValueError("revision 不能小于 0")
-
-    @property
-    def is_dirty(self) -> bool:
-        return self.draft != self.applied
-
-
-def initialize_atom_color_state(
-    structure_id: str,
-    overrides: Sequence[AtomColorStrength] = (),
-) -> AtomColorState:
-    canonical = _canonical_overrides(overrides)
-    return AtomColorState(structure_id, applied=canonical, draft=canonical)
-
-
-def set_selected_atom_indices(
-    state: AtomColorState,
-    atom_indices: Iterable[int],
-    atom_count: int,
-) -> AtomColorState:
-    selected = tuple(sorted(set(atom_indices)))
-    if any(
-        isinstance(index, bool)
-        or not isinstance(index, int)
-        or not 0 <= index < atom_count
-        for index in selected
-    ):
-        raise LocalizedError(
-            "批量选择包含越界原子序号",
-            message_key="selection.indices_out_of_range",
-            message_params={"count": atom_count},
-        )
-    return replace(state, selected_atom_indices=selected)
-
-
-def toggle_selected_atom(
-    state: AtomColorState,
-    atom_index: int,
-    atom_count: int,
-) -> AtomColorState:
-    selected = set(state.selected_atom_indices)
-    if atom_index in selected:
-        selected.remove(atom_index)
-    else:
-        selected.add(atom_index)
-    return set_selected_atom_indices(state, selected, atom_count)
-
-
-def invert_selected_atoms(state: AtomColorState, atom_count: int) -> AtomColorState:
-    selected = set(range(atom_count)) - set(state.selected_atom_indices)
-    return set_selected_atom_indices(state, selected, atom_count)
-
-
-def set_selected_color_strength(
-    state: AtomColorState,
-    atoms: Atoms,
-    strength: object,
-) -> AtomColorState:
-    """用绝对目标覆盖所选原子；100% 会删除多余覆盖。"""
-    value = normalize_color_strength(strength)
-    validate_atom_color_strengths(atoms, state.draft)
-    symbols = atoms.get_chemical_symbols()
-    by_index = {item.atom_index: item for item in state.draft}
-    for index in state.selected_atom_indices:
-        if not 0 <= index < len(atoms):
-            raise LocalizedError(
-                f"原子序号 #{index + 1} 超出当前构型范围",
-                message_key="selection.index_out_of_range",
-                message_params={"index": index + 1, "count": len(atoms)},
-            )
-        if value == 1.0:
-            by_index.pop(index, None)
-        else:
-            by_index[index] = AtomColorStrength(index, symbols[index], value)
-    return replace(
-        state,
-        draft=tuple(by_index[index] for index in sorted(by_index)),
-    )
-
-
-def apply_atom_color_draft(state: AtomColorState, atoms: Atoms) -> AtomColorState:
-    validate_atom_color_strengths(atoms, state.draft)
-    return replace(state, applied=state.draft, revision=state.revision + 1)
 
 
 def parse_atom_index_expression(text: str, atom_count: int) -> tuple[int, ...]:
@@ -723,21 +615,3 @@ def parse_atom_index_expression(text: str, atom_count: int) -> tuple[int, ...]:
             )
         indices.update(range(start - 1, end))
     return tuple(sorted(indices))
-
-
-def store_atom_color_state(session_state: Any, state: AtomColorState) -> None:
-    session_state["meia_color_structure_id"] = state.structure_id
-    session_state["meia_applied_color_strengths"] = state.applied
-    session_state["meia_draft_color_strengths"] = state.draft
-    session_state["meia_batch_selected_indices"] = state.selected_atom_indices
-    session_state["meia_color_revision"] = state.revision
-
-
-def load_atom_color_state(session_state: Any) -> AtomColorState:
-    return AtomColorState(
-        structure_id=session_state["meia_color_structure_id"],
-        applied=session_state["meia_applied_color_strengths"],
-        draft=session_state["meia_draft_color_strengths"],
-        selected_atom_indices=session_state["meia_batch_selected_indices"],
-        revision=session_state["meia_color_revision"],
-    )

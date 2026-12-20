@@ -25,7 +25,6 @@ from .bond_rules import (
     BondSettings,
     BondStrokeStyle,
     BondStyle,
-    OverrideVisibility,
     default_pair_max_distance,
     normalize_element_pair,
     reapply_bond_visibility,
@@ -45,7 +44,6 @@ from .periodic_display import (
 )
 from .size_profiles import (
     SizeProfileSettings,
-    resolve_active_bond_width,
 )
 from .view_state import (
     CameraState,

@@ -11,9 +11,10 @@ from meia.config import RenderConfig
 from meia.i18n import I18n, Locale
 from meia.view_state import (
     AcceptedCameraEvent,
+    AppliedViewState,
     CameraState,
     camera_to_rotation_matrix,
-    initial_applied_view,
+    rotation_matrix_to_camera,
     load_applied_view_state,
     store_applied_view_state,
     update_applied_view,
@@ -55,14 +56,12 @@ def test_component_adapter_crosses_plotly_json_boundary(monkeypatch):
             "b": CameraState(eye=(0.0, 2.0, 0.0)),
             "c": CameraState(eye=(0.0, 0.0, 2.0), up=(0.0, 1.0, 0.0)),
         },
-        selected_atom_index=None,
         selected_atom_indices=(0, 2),
         batch_selection_enabled=True,
         extreme_3d_interaction=True,
         locale=Locale.EN,
         messages=I18n(Locale.EN).bundle("viewer"),
         key="viewer",
-        style_dirty=True,
     )
 
     assert result is None
@@ -79,13 +78,11 @@ def test_component_adapter_crosses_plotly_json_boundary(monkeypatch):
                 up=(0.0, 1.0, 0.0),
             ).to_plotly_dict(),
         },
-        selected_atom_index=None,
         selected_atom_indices=[0, 2],
         batch_selection_enabled=True,
         extreme_3d_interaction=True,
         locale="en",
         messages=I18n(Locale.EN).bundle("viewer"),
-        style_dirty=True,
         key="viewer",
         default=None,
     )
@@ -105,14 +102,12 @@ def test_component_adapter_keeps_legacy_callers_working_without_axis_cameras(
         structure_id="legacy",
         view_revision="legacy-view",
         applied_camera=CameraState(),
-        selected_atom_index=None,
         locale=Locale.ZH_CN,
         messages=I18n(Locale.ZH_CN).bundle("viewer"),
         key="viewer",
     )
 
     axis_cameras = component.call_args.kwargs["axis_cameras"]
-    assert component.call_args.kwargs["style_dirty"] is False
     assert component.call_args.kwargs["selected_atom_indices"] == []
     assert component.call_args.kwargs["batch_selection_enabled"] is False
     assert component.call_args.kwargs["extreme_3d_interaction"] is False
@@ -137,8 +132,7 @@ def test_component_adapter_rejects_non_boolean_extreme_interaction_flag(
             structure_id="structure",
             view_revision="revision",
             applied_camera=CameraState(),
-            selected_atom_index=None,
-            locale=Locale.EN,
+                locale=Locale.EN,
             messages=I18n(Locale.EN).bundle("viewer"),
             key="viewer",
             extreme_3d_interaction="yes",
@@ -157,7 +151,6 @@ def test_component_adapter_forwards_locale_and_viewer_messages(monkeypatch):
         structure_id="structure",
         view_revision="revision",
         applied_camera=CameraState(),
-        selected_atom_index=None,
         locale=Locale.EN,
         messages=messages,
         key="viewer",
@@ -192,24 +185,19 @@ def test_english_3d_figure_uses_detected_bond_terminology():
     assert "image" in atom_trace.text[0]
 
 
-def test_initial_applied_view_uses_rotation_preset():
-    """预设必须同时生成完全一致的 3D 相机和 2D 旋转矩阵。"""
-    state = initial_applied_view(
-        "90x",
-        view_revision="preset:structure-a:90x",
+def _applied_view(rotation="90x", view_revision="preset:structure-a:90x"):
+    matrix = np.asarray(rotate(rotation), dtype=float)
+    return AppliedViewState(
+        camera=rotation_matrix_to_camera(matrix),
+        rotation_matrix=matrix,
+        event_id=None,
+        view_revision=view_revision,
     )
-
-    assert np.allclose(state.rotation_matrix, rotate("90x"))
-    assert np.allclose(camera_to_rotation_matrix(state.camera), state.rotation_matrix)
-    assert state.view_revision == "preset:structure-a:90x"
 
 
 def test_accepted_event_replaces_applied_view_atomically():
     """一次用户确认必须同步替换相机、矩阵、事件 ID 和 revision。"""
-    initial = initial_applied_view(
-        "90x",
-        view_revision="preset:structure-a:90x",
-    )
+    initial = _applied_view()
     camera = CameraState(eye=(0.0, 2.0, 0.0))
     accepted = AcceptedCameraEvent(
         event_id="event-2",
@@ -228,10 +216,7 @@ def test_accepted_event_replaces_applied_view_atomically():
 def test_applied_view_session_adapter_uses_fixed_keys():
     """Session 适配器必须集中维护设计中约定的状态键。"""
     session = {}
-    expected = initial_applied_view(
-        "90x",
-        view_revision="preset:structure-a:90x",
-    )
+    expected = _applied_view()
 
     store_applied_view_state(session, expected)
     actual = load_applied_view_state(session)

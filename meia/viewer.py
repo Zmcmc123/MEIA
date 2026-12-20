@@ -82,7 +82,6 @@ def create_3d_figure(
     camera: CameraState | None = None,
     uirevision: str | None = None,
     bond_settings: BondSettings | None = None,
-    selected_atom_index: int | None = None,
     selected_atom_indices: Sequence[int] | None = None,
     render_context=None,
     *,
@@ -166,12 +165,9 @@ def create_3d_figure(
         for instance in visible_instances
     ]
 
-    if selected_atom_index is not None and not 0 <= selected_atom_index < len(atoms):
-        raise ValueError(f"selected_atom_index out of range: {selected_atom_index}")
-    if selected_atom_indices is None:
-        highlighted = (() if selected_atom_index is None else (selected_atom_index,))
-    else:
-        highlighted = tuple(sorted(set(selected_atom_indices)))
+    highlighted = (
+        () if selected_atom_indices is None else tuple(sorted(set(selected_atom_indices)))
+    )
     if any(
         isinstance(index, bool)
         or not isinstance(index, int)
@@ -220,7 +216,7 @@ def create_3d_figure(
         name=figure_text["atoms"],
     ))
 
-    if selected_atom_indices is not None or highlighted:
+    if selected_atom_indices is not None:
         selected_set = set(highlighted)
         selected_instance_rows = [
             index
@@ -525,10 +521,8 @@ def atom_viewer(
     applied_camera: CameraState,
     locale,
     messages: Mapping[str, str],
-    selected_atom_index: int | None = None,
     key: str,
     axis_cameras: Mapping[str, CameraState] | None = None,
-    style_dirty: bool = False,
     selected_atom_indices: Sequence[int] | None = None,
     batch_selection_enabled: bool = False,
     extreme_3d_interaction: bool = False,
@@ -542,10 +536,8 @@ def atom_viewer(
         locale=locale,
         messages=messages,
         axis_cameras=axis_cameras,
-        selected_atom_index=selected_atom_index,
         selected_atom_indices=selected_atom_indices,
         batch_selection_enabled=batch_selection_enabled,
         extreme_3d_interaction=extreme_3d_interaction,
-        style_dirty=style_dirty,
         key=key,
     )

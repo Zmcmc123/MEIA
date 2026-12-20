@@ -16,7 +16,6 @@ from ase.neighborlist import neighbor_list
 from matplotlib.colors import is_color_like
 from .i18n import LocalizedError
 
-from .bond_segments import clip_bond_to_spheres
 from .config import DEFAULT_STROKE_COLOR, RenderConfig
 
 
@@ -87,11 +86,6 @@ def default_pair_max_distance(
         * bond_cutoff
         * multiplier
     )
-
-
-def is_primary_cell_offset(offset: Sequence[int]) -> bool:
-    """仅当键的两个端点原子都属于当前显示单胞时返回 True。"""
-    return all(int(value) == 0 for value in offset)
 
 
 def _finite_number(value: object, label: str, field: str) -> float:
@@ -288,18 +282,6 @@ class BondResolution:
     matched: Tuple[ResolvedBond, ...]
     visible: Tuple[ResolvedBond, ...]
     match_counts: Mapping[ElementPair, int]
-
-
-@dataclass(frozen=True)
-class BondOverrideConflict:
-    """同一根键两端分别强制隐藏与强制显示的可解释记录。"""
-
-    bond_id: str
-    atom_i: int
-    atom_j: int
-    element_pair: ElementPair
-    hidden_atom_index: int
-    shown_atom_index: int
 
 
 def validate_bond_settings(atoms: Atoms, settings: BondSettings) -> None:
@@ -537,65 +519,3 @@ def reapply_bond_visibility(
         tuple(bond for bond in matched_tuple if bond.visible),
         resolution.match_counts,
     )
-
-
-def find_override_conflicts(
-    atoms: Atoms,
-    settings: BondSettings,
-) -> Tuple[BondOverrideConflict, ...]:
-    """找出已匹配键上的端点例外冲突；最终仍按强制隐藏优先。"""
-    resolution = resolve_bonds(atoms, settings)
-    overrides = {
-        (override.atom_index, override.pair): override.visibility
-        for override in settings.atom_overrides
-        if override.visibility is not OverrideVisibility.INHERIT
-    }
-    conflicts = []
-    for bond in resolution.matched:
-        first = overrides.get((bond.i, bond.pair), OverrideVisibility.INHERIT)
-        second = overrides.get((bond.j, bond.pair), OverrideVisibility.INHERIT)
-        if {first, second} != {OverrideVisibility.HIDE, OverrideVisibility.SHOW}:
-            continue
-        hidden = bond.i if first is OverrideVisibility.HIDE else bond.j
-        shown = bond.i if first is OverrideVisibility.SHOW else bond.j
-        conflicts.append(
-            BondOverrideConflict(
-                bond_id=bond.bond_id,
-                atom_i=bond.i,
-                atom_j=bond.j,
-                element_pair=bond.pair,
-                hidden_atom_index=hidden,
-                shown_atom_index=shown,
-            )
-        )
-    return tuple(conflicts)
-
-
-def count_drawable_bonds(
-    atoms: Atoms,
-    settings: BondSettings,
-    *,
-    radius_scale: float,
-) -> Mapping[ElementPair, int]:
-    """统计规则最终显示且在两个显示球之间仍有外露键段的数量。"""
-    scale = _finite_number(radius_scale, "原子半径缩放", "atom radius scale")
-    if scale <= 0:
-        raise BondRuleError("原子半径缩放必须大于 0")
-    resolution = resolve_bonds(atoms, settings)
-    counts = {rule.pair: 0 for rule in settings.pair_rules}
-    positions = atoms.get_positions()
-    radii = covalent_radii[atoms.get_atomic_numbers()] * scale
-    cell = np.asarray(atoms.cell)
-    for bond in resolution.visible:
-        if not is_primary_cell_offset(bond.offset):
-            continue
-        shifted_j = positions[bond.j] + np.dot(np.asarray(bond.offset), cell)
-        segment = clip_bond_to_spheres(
-            positions[bond.i],
-            shifted_j,
-            float(radii[bond.i]),
-            float(radii[bond.j]),
-        )
-        if segment is not None:
-            counts[bond.pair] = counts.get(bond.pair, 0) + 1
-    return MappingProxyType(counts)

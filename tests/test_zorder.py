@@ -52,7 +52,6 @@ def _slanted_bond_projection() -> ProjectionResult:
         width=4.0,
         height=2.0,
         rotation_matrix=np.eye(3),
-        cell_vertices_2d=None,
         cell_lines_2d=None,
         source_atom_indices=np.array([0, 1]),
         instance_keys=((0, ZERO_SHIFT), (1, ZERO_SHIFT)),

@@ -20,7 +20,6 @@ from meia.view_state import (
     parse_atom_selection_batch_event,
     parse_atom_selection_event,
     rotation_matrix_to_camera,
-    structure_id_from_bytes,
 )
 
 
@@ -196,15 +195,6 @@ def test_invalid_rotation_matrix_is_rejected(rotation):
     """非 3×3、非有限或左手矩阵不得生成 Plotly 相机。"""
     with pytest.raises(CameraValidationError):
         rotation_matrix_to_camera(rotation)
-
-
-def test_structure_id_is_content_sha256():
-    """同内容身份稳定，不同内容身份必须不同。"""
-    assert structure_id_from_bytes(b"same") == structure_id_from_bytes(b"same")
-    assert structure_id_from_bytes(b"same") != structure_id_from_bytes(b"different")
-    assert len(structure_id_from_bytes(b"same")) == 64
-
-
 def test_parse_apply_camera_event_returns_typed_event():
     """原始字典必须在 app 边界外转换为类型化事件。"""
     event = parse_apply_camera_event(valid_event())

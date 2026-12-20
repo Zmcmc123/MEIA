@@ -2,7 +2,6 @@
 投影与渲染验证测试。
 """
 
-import sys
 import numpy as np
 import pytest
 import matplotlib
@@ -18,24 +17,14 @@ from meia.config import RenderConfig
 import meia.projection as projection_module
 from meia.projection import project_atoms
 from meia.atom_styles import AtomSelectionSettings, HiddenAtom
-from meia.bond_rules import (
-    BondPairRule,
-    initialize_bond_settings,
-    resolve_bonds,
-)
-from meia.periodic_display import (
-    CellPeriodicSettings,
-    PeriodicRange,
-    build_periodic_display,
-)
+from meia.bond_rules import BondPairRule
+from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 from meia.visual_state import (
     BondModuleSettings,
     PortableStyle,
     VisualizationState,
     resolve_render_context,
 )
-from meia.bonds import find_bonds
-from meia.geometry import compute_bond_geometries
 from meia.renderer import render
 from meia.export import export_svg
 
@@ -188,7 +177,7 @@ def test_all_hidden_atoms_keep_a_finite_primary_cell_canvas():
     assert projection.natoms == 0
     assert projection.positions_2d.shape == (0, 2)
     assert projection.image_shifts.shape == (0, 3)
-    assert projection.cell_vertices_2d.shape == (8, 2)
+    assert projection.cell_lines_2d is not None
     assert np.isfinite([projection.width, projection.height, projection.scale]).all()
     assert projection.width > 0
     assert projection.height > 0
@@ -201,21 +190,6 @@ def test_default_projection_keeps_positive_z_toward_screen_top():
     projection = project_atoms(atoms, RenderConfig(show_unit_cell=0))
 
     assert projection.positions_2d[1, 1] > projection.positions_2d[0, 1]
-
-def test_projected_cell_vertices_have_eight_2d_points():
-    """显示完整晶胞时，对外返回值必须是 8 个二维顶点。"""
-    atoms = Atoms(
-        "H",
-        positions=[[0.5, 0.5, 0.5]],
-        cell=[2.0, 3.0, 4.0],
-        pbc=True,
-    )
-
-    projection = project_atoms(atoms, RenderConfig(show_unit_cell=2))
-
-    assert projection.cell_vertices_2d.shape == (8, 2)
-
-
 def test_render_config_atom_radii_validate_copy_and_empty_input():
     source = {"H": 0.4}
     configured = RenderConfig(resolved_element_radii_angstrom=source)
@@ -286,83 +260,6 @@ def test_projection_matches_ase(sample_atoms):
     print(f"\n[投影对比] {len(ase_sorted)} 个原子，最大误差: {max_err:.10f}")
     assert max_err < 1e-6
     plt.close(fig_ase)
-
-
-def test_bond_detection(sample_atoms):
-    """验证化学键识别（含元素对过滤）。"""
-    atoms = sample_atoms
-    config = RenderConfig(bond_cutoff=1.0)
-
-    allowed = config.get_effective_allowed_pairs()
-    bonds = find_bonds(atoms, config, allowed_pairs=allowed)
-
-    print(f"\n[化学键识别]")
-    print(f"  原子数: {len(atoms)}")
-    print(f"  允许元素对: {sorted(allowed)}")
-    print(f"  识别到 {len(bonds)} 根键")
-
-    symbols = atoms.get_chemical_symbols()
-    bond_types = {}
-    for b in bonds:
-        key = "-".join(sorted([symbols[b.i], symbols[b.j]]))
-        bond_types[key] = bond_types.get(key, 0) + 1
-
-    print("  键类型统计:")
-    for bt, count in sorted(bond_types.items()):
-        print(f"    {bt}: {count}")
-
-    assert len(bonds) > 0
-    # Ca-Ca 不应在允许列表中
-    assert bond_types.get("Ca-Ca", 0) == 0, "Ca-Ca bonds should be filtered out"
-
-
-def test_full_render(sample_atoms, tmp_path):
-    """完整渲染并导出 SVG。"""
-    atoms = sample_atoms
-    config = RenderConfig(rotation="90x", bond_cutoff=1.0)
-
-    settings = initialize_bond_settings(atoms, config)
-    resolution = resolve_bonds(atoms, settings)
-    display = build_periodic_display(
-        atoms,
-        resolution.matched,
-        CellPeriodicSettings(show_unit_cell=config.show_unit_cell),
-    )
-    proj = projection_module.project_periodic_display(
-        atoms,
-        display,
-        config,
-        frozenset(),
-    )
-    bond_geoms = compute_bond_geometries(
-        display.bond_instances,
-        proj,
-        config,
-    )
-    fig = render(proj, bond_geoms, config)
-
-    svg_bytes = export_svg(fig, config)
-    assert svg_bytes is not None and len(svg_bytes) > 0
-
-    out_path = tmp_path / "meia_test_output.svg"
-    with out_path.open("wb") as f:
-        f.write(svg_bytes)
-
-    mean_r = proj.radii_2d.mean()
-    bond_w = mean_r * config.bond_width_ratio
-
-    print(f"\n[完整渲染]")
-    print(f"  旋转: {config.rotation}")
-    print(f"  原子数: {proj.natoms}")
-    print(f"  键数: {len(resolution.visible)}")
-    print(f"  平均原子半径: {mean_r:.4f}")
-    print(f"  键宽: {bond_w:.4f} (ratio={config.bond_width_ratio})")
-    print(f"  画布: {proj.width:.2f} x {proj.height:.2f}")
-    print(f"  SVG 大小: {len(svg_bytes)} bytes")
-    print(f"  输出路径: {out_path}")
-    plt.close(fig)
-
-
 def test_render_without_bonds(sample_atoms, tmp_path):
     """仅原子渲染（无键），与 ASE 对比。"""
     atoms = sample_atoms

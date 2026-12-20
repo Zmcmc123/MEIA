@@ -44,13 +44,11 @@ class ProjectionResult:
     width: float               # 画布宽度
     height: float              # 画布高度
     rotation_matrix: np.ndarray  # (3, 3) 旋转矩阵
-    cell_vertices_2d: object       # (8, 2) 或 None，晶胞顶点 2D 坐标
     cell_lines_2d: object          # 晶胞线段列表或 None
     source_atom_indices: np.ndarray  # (N,) 原始文件中的零基原子索引
     instance_keys: tuple[AtomInstanceKey, ...]  # (source, replica translation)
     image_shifts: np.ndarray  # (N, 3) 实际显示像整数平移
     instance_index_by_key: Mapping[AtomInstanceKey, int]
-    cell_vectors_projected: object = None  # (3, 3) 旋转缩放后的晶胞向量
     outline_colors: list | None = None  # (N,) 每个原子的描边色
     color_strengths: np.ndarray | None = None  # (N,) 绝对色彩强度
     offset: np.ndarray | None = None  # Projected origin offset in drawing units.
@@ -58,11 +56,6 @@ class ProjectionResult:
     @property
     def natoms(self) -> int:
         return len(self.symbols)
-
-    @property
-    def z_order(self) -> np.ndarray:
-        """按 Z 深度排序的原子索引（远→近）。"""
-        return self.depths.argsort()
 
 
 def project_atoms(atoms: Atoms, config: RenderConfig) -> ProjectionResult:
@@ -232,11 +225,8 @@ def project_periodic_display(
 
     R_2d = all_positions[:natoms, :2].copy()
     depths = all_positions[:natoms, 2].copy()
-    radii_2d = 2 * scale * radii / 2  # diameter → radius
-    # 注意：ASE 中 self.d = 2 * scale * radii（直径）
-    # 我们的 radii_2d 存储的是显示半径
+    # ASE 中 self.d = 2 * scale * radii（直径）；这里存储的是显示半径
     radii_2d = scale * radii
-    cell_vectors_projected = np.dot(np.asarray(cell), rotation_matrix) * scale
 
     # 晶胞线段 2D
     cell_lines_2d = None
@@ -248,11 +238,6 @@ def project_periodic_display(
             'T': cell_T,
             'D': D_2d,
         }
-
-    # 晶胞顶点 2D
-    cell_vertices_2d = None
-    if show_unit_cell == 2 and cell_vertices_rotated is not None:
-        cell_vertices_2d = (cell_vertices_rotated * scale - offset)[:, :2]
 
     return ProjectionResult(
         positions_2d=R_2d,
@@ -266,7 +251,6 @@ def project_periodic_display(
         offset=offset,
         height=h,
         rotation_matrix=rotation_matrix,
-        cell_vertices_2d=cell_vertices_2d,
         cell_lines_2d=cell_lines_2d,
         source_atom_indices=source_atom_indices,
         instance_keys=instance_keys,
@@ -274,7 +258,6 @@ def project_periodic_display(
         instance_index_by_key=MappingProxyType(
             {key: index for index, key in enumerate(instance_keys)}
         ),
-        cell_vectors_projected=cell_vectors_projected,
         outline_colors=outline_colors,
         color_strengths=color_strengths,
     )

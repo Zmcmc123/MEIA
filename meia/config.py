@@ -117,18 +117,9 @@ class RenderConfig:
                 MappingProxyType(normalized),
             )
 
-    # 兼容旧代码的属性
-    @property
-    def stroke_width(self):
-        return self.bond_stroke_width
-
     @property
     def effective_bond_stroke_color(self):
         return self.bond_stroke_color or self.stroke_color
-
-    @property
-    def ellipse_rx_ratio(self):
-        return 0.5  # 长轴始终 = bond_width，此值仅用于兼容
 
     def get_effective_allowed_pairs(self):
         if self.allowed_pairs is not None:
