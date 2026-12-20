@@ -13,9 +13,21 @@ function toVector(group) {
 }
 
 
+// Plotly 的相机位置以 center 为参考：平移不改变 eye 相对 center 的偏移量，
+// 朝向只由该偏移决定。
+function eyeOffset(camera) {
+  const center = toVector(camera.center)
+  return toVector(camera.eye).map((component, index) => component - center[index])
+}
+
+
+function cleanVector(vector) {
+  return vector.map(value => Math.abs(value) < 1e-12 ? 0 : value)
+}
+
+
 function toGroup(vector) {
-  const cleaned = vector.map(value => Math.abs(value) < 1e-12 ? 0 : value)
-  return Object.fromEntries(AXES.map((axis, index) => [axis, cleaned[index]]))
+  return Object.fromEntries(AXES.map((axis, index) => [axis, vector[index]]))
 }
 
 
@@ -80,9 +92,10 @@ export function orbitCamera(value, direction, angleDegrees) {
   }
   const angle = normalizeAngleStep(angleDegrees)
   const camera = normalizeCamera(value)
-  const eye = toVector(camera.eye)
+  // 相机绕 center 旋转：只旋转 eye 相对 center 的偏移量，平移保持不变。
+  const offset = eyeOffset(camera)
   const rawUp = toVector(camera.up)
-  const view = normalizeVector(eye.map(component => -component), "camera view")
+  const view = normalizeVector(offset.map(component => -component), "camera view")
   const right = normalizeVector(cross(view, rawUp), "camera right")
   const correctedUp = normalizeVector(cross(right, view), "camera up")
 
@@ -91,16 +104,17 @@ export function orbitCamera(value, direction, angleDegrees) {
   const signedAngle = (
     direction === "left" || direction === "up" ? -angle : angle
   )
-  const rotatedEye = rotateVector(eye, axis, signedAngle)
+  const rotatedOffset = cleanVector(rotateVector(offset, axis, signedAngle))
   const rotatedUp = normalizeVector(
     rotateVector(correctedUp, axis, signedAngle),
     "rotated camera up",
   )
+  const center = toVector(camera.center)
 
   return normalizeCamera({
     ...camera,
-    eye: toGroup(rotatedEye),
-    up: toGroup(rotatedUp),
+    eye: toGroup(center.map((component, index) => component + rotatedOffset[index])),
+    up: toGroup(cleanVector(rotatedUp)),
   })
 }
 

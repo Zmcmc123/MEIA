@@ -70,13 +70,26 @@ test("camerasEqual ignores orthographic zoom and pan", () => {
     eye: { x: 2, y: 2, z: 2 },
     center: { x: 0, y: 0, z: 0 },
   })
+  // Plotly 平移会同时移动 eye 与 center，视线方向不变。
   const panned = normalizeCamera({
-    eye: { x: 1, y: 1, z: 1 },
+    eye: { x: 1.3, y: 0.8, z: 1.1 },
     center: { x: 0.3, y: -0.2, z: 0.1 },
   })
 
   assert.equal(camerasEqual(applied, zoomed), true)
   assert.equal(camerasEqual(applied, panned), true)
+})
+
+
+test("camerasEqual detects a rotation around a moved center", () => {
+  // 只移动 center 而 eye 不动，是绕目标点的旋转，朝向已经改变。
+  const applied = normalizeCamera({ eye: { x: 1, y: 1, z: 1 } })
+  const recentered = normalizeCamera({
+    eye: { x: 1, y: 1, z: 1 },
+    center: { x: 0.3, y: -0.2, z: 0.1 },
+  })
+
+  assert.equal(camerasEqual(applied, recentered), false)
 })
 
 
@@ -209,6 +222,32 @@ test("arrow controls preserve eye distance and a valid orthogonal up vector", as
   assert.ok(Math.abs(Math.hypot(...eye) - Math.hypot(1.25, 1.25, 1.25)) < 1e-12)
   assert.ok(Math.abs(Math.hypot(...up) - 1) < 1e-12)
   assert.ok(Math.abs(dot) < 1e-12)
+})
+
+
+test("arrow controls orbit a panned camera around its own center", async () => {
+  const { orbitCamera } = await loadCameraControls()
+  const origin = normalizeCamera({ eye: { x: 1, y: 1, z: 1 } })
+  const center = { x: 0.3, y: -0.2, z: 0.1 }
+  const panned = normalizeCamera({
+    eye: { x: 1.3, y: 0.8, z: 1.1 },
+    center,
+  })
+
+  for (const direction of ["left", "right", "up", "down"]) {
+    const rotated = orbitCamera(panned, direction, 30)
+    const atOrigin = orbitCamera(origin, direction, 30)
+    const offset = Object.values(rotated.eye).map(
+      (value, index) => value - Object.values(center)[index],
+    )
+
+    assert.deepEqual(rotated.center, center)
+    // 平移后的相机必须与未平移时转过同样的朝向，且到 center 的距离不变。
+    assert.equal(camerasEqual(rotated, atOrigin), true)
+    assert.ok(Math.abs(
+      Math.hypot(...offset) - Math.hypot(...Object.values(atOrigin.eye)),
+    ) < 1e-12)
+  }
 })
 
 

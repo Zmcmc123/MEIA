@@ -121,9 +121,9 @@ def camera_to_rotation_matrix(
     eye = np.asarray(state.eye, dtype=float)
     up = np.asarray(state.up, dtype=float)
 
-    # Plotly 的 eye 是相对 center 的相机向量；center 只表示正交视图平移。
-    # 本功能明确只同步方向，因此不让平移改变 2D 旋转矩阵。
-    view = -eye
+    # Plotly 的 eye 是相对 center 的相机向量；平移会同时移动 eye 与 center，
+    # 视线方向只由二者之差决定，因此 2D 旋转矩阵不受平移影响。
+    view = np.asarray(state.center, dtype=float) - eye
     if np.linalg.norm(view) <= 1e-12:
         raise CameraValidationError("camera eye vector must be non-zero")
     view /= np.linalg.norm(view)

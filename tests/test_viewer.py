@@ -120,17 +120,31 @@ def test_camera_matrix_uses_columns_for_row_vector_projection():
 
 
 def test_camera_pan_does_not_change_2d_orientation():
-    """Plotly center 平移不属于本功能要同步的视图方向。"""
+    """Plotly 平移同时移动 eye 与 center，不应改变 2D 旋转矩阵。"""
     applied = CameraState(eye=(1.0, 1.0, 1.0))
+    pan = np.array((0.3, -0.2, 0.1))
     panned = CameraState(
-        eye=(1.0, 1.0, 1.0),
-        center=(0.3, -0.2, 0.1),
+        eye=tuple(np.array((1.0, 1.0, 1.0)) + pan),
+        center=tuple(pan),
     )
 
     assert np.allclose(
         camera_to_rotation_matrix(applied),
         camera_to_rotation_matrix(panned),
     )
+
+
+def test_camera_rotation_follows_center_minus_eye():
+    """只移动 center 而保持 eye 不动是绕目标点旋转，2D 方向必须跟随变化。"""
+    camera = CameraState(eye=(3.0, -1.0, 2.0), center=(0.5, 0.25, 0.0))
+    shifted = CameraState(eye=(2.5, -1.25, 2.0))
+
+    rotation = camera_to_rotation_matrix(camera)
+
+    assert np.allclose(rotation, camera_to_rotation_matrix(shifted))
+    assert not np.allclose(rotation, camera_to_rotation_matrix(
+        CameraState(eye=camera.eye)
+    ))
 
 
 def test_lattice_axis_camera_uses_nonorthogonal_direct_vector_and_orthogonalizes_up():

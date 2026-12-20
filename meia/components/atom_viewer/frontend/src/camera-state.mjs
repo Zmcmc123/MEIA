@@ -96,13 +96,15 @@ export function mergeRelayoutCamera(previous, update) {
 
 function cameraOrientation(value) {
   const camera = normalizeCamera(value)
-  const eye = AXES.map(axis => camera.eye[axis])
   const up = AXES.map(axis => camera.up[axis])
-  const eyeNorm = Math.hypot(...eye)
+  // Plotly 的视线方向由 center 指向 eye 的反方向决定；平移会同时移动
+  // eye 与 center，因此朝向只取决于二者之差。
+  const offset = AXES.map(axis => camera.eye[axis] - camera.center[axis])
+  const eyeNorm = Math.hypot(...offset)
   if (eyeNorm <= Number.EPSILON) {
     throw new Error("camera eye vector must be non-zero")
   }
-  const view = eye.map(component => -component / eyeNorm)
+  const view = offset.map(component => -component / eyeNorm)
   const right = [
     view[1] * up[2] - view[2] * up[1],
     view[2] * up[0] - view[0] * up[2],
