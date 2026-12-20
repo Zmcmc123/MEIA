@@ -7,20 +7,29 @@ import pytest
 from ase import Atoms
 
 import meia.projection as projection_module
-import meia.renderer as renderer_module
-import meia.viewer as viewer_module
 from meia.style import (
     AtomColorStrength,
     AtomSelectionSettings,
-    HiddenAtom,
     BondModuleSettings,
+    HiddenAtom,
     PortableStyle,
+    ViewSettings,
 )
-from meia.bond_rules import BondPairRule, BondSettings
-from meia.state import RenderConfig, VisualizationState, resolve_render_context
+from meia.bond_rules import BondPairRule
+from meia.state import VisualizationState, resolve_render_context
 from meia.export import export_figure
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 from meia.renderer import render_2d
+
+
+def _no_cell_context(atoms, **style):
+    """不带晶胞线的通用风格片段，经公开入口解析为渲染上下文。"""
+    return resolve_render_context(
+        atoms,
+        VisualizationState(
+            style=PortableStyle(cell_periodic=CellPeriodicSettings(show_unit_cell=0), **style)
+        ),
+    )
 
 
 def _bond_groups(svg_bytes: bytes):
@@ -44,8 +53,8 @@ def _hydrogen_bond_groups(svg_bytes: bytes):
     ]
 
 
-def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(figure3d, monkeypatch):
-    """任一视图重新匹配键或重建周期图都应立即失败。"""
+def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(figure3d):
+    """2D、3D 与 SVG 分组必须使用同一份周期键实例标识。"""
     atoms = Atoms(
         ["Ca", "O", "Si"],
         positions=[[3.3, 0.0, 0.0], [1.5, 0.0, 0.0], [9.5, 0.0, 0.0]],
@@ -95,36 +104,8 @@ def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(figure3d, monkeypatc
         if instance.source_bond.visible
     }
 
-    def fail_recomputation(*_args, **_kwargs):
-        raise AssertionError("渲染器不得重新解析化学键、周期拓扑或氢键候选")
-
-    monkeypatch.setattr(renderer_module, "resolve_bonds", fail_recomputation)
-    monkeypatch.setattr(renderer_module, "build_periodic_display", fail_recomputation)
-    monkeypatch.setattr(
-        renderer_module,
-        "resolve_hydrogen_bond_candidates",
-        fail_recomputation,
-    )
-    monkeypatch.setattr(
-        renderer_module,
-        "instantiate_periodic_hydrogen_bonds",
-        fail_recomputation,
-    )
-    monkeypatch.setattr(viewer_module, "resolve_bonds", fail_recomputation)
-    monkeypatch.setattr(viewer_module, "build_periodic_display", fail_recomputation)
-    monkeypatch.setattr(viewer_module, "resolve_hydrogen_bonds", fail_recomputation)
-    monkeypatch.setattr(
-        viewer_module,
-        "instantiate_periodic_hydrogen_bonds",
-        fail_recomputation,
-    )
-
-    figure_3d = figure3d(
-        atoms,
-        context.config,
-        render_context=context,
-    )
-    figure_2d = render_2d(atoms, context.config, render_context=context)
+    figure_3d = figure3d(atoms, context)
+    figure_2d = render_2d(atoms, context)
     svg_groups = _bond_groups(export_figure(figure_2d, "svg", context.config))
     plotly_ids = {
         row[0]
@@ -176,7 +157,7 @@ def test_periodic_svg_annotates_each_existing_atom_wrapper_once():
         context.hidden_atom_indices,
     )
 
-    figure = render_2d(atoms, context.config, render_context=context)
+    figure = render_2d(atoms, context)
     svg = export_figure(figure, "svg", context.config)
     root = ET.fromstring(svg)
     atom_nodes = root.findall(".//*[@data-meia-source-atom-index]")
@@ -228,7 +209,7 @@ def test_periodic_svg_hydrogen_bond_keeps_participant_image_identity():
     )
     context = resolve_render_context(atoms, state)
 
-    figure = render_2d(atoms, context.config, render_context=context)
+    figure = render_2d(atoms, context)
     groups = _hydrogen_bond_groups(
         export_figure(figure, "svg", context.config)
     )
@@ -249,13 +230,15 @@ def test_periodic_svg_hydrogen_bond_keeps_participant_image_identity():
 
 def test_svg_has_one_named_group_with_six_visible_children_per_bond():
     atoms = Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]])
-    settings = BondSettings(
-        pair_rules=(BondPairRule("C", "O", 1.0, 1.4, enabled=True),),
+    context = _no_cell_context(
+        atoms,
+        bonds=BondModuleSettings(
+            pair_rules=(BondPairRule("C", "O", 1.0, 1.4, enabled=True),),
+        ),
     )
-    config = RenderConfig(show_unit_cell=0)
-    fig = render_2d(atoms, config, bond_settings=settings)
+    fig = render_2d(atoms, context)
 
-    groups = _bond_groups(export_figure(fig, "svg", config))
+    groups = _bond_groups(export_figure(fig, "svg", context.config))
 
     assert len(groups) == 1
     group = groups[0]
@@ -280,13 +263,16 @@ def test_svg_renders_unwrapped_periodic_bond_with_endpoint_image_identity():
         cell=[10.0, 10.0, 10.0],
         pbc=True,
     )
-    settings = BondSettings(
-        pair_rules=(BondPairRule("H", "H", 0.4, 0.6, enabled=True),),
+    context = _no_cell_context(
+        atoms,
+        view=ViewSettings(rotation="0x,0y,0z"),
+        bonds=BondModuleSettings(
+            pair_rules=(BondPairRule("H", "H", 0.4, 0.6, enabled=True),),
+        ),
     )
-    config = RenderConfig(rotation="0x,0y,0z", show_unit_cell=0)
-    fig = render_2d(atoms, config, bond_settings=settings)
+    fig = render_2d(atoms, context)
 
-    groups = _bond_groups(export_figure(fig, "svg", config))
+    groups = _bond_groups(export_figure(fig, "svg", context.config))
 
     assert len(groups) == 1
     assert len(groups[0]) == 6
@@ -297,10 +283,13 @@ def test_svg_renders_unwrapped_periodic_bond_with_endpoint_image_identity():
 
 def test_svg_bond_group_ids_are_unique():
     atoms = Atoms("COC", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [2.4, 0.0, 0.0]])
-    config = RenderConfig(show_unit_cell=0)
-    fig = render_2d(atoms, config, bond_settings=BondSettings(pair_rules=(BondPairRule("C", "O", 1.0, 1.4),)))
+    context = _no_cell_context(
+        atoms,
+        bonds=BondModuleSettings(pair_rules=(BondPairRule("C", "O", 1.0, 1.4),)),
+    )
+    fig = render_2d(atoms, context)
 
-    groups = _bond_groups(export_figure(fig, "svg", config))
+    groups = _bond_groups(export_figure(fig, "svg", context.config))
 
     assert len({group.attrib["id"] for group in groups}) == 2
     assert all(len(group) == 6 for group in groups)
@@ -308,8 +297,9 @@ def test_svg_bond_group_ids_are_unique():
 
 
 def test_direct_export_refuses_to_overwrite_without_explicit_opt_in(tmp_path):
-    config = RenderConfig(show_unit_cell=0)
-    fig = render_2d(Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]]), config)
+    atoms = Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]])
+    config = _no_cell_context(atoms).config
+    fig = render_2d(atoms, _no_cell_context(atoms))
     target = tmp_path / "existing.svg"
     target.write_text("keep-me", encoding="utf-8")
     try:
@@ -341,8 +331,8 @@ def test_all_hidden_atoms_keep_empty_layers_and_valid_exports(figure3d):
         ),
     )
     context = resolve_render_context(atoms, state)
-    figure_2d = render_2d(atoms, context.config, render_context=context)
-    figure_3d = figure3d(atoms, context.config, render_context=context)
+    figure_2d = render_2d(atoms, context)
+    figure_3d = figure3d(atoms, context)
 
     roles = {trace.meta.get("meia_role") for trace in figure_3d.data if trace.meta}
     assert roles.isdisjoint({"bonds", "bond_outlines", "hydrogen_bonds"})

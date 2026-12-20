@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from itertools import combinations_with_replacement
 import math
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Mapping, Sequence, Tuple
+from typing import Mapping, Sequence, Tuple
 
 import numpy as np
 from ase import Atoms
@@ -15,10 +14,6 @@ from ase.data import atomic_numbers, covalent_radii
 from ase.neighborlist import neighbor_list
 from matplotlib.colors import is_color_like
 from .i18n import LocalizedError
-
-if TYPE_CHECKING:
-    from .state import RenderConfig
-
 
 # 原子轮廓与化学键共用的默认描边色。
 DEFAULT_STROKE_COLOR = "#231815"
@@ -417,79 +412,6 @@ def validate_bond_settings(
                     "pair": _join_pairs([override.pair]),
                 },
             )
-
-
-def initialize_bond_settings(
-    atoms: Atoms,
-    config: RenderConfig,
-    *,
-    long_distance_threshold_angstrom: float = 2.0,
-) -> BondSettings:
-    """按元素对默认阈值，仅为当前实际匹配的类型建立规则。"""
-    threshold = finite_number(
-        long_distance_threshold_angstrom,
-        "长距离键默认阈值",
-        "long-distance bond threshold",
-    )
-    if threshold <= 0:
-        raise BondRuleError(
-            "长距离键默认阈值必须大于 0 Å",
-            message_key="bonds.threshold_positive",
-            message_params={"value": threshold},
-        )
-    allowed = config.get_effective_allowed_pairs()
-    symbols = atoms.get_chemical_symbols()
-    present = set(symbols)
-    candidate_pairs = (
-        {
-            normalize_element_pair(element_a, element_b)
-            for element_a, element_b in allowed
-            if element_a in present and element_b in present
-        }
-        if allowed is not None
-        else set(combinations_with_replacement(sorted(present), 2))
-    )
-    candidate_rules = tuple(
-        BondPairRule(
-            element_a,
-            element_b,
-            min_distance=0.0,
-            max_distance=default_pair_max_distance(
-                element_a,
-                element_b,
-                bond_cutoff=config.bond_cutoff,
-            ),
-            enabled=True,
-            participates_in_periodic_unwrap=True,
-        )
-        for element_a, element_b in sorted(candidate_pairs)
-    )
-    candidate_settings = BondSettings(pair_rules=candidate_rules)
-    resolution = resolve_bonds(atoms, candidate_settings)
-    minimum_by_pair: dict[ElementPair, float] = {}
-    for bond in resolution.matched:
-        minimum_by_pair[bond.pair] = min(
-            bond.distance,
-            minimum_by_pair.get(bond.pair, bond.distance),
-        )
-    rules = tuple(
-        replace(
-            rule,
-            enabled=minimum_by_pair[rule.pair] <= threshold,
-            participates_in_periodic_unwrap=minimum_by_pair[rule.pair] <= threshold,
-        )
-        for rule in candidate_rules
-        if rule.pair in minimum_by_pair
-    )
-    return BondSettings(
-        draw_bonds=True,
-        pair_rules=rules,
-        style=BondStyle(
-            width_ratio=config.bond_width_ratio,
-            stroke_width=config.bond_stroke_width,
-            stroke_color=config.effective_bond_stroke_color,
-        ),
-    )
 
 
 def _canonical_candidate(

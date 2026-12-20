@@ -233,7 +233,6 @@ def _render_config(
         radius_scale=active_profile.global_scale,
         resolved_element_radii_angstrom=element_radii,
         outline_width=state.style.atom_cell.outline_width,
-        bond_cutoff=bonds.defaults.bond_cutoff,
         bond_width_ratio=resolve_active_bond_width(state.style.size_profiles),
         bond_stroke_color=bonds.style.stroke_color,
         bond_stroke_width=bonds.style.stroke_width,
@@ -243,7 +242,6 @@ def _render_config(
         rotation_matrix=camera_to_rotation_matrix(state.style.view.camera),
         show_unit_cell=cell_periodic.show_unit_cell,
         custom_colors=dict(state.style.atom_cell.element_colors),
-        allowed_pairs=set(available_pairs),
         atom_color_strengths=color_strengths,
         atom_default_color_strength=state.atom_selection.default_color_strength,
         atom_color_overrides=atom_color_override_mapping(

@@ -18,6 +18,7 @@ from meia.bond_rules import ResolvedBond
 from meia.i18n import I18n, Locale
 from meia.periodic_display import BondDisplayInstance
 from meia.projection import ProjectionResult
+from meia.state import PortableStyle, VisualizationState, resolve_render_context
 from meia.viewer import create_3d_figure as _create_3d_figure
 
 
@@ -47,6 +48,15 @@ def figure3d():
     def build(*args, **kwargs):
         kwargs.setdefault("figure_messages", I18n(Locale.ZH_CN).bundle("figure3d"))
         return _create_3d_figure(*args, **kwargs)
+
+    return build
+
+
+@pytest.fixture
+def context_for():
+    """通过公开入口由通用风格片段构造渲染上下文。"""
+    def build(atoms, **style):
+        return resolve_render_context(atoms, VisualizationState(style=PortableStyle(**style)))
 
     return build
 

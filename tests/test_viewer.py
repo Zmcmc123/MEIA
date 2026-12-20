@@ -22,9 +22,9 @@ from meia.style import (
 )
 from meia.components import atom_viewer as atom_viewer_package
 from meia.components.atom_viewer import REQUIRED_MESSAGE_KEYS, render_atom_viewer
-from meia.state import RenderConfig, VisualizationState, resolve_render_context
+from meia.state import VisualizationState, resolve_render_context
 from meia.i18n import I18n, Locale
-from meia.bond_rules import BondPairRule, BondSettings
+from meia.bond_rules import BondPairRule
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 from meia.presets import PresetError, load_default_style, parse_preset, style_preset_to_json
 from meia.renderer import render_2d
@@ -501,7 +501,7 @@ def test_3d_figure_renders_replicas_and_selects_by_source_identity(figure3d):
     """副本沿用源原子身份；选择高亮与化学键都按显示像落在两个副本上。"""
     atoms, context = _replica_context()
 
-    fig = figure3d(atoms, context.config, selected_atom_indices=(0,), render_context=context)
+    fig = figure3d(atoms, context, selected_atom_indices=(0,))
 
     atoms_trace = _trace(fig, "atoms")
     assert atoms_trace.meta["meia_source_atom_indices"] == [0, 1, 0, 1]
@@ -525,7 +525,7 @@ def test_3d_figure_hides_every_replica_of_a_hidden_atom_and_its_bonds(figure3d):
     """隐藏源原子后，任何副本或关联周期键残留都必须失败。"""
     atoms, context = _replica_context(hidden_atoms=(HiddenAtom(0, "H"),))
 
-    fig = figure3d(atoms, context.config, render_context=context)
+    fig = figure3d(atoms, context)
 
     assert _trace(fig, "atoms").meta["meia_source_atom_indices"] == [1, 1]
     assert not any(
@@ -534,26 +534,15 @@ def test_3d_figure_hides_every_replica_of_a_hidden_atom_and_its_bonds(figure3d):
     )
 
 
-def test_create_3d_figure_can_disable_bonds(figure3d):
-    """同一个 UI 开关也必须移除 3D 预览中的化学键 trace。"""
+def test_create_3d_figure_takes_the_bond_switch_from_render_context(figure3d, context_for):
+    """是否成键只取自渲染上下文中的已应用键设置。"""
     atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
 
-    fig = figure3d(atoms, RenderConfig(), draw_bonds=False)
+    off = figure3d(atoms, context_for(atoms, bonds=BondModuleSettings(draw_bonds=False)))
+    on = figure3d(atoms, context_for(atoms))
 
-    assert [trace.name for trace in fig.data] == ["原子"]
-
-
-def test_create_3d_figure_takes_the_bond_switch_from_render_context(figure3d):
-    """传入 render_context 时，是否成键取自该上下文，显式的 draw_bonds 不生效。"""
-    atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
-    context = resolve_render_context(
-        atoms,
-        VisualizationState(style=PortableStyle(bonds=BondModuleSettings(draw_bonds=False))),
-    )
-
-    fig = figure3d(atoms, RenderConfig(), draw_bonds=True, render_context=context)
-
-    assert [trace.name for trace in fig.data] == ["原子"]
+    assert {trace.meta["meia_role"] for trace in off.data} == {"atoms"}
+    assert {trace.meta["meia_role"] for trace in on.data} == {"atoms", "bond_outlines", "bonds"}
 
 
 @pytest.mark.parametrize(
@@ -567,53 +556,53 @@ def test_create_3d_figure_takes_the_bond_switch_from_render_context(figure3d):
     ],
 )
 def test_selected_atom_indices_distinguish_non_integers_from_out_of_range(
-    figure3d, indices, message,
+    figure3d, context_for, indices, message,
 ):
     """非整数下标与越界下标报不同的错，而不是一律说“越界”。"""
     atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
 
     with pytest.raises(ValueError, match=message):
-        figure3d(atoms, RenderConfig(), selected_atom_indices=indices)
+        figure3d(atoms, context_for(atoms), selected_atom_indices=indices)
 
 
-def test_selected_atom_indices_accept_numpy_integers(figure3d):
+def test_selected_atom_indices_accept_numpy_integers(figure3d, context_for):
     """numpy 整数下标是合法选择，不得被误报为越界。"""
     atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
 
     fig = figure3d(
         atoms,
-        RenderConfig(),
+        context_for(atoms),
         selected_atom_indices=np.array([1, 0, 1], dtype=np.int64),
     )
 
     assert _trace(fig, "selection").meta["meia_source_atom_indices"] == [0, 1]
 
 
-def test_same_pair_rule_hides_bonds_in_2d_and_3d(figure3d):
+def test_same_pair_rule_hides_bonds_in_2d_and_3d(figure3d, context_for):
     """2D 与 3D 必须读取同一份元素对规则，不能各自重新判断。"""
     atoms = Atoms("CaO", positions=[[0.0, 0.0, 0.0], [2.30, 0.0, 0.0]])
-    settings = BondSettings(
-        pair_rules=(BondPairRule("Ca", "O", 2.1, 2.8, enabled=False),),
+    context = context_for(
+        atoms,
+        cell_periodic=CellPeriodicSettings(show_unit_cell=0),
+        bonds=BondModuleSettings(
+            pair_rules=(BondPairRule("Ca", "O", 2.1, 2.8, enabled=False),),
+        ),
     )
 
-    fig_2d = render_2d(atoms, RenderConfig(show_unit_cell=0), bond_settings=settings)
+    fig_2d = render_2d(atoms, context)
     bond_patches = [
         patch
         for patch in fig_2d.axes[0].patches
         if isinstance(patch, Polygon) or type(patch) is Ellipse
     ]
-    fig_3d = figure3d(
-        atoms,
-        RenderConfig(show_unit_cell=0),
-        bond_settings=settings,
-    )
+    fig_3d = figure3d(atoms, context)
 
     assert bond_patches == []
     assert [trace.name for trace in fig_3d.data] == ["原子"]
     plt.close(fig_2d)
 
 
-def test_2d_and_3d_both_use_the_unwrapped_periodic_bond_instance(figure3d):
+def test_2d_and_3d_both_use_the_unwrapped_periodic_bond_instance(figure3d, context_for):
     """3D 接入周期显示图后，也必须使用展开后的跨边界键端点。"""
     atoms = Atoms(
         "OSi",
@@ -621,13 +610,16 @@ def test_2d_and_3d_both_use_the_unwrapped_periodic_bond_instance(figure3d):
         cell=[10.0, 10.0, 20.0],
         pbc=True,
     )
-    settings = BondSettings(
-        pair_rules=(BondPairRule("O", "Si", 1.5, 1.7, enabled=True),),
+    context = context_for(
+        atoms,
+        cell_periodic=CellPeriodicSettings(show_unit_cell=0),
+        bonds=BondModuleSettings(
+            pair_rules=(BondPairRule("O", "Si", 1.5, 1.7, enabled=True),),
+        ),
     )
-    config = RenderConfig(show_unit_cell=0)
 
-    fig_2d = render_2d(atoms, config, bond_settings=settings)
-    fig_3d = figure3d(atoms, config, bond_settings=settings)
+    fig_2d = render_2d(atoms, context)
+    fig_3d = figure3d(atoms, context)
     bond_patches = [
         patch
         for patch in fig_2d.axes[0].patches
@@ -654,14 +646,11 @@ def test_2d_and_3d_both_use_the_unwrapped_periodic_bond_instance(figure3d):
     plt.close(fig_2d)
 
 
-def test_create_3d_figure_uses_clipped_two_color_bond_halves(figure3d):
+def test_create_3d_figure_uses_clipped_two_color_bond_halves(figure3d, context_for):
     """3D 预览不得继续用一根中心到中心的单色线表示化学键。"""
     atoms = Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.20, 0.0, 0.0]])
 
-    fig = figure3d(
-        atoms,
-        RenderConfig(radius_scale=0.6, show_unit_cell=0),
-    )
+    fig = figure3d(atoms, context_for(atoms, cell_periodic=CellPeriodicSettings(show_unit_cell=0)))
 
     bond_traces = [trace for trace in fig.data if trace.name == "化学键"]
     assert len(bond_traces) == 2
@@ -673,13 +662,13 @@ def test_create_3d_figure_uses_clipped_two_color_bond_halves(figure3d):
     assert np.allclose(oxygen_half.x[:2], [0.630, 0.804])
 
 
-def test_create_3d_figure_uses_applied_orthographic_camera(figure3d, sample_atoms):
+def test_create_3d_figure_uses_applied_orthographic_camera(figure3d, sample_atoms, context_for):
     """3D figure 必须显式使用已应用相机和对应的 view revision。"""
     camera = CameraState(eye=(0.0, 2.0, 0.0))
 
     fig = figure3d(
         sample_atoms,
-        RenderConfig(),
+        context_for(sample_atoms),
         camera=camera,
         uirevision="preset:structure-1:90x",
     )

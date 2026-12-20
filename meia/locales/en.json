@@ -329,7 +329,6 @@
   "bonds.override_element_not_in_pair": "Atom {index} ({element}) does not belong to the pair {pair}.",
   "bonds.pair_enabled_boolean": "The visibility switch of pair {pair} must be a boolean; received {value}.",
   "bonds.pair_unwrap_boolean": "The periodic unwrapping switch of pair {pair} must be a boolean; received {value}.",
-  "bonds.threshold_positive": "The default long-distance bond threshold must be greater than 0 Å; received {value}.",
   "periodic.internal_error": "Periodic unwrapping failed an internal consistency check ({check}). Please report this issue.",
   "periodic.degenerate_axis": "Cell vector {axes} has a length of about 0 and was treated as non-periodic; no replicas are created along it.",
   "periodic.multiple_periodic_blocks": "Detected {blocks} separate periodic blocks that cannot all stay in place; {atoms} atoms were unwrapped relative to the periodic block with the smallest atom index.",

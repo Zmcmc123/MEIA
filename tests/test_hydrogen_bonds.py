@@ -373,8 +373,8 @@ def test_same_hydrogen_bond_is_dashed_in_2d_and_3d(figure3d):
     )
     context = resolve_render_context(atoms, state)
 
-    figure_2d = render_2d(atoms, context.config, render_context=context)
-    figure_3d = figure3d(atoms, context.config, render_context=context)
+    figure_2d = render_2d(atoms, context)
+    figure_3d = figure3d(atoms, context)
 
     hydrogen_lines = [
         line
@@ -432,11 +432,7 @@ def test_3d_hydrogen_bonds_use_periodic_instances_and_final_color_groups(figure3
     )
     context = resolve_render_context(atoms, state)
 
-    figure = figure3d(
-        atoms,
-        context.config,
-        render_context=context,
-    )
+    figure = figure3d(atoms, context)
     traces = [
         trace for trace in figure.data
         if trace.meta and trace.meta.get("meia_role") == "hydrogen_bonds"

@@ -24,7 +24,7 @@ from meia.batch import (
     main as batch_main,
 )
 from meia.bond_rules import BondPairRule, BondStrokeStyle
-from meia.state import RenderConfig, VisualizationState
+from meia.state import VisualizationState
 from meia.presets import PresetError, load_default_style
 from meia.style import (
     CovalentSizeProfile,
@@ -50,19 +50,20 @@ def _portable_style_with_complete_palette(**changes):
     return replace(PortableStyle(atom_cell=atom_cell), **changes)
 
 
-def test_batch_process_with_explicit_config_exports_each_structure(tmp_path, sample_atoms):
-    """显式 RenderConfig（无预设）走默认成键阈值的回退路径。"""
+def test_batch_process_with_explicit_style_overrides_exports_each_structure(tmp_path, sample_atoms):
+    """命令行式覆盖落在默认风格上；每个结构都经“风格 → 状态 → 渲染上下文”导出。"""
     input_dir = tmp_path / "input"
     input_dir.mkdir()
     write(input_dir / "POSCAR", sample_atoms, format="vasp")
     write(input_dir / "test2.xyz", sample_atoms)
-    config = RenderConfig(rotation="90x", dpi=150)
+    style = _style_preset_with_overrides(load_default_style(), rotation="90x", dpi=150)
+    no_bond_style = _style_preset_with_overrides(
+        load_default_style(), rotation="90x", dpi=150, output_format="png", draw_bonds=False
+    )
 
     files = find_structure_files(str(input_dir))
-    results = batch_process(str(input_dir), str(tmp_path / "svg"), config=config, output_format="svg")
-    no_bonds = batch_process(
-        str(input_dir), str(tmp_path / "png"), config=config, draw_bonds=False, output_format="png"
-    )
+    results = batch_process(str(input_dir), str(tmp_path / "svg"), visualization_preset=style)
+    no_bonds = batch_process(str(input_dir), str(tmp_path / "png"), visualization_preset=no_bond_style)
 
     assert len(files) == 2
     assert results == [str(tmp_path / "svg" / "POSCAR.svg"), str(tmp_path / "svg" / "test2.svg")]
@@ -171,7 +172,7 @@ def test_batch_cli_without_preset_only_overrides_explicit_style_flags(
     assert preset.style.bonds == builtin.style.bonds
     assert preset.style.export.dpi == builtin.style.export.dpi
     assert preset.style.export.transparent == builtin.style.export.transparent
-    assert captured["config"] is None
+    assert "config" not in captured
 
 
 def test_batch_rejects_same_stem_output_collision_before_rendering(tmp_path):

@@ -4,28 +4,20 @@ from __future__ import annotations
 
 import numbers
 from dataclasses import replace
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import numpy as np
 import plotly.graph_objects as go
 from matplotlib.colors import to_rgb
 
-from .style import AtomSelectionSettings, apply_color_strength
+from .style import apply_color_strength
 from .geometry import clip_bond_to_spheres
-from .bond_rules import (
-    BondSettings,
-    initialize_bond_settings,
-    resolve_bonds,
-)
 from .components.atom_viewer import render_atom_viewer as atom_viewer
-from .state import RenderConfig
-from .hydrogen_bonds import (
-    HYDROGEN_BOND_3D_WIDTH,
-    instantiate_periodic_hydrogen_bonds,
-    resolve_hydrogen_bonds,
-)
-from .periodic_display import CellPeriodicSettings, build_periodic_display
+from .hydrogen_bonds import HYDROGEN_BOND_3D_WIDTH
 from .view_state import CameraState
+
+if TYPE_CHECKING:
+    from .state import RenderContext
 
 
 ATOM_3D_OPACITY = 0.95
@@ -108,66 +100,32 @@ def _normalized_selection(atoms, selected_atom_indices) -> tuple[int, ...]:
 
 def create_3d_figure(
     atoms: Any,
-    config: RenderConfig,
-    draw_bonds: bool = True,
+    render_context: RenderContext,
+    *,
     camera: CameraState | None = None,
     uirevision: str | None = None,
-    bond_settings: BondSettings | None = None,
     selected_atom_indices: Sequence[int] | None = None,
-    render_context=None,
-    *,
     figure_messages: Mapping[str, str],
 ) -> go.Figure:
     """创建带稳定已应用相机的 Plotly 3D 原子构型图。
 
-    传入 ``render_context`` 时，原子副本、键实例、氢键与隐藏原子全部来自该上下文，
-    并且 ``config``、``draw_bonds``、``bond_settings`` 也取自它：此时显式传入的这三个
-    参数会被忽略，应用只需传 ``render_context``。不传 ``render_context`` 时这三个参数
-    才生效，并由本函数临时解析成键与周期显示（仅供独立调用与测试使用）。
+    原子副本、键实例、氢键、隐藏原子与渲染参数全部来自 ``render_context``。
     """
     figure_text = _validate_figure_messages(figure_messages)
-    if render_context is not None:
-        config = render_context.config
-        bond_settings = render_context.bond_settings
-        draw_bonds = bond_settings.draw_bonds
-
+    bond_settings = render_context.bond_settings
+    draw_bonds = bond_settings.draw_bonds
+    config = replace(
+        render_context.config,
+        bond_width_ratio=bond_settings.style.width_ratio,
+    )
     source_symbols = atoms.get_chemical_symbols()
     # 2D/3D、普通键和氢键裁剪共用同一组最终显示半径。
     source_radii = config.get_atom_radii(source_symbols)
     source_colors = config.get_atom_colors(source_symbols)
     source_strengths = config.get_atom_color_strengths(len(atoms))
-
-    if render_context is None:
-        settings = bond_settings or initialize_bond_settings(atoms, config)
-        config = replace(config, bond_width_ratio=settings.style.width_ratio)
-        resolution = resolve_bonds(atoms, settings) if draw_bonds else None
-        matched_bonds = () if resolution is None else resolution.matched
-        periodic_display = build_periodic_display(
-            atoms,
-            matched_bonds,
-            CellPeriodicSettings(show_unit_cell=config.show_unit_cell),
-        )
-        candidates = resolve_hydrogen_bonds(atoms, matched_bonds)
-        hydrogen_bonds = instantiate_periodic_hydrogen_bonds(
-            atoms,
-            periodic_display,
-            candidates,
-            AtomSelectionSettings(),
-            {
-                index: float(strength)
-                for index, strength in enumerate(source_strengths)
-            },
-            default_color_strength=config.atom_default_color_strength,
-        )
-        hidden_atom_indices = frozenset()
-    else:
-        periodic_display = render_context.periodic_display
-        hydrogen_bonds = render_context.hydrogen_bonds
-        hidden_atom_indices = frozenset(render_context.hidden_atom_indices)
-        config = replace(
-            config,
-            bond_width_ratio=render_context.bond_settings.style.width_ratio,
-        )
+    periodic_display = render_context.periodic_display
+    hydrogen_bonds = render_context.hydrogen_bonds
+    hidden_atom_indices = frozenset(render_context.hidden_atom_indices)
 
     visible_instances = tuple(
         instance

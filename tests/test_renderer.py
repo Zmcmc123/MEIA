@@ -13,13 +13,14 @@ from meia.geometry import compute_bond_geometries
 from meia.periodic_display import CellPeriodicSettings, build_periodic_display
 from meia.projection import project_periodic_display
 from meia.renderer import render, render_2d
+from meia.style import BondModuleSettings, ExportSettings, ViewSettings
 
 
-def test_render_2d_without_context_falls_back_to_default_bond_settings():
-    """未提供渲染上下文或键设置时，按元素对默认阈值临时解析化学键。"""
+def test_render_2d_draws_default_pair_rules_from_the_context(context_for):
+    """默认风格补齐的元素对规则经渲染上下文进入 2D，键由六个对象组成。"""
     atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.98, 0.0, 0.0]])
 
-    fig = render_2d(atoms, RenderConfig(show_unit_cell=0))
+    fig = render_2d(atoms, context_for(atoms, cell_periodic=CellPeriodicSettings(show_unit_cell=0)))
 
     ax = fig.axes[0]
     assert len([patch for patch in ax.patches if isinstance(patch, Circle)]) == 2
@@ -27,30 +28,24 @@ def test_render_2d_without_context_falls_back_to_default_bond_settings():
     plt.close(fig)
 
 
-def test_render_2d_removes_bond_artists_when_bonds_are_switched_off():
+def test_render_2d_removes_bond_artists_when_bonds_are_switched_off(context_for):
     atoms = Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]])
-    config = RenderConfig(show_unit_cell=0)
-
-    def bond_patches(fig):
-        return [
-            patch
-            for patch in fig.axes[0].patches
-            if isinstance(patch, Polygon) or type(patch) is Ellipse
-        ]
-
-    argument_off = render_2d(atoms, config, draw_bonds=False)
-    settings_off = render_2d(
+    context = context_for(
         atoms,
-        config,
-        bond_settings=BondSettings(
+        cell_periodic=CellPeriodicSettings(show_unit_cell=0),
+        bonds=BondModuleSettings(
             draw_bonds=False,
             pair_rules=(BondPairRule("C", "O", 1.0, 1.4),),
         ),
     )
-    assert bond_patches(argument_off) == []
-    assert bond_patches(settings_off) == []
-    plt.close(argument_off)
-    plt.close(settings_off)
+
+    fig = render_2d(atoms, context)
+    assert [
+        patch
+        for patch in fig.axes[0].patches
+        if isinstance(patch, Polygon) or type(patch) is Ellipse
+    ] == []
+    plt.close(fig)
 
 
 def test_whole_bond_shares_one_depth_between_endpoint_atoms(make_projection, bond_instance):
@@ -125,11 +120,16 @@ def test_2d_strength_updates_atom_outline_half_bond_and_whole_bond_outline():
     plt.close(figure)
 
 
-def test_rotated_preview_tight_bbox_matches_reference_without_per_ellipse_queries(sample_atoms, monkeypatch):
-    config = RenderConfig(rotation="27x,19z", show_unit_cell=1, dpi=100)
-    reference, ax = plt.subplots(figsize=(8, 6), dpi=config.dpi)
-    render_2d(sample_atoms, config, fig=reference, ax=ax)
-    actual = render_2d(sample_atoms, config)
+def test_rotated_preview_tight_bbox_matches_reference_without_per_ellipse_queries(sample_atoms, context_for, monkeypatch):
+    context = context_for(
+        sample_atoms,
+        view=ViewSettings(rotation="27x,19z"),
+        cell_periodic=CellPeriodicSettings(show_unit_cell=1),
+        export=ExportSettings(dpi=100),
+    )
+    reference, ax = plt.subplots(figsize=(8, 6), dpi=context.config.dpi)
+    render_2d(sample_atoms, context, fig=reference, ax=ax)
+    actual = render_2d(sample_atoms, context)
     try:
         calls = []
         original = Ellipse.get_window_extent

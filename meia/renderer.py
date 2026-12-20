@@ -18,12 +18,12 @@ Z-order 策略（v8）：
   椭圆在矩形下层 → 内侧被遮挡 → 只露外侧弧线
   平行线为纯描边线条，无填充，线宽略细于原子轮廓。
 
-``render_2d`` 是 2D 渲染的唯一入口：优先消费已解析的 ``render_context``；
-未提供时回退到按元素对默认阈值临时解析化学键。
+``render_2d`` 是 2D 渲染的唯一入口，只消费已解析的 ``render_context``；
+化学键、周期显示与氢键一律由 ``meia.state.resolve_render_context`` 解析。
 """
 
 from dataclasses import replace
-from typing import List, Optional, Sequence
+from typing import TYPE_CHECKING, List, Optional, Sequence
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
@@ -37,19 +37,13 @@ from matplotlib.patches import PathPatch
 
 from ase import Atoms
 
-from .style import AtomSelectionSettings
-from .bond_rules import BondSettings, initialize_bond_settings, resolve_bonds
 from .projection import ProjectionResult, project_periodic_display
 from .geometry import BondGeometry, compute_bond_geometries
 from .state import RenderConfig
-from .hydrogen_bonds import (
-    HYDROGEN_BOND_2D_WIDTH,
-    HydrogenBondGeometry,
-    compute_hydrogen_bond_geometries,
-    instantiate_periodic_hydrogen_bonds,
-    resolve_hydrogen_bond_candidates,
-)
-from .periodic_display import CellPeriodicSettings, build_periodic_display
+from .hydrogen_bonds import HYDROGEN_BOND_2D_WIDTH, HydrogenBondGeometry, compute_hydrogen_bond_geometries
+
+if TYPE_CHECKING:
+    from .state import RenderContext
 
 _DEPTH_SCALE = 100000
 
@@ -414,43 +408,17 @@ def _draw_cell_lines(ax, proj):
 
 def render_2d(
     atoms: Atoms,
-    config: RenderConfig,
-    draw_bonds: bool = True,
-    bond_settings: BondSettings | None = None,
-    render_context=None,
+    render_context: "RenderContext",
+    *,
     fig=None,
     ax=None,
 ) -> plt.Figure:
-    """用渲染引擎生成 2D 扁平化图。"""
-    if render_context is not None:
-        config = render_context.config
-        bond_settings = render_context.bond_settings
-        draw_bonds = bond_settings.draw_bonds
-        resolution = render_context.bond_resolution
-        periodic_display = render_context.periodic_display
-        hydrogen_bonds = render_context.hydrogen_bonds
-        hidden_atom_indices = render_context.hidden_atom_indices
-    else:
-        settings = bond_settings or initialize_bond_settings(atoms, config)
-        draw_bonds = draw_bonds and settings.draw_bonds
-        if settings.draw_bonds != draw_bonds:
-            settings = replace(settings, draw_bonds=False)
-        bond_settings = settings
-        resolution = resolve_bonds(atoms, settings)
-        periodic_display = build_periodic_display(
-            atoms,
-            resolution.matched,
-            CellPeriodicSettings(show_unit_cell=config.show_unit_cell),
-        )
-        hydrogen_bonds = instantiate_periodic_hydrogen_bonds(
-            atoms,
-            periodic_display,
-            resolve_hydrogen_bond_candidates(atoms, resolution.matched),
-            AtomSelectionSettings(),
-            config.atom_color_strengths,
-            default_color_strength=config.atom_default_color_strength,
-        )
-        hidden_atom_indices = frozenset()
+    """用渲染引擎生成 2D 扁平化图；原子副本、键、氢键与隐藏原子全部来自渲染上下文。"""
+    config = render_context.config
+    bond_settings = render_context.bond_settings
+    periodic_display = render_context.periodic_display
+    hydrogen_bonds = render_context.hydrogen_bonds
+    hidden_atom_indices = render_context.hidden_atom_indices
 
     effective_config = replace(
         config,
@@ -458,8 +426,8 @@ def render_2d(
         bond_stroke_width=bond_settings.style.stroke_width,
         bond_stroke_color=bond_settings.style.stroke_color,
     )
-    surface = render_context.surface if render_context is not None else None
-    settings = render_context.surface_settings if surface is not None else None
+    surface = render_context.surface
+    settings = render_context.surface_settings
     bounds = surface.vertices if surface is not None and settings.enabled else None
     proj = project_periodic_display(
         atoms,

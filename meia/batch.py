@@ -32,7 +32,6 @@ from .i18n import LocalizedError
 
 if TYPE_CHECKING:
     from .presets import StylePreset
-    from .state import RenderConfig
 
 
 class OutputCollisionError(LocalizedError):
@@ -178,14 +177,13 @@ def find_structure_files(input_dir: str) -> List[str]:
 def batch_process(
     input_dir: str,
     output_dir: str,
-    config: Optional[RenderConfig] = None,
     draw_bonds: bool = True,
     output_format: str = "svg",
     visualization_preset: Optional[StylePreset] = None,
     *,
     overwrite: bool = False,
 ) -> List[Optional[str]]:
-    """批量处理目录中的构型文件。
+    """批量处理目录中的构型文件，与网页走同一条“风格 → 状态 → 渲染上下文”路径。
 
     Parameters
     ----------
@@ -193,12 +191,12 @@ def batch_process(
         输入目录，包含构型文件
     output_dir : str
         输出目录
-    config : RenderConfig, optional
-        渲染参数；为 None 且无预设时读取内置 v7 默认风格
     draw_bonds : bool
-        是否绘制化学键
+        是否绘制化学键；仅在未提供预设时生效
     output_format : str
-        输出格式：svg, png, pdf
+        输出格式：svg, png, pdf；仅在未提供预设时生效
+    visualization_preset : StylePreset, optional
+        通用风格预设；为 None 时读取内置 v7 默认风格
 
     Returns
     -------
@@ -209,7 +207,6 @@ def batch_process(
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from ase import Atoms
 
     from .export import export_figure
     from .io import SUPPORTED_STRUCTURE_EXTENSIONS, read_structure
@@ -221,7 +218,7 @@ def batch_process(
         load_default_style,
     )
     from .renderer import render_2d
-    from .state import RenderConfig, VisualizationState, resolve_render_context
+    from .state import VisualizationState, resolve_render_context
 
     if isinstance(visualization_preset, WorkspaceSnapshot):
         raise PresetError(
@@ -236,19 +233,14 @@ def batch_process(
             "批处理只接受 StylePreset 通用风格预设",
             message_key="preset.batch_style_only",
         )
-    if visualization_preset is None and config is None:
+    if visualization_preset is None:
         visualization_preset = _style_preset_with_overrides(
             load_default_style(),
             output_format=output_format,
             draw_bonds=draw_bonds,
         )
-    if isinstance(visualization_preset, StylePreset):
-        portable_state = VisualizationState(style=visualization_preset.style)
-        config = resolve_render_context(Atoms(), portable_state).config
-        output_format = visualization_preset.style.export.format
-        draw_bonds = visualization_preset.style.bonds.draw_bonds
-    elif config is None:
-        config = RenderConfig()
+    output_format = visualization_preset.style.export.format
+    draw_bonds = visualization_preset.style.bonds.draw_bonds
 
     files = find_structure_files(input_dir)
     if not files:
@@ -268,39 +260,26 @@ def batch_process(
     print(f"📁 输出目录：{output_dir}")
     print(f"🔢 找到 {len(files)} 个文件")
     print(f"🎨 格式：{output_format} | 化学键：{'是' if draw_bonds else '否'}")
-    print(f"🔄 旋转：{config.rotation}")
+    print(f"🔄 旋转：{visualization_preset.style.view.rotation}")
     print("-" * 50)
 
     results = []
     for i, (filepath, out_path) in enumerate(zip(files, output_paths), 1):
         basename = os.path.basename(filepath)
         try:
-            active_config = config
-            active_draw_bonds = draw_bonds
-            active_format = output_format
-            if isinstance(visualization_preset, StylePreset):
-                atoms = read_structure(filepath)
-                state = apply_style_preset(
-                    VisualizationState(style=visualization_preset.style),
-                    visualization_preset,
-                    atoms,
-                )
-                context = resolve_render_context(atoms, state)
-                active_config = context.config
-                active_draw_bonds = context.bond_settings.draw_bonds
-                active_format = visualization_preset.style.export.format
-                fig = render_2d(atoms, active_config, render_context=context)
-            else:
-                fig = render_2d(
-                    read_structure(filepath),
-                    active_config,
-                    draw_bonds=active_draw_bonds,
-                )
+            atoms = read_structure(filepath)
+            state = apply_style_preset(
+                VisualizationState(style=visualization_preset.style),
+                visualization_preset,
+                atoms,
+            )
+            context = resolve_render_context(atoms, state)
+            fig = render_2d(atoms, context)
             out_name = os.path.basename(out_path)
             export_figure(
                 fig,
-                active_format,
-                active_config,
+                visualization_preset.style.export.format,
+                context.config,
                 out_path,
                 overwrite=overwrite,
             )
@@ -366,7 +345,6 @@ def main():
         parse_preset,
     )
 
-    config = None
     visualization_preset = None
     if args.preset:
         try:
@@ -410,7 +388,6 @@ def main():
     results = batch_process(
         input_dir=args.input_dir,
         output_dir=args.output,
-        config=config,
         draw_bonds=active_draw_bonds,
         output_format=active_format,
         visualization_preset=visualization_preset,

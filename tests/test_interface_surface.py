@@ -100,12 +100,12 @@ def test_roundtrip_preview_key_and_shared_mesh_export():
     assert PreviewKey.build("s", state, np.eye(3)) != PreviewKey.build(
         "s", replace(state, surface=SurfaceSettings()), np.eye(3))
     ctx = resolve_render_context(atoms, state)
-    plot = create_3d_figure(atoms, ctx.config, render_context=ctx,
+    plot = create_3d_figure(atoms, ctx,
                             figure_messages=I18n("en").bundle("figure3d"))
     mesh = next(t for t in plot.data if t.type == "mesh3d")
     np.testing.assert_allclose(mesh.z, ctx.surface.vertices[:, 2])
     assert mesh.opacity == .63
-    fig = render_2d(atoms, ctx.config, render_context=ctx)
+    fig = render_2d(atoms, ctx)
     try:
         root = ET.fromstring(export_figure(fig, "svg", ctx.config))
         assert any(node.get("id", "").startswith("meia-interface-surface-") for node in root.iter())
@@ -118,7 +118,7 @@ def test_editable_svg_reduces_paths_and_keeps_atom_depth_order():
     atoms = slab()
     state = VisualizationState(style=load_default_style().style, surface=SurfaceSettings(enabled=True, sigma=1.5))
     ctx = resolve_render_context(atoms, state)
-    fig = render_2d(atoms, ctx.config, render_context=ctx)
+    fig = render_2d(atoms, ctx)
     try:
         root = ET.fromstring(export_figure(fig, "svg", ctx.config))
         groups = [node for node in root.iter() if node.get("id", "").startswith("meia-interface-surface-")]

@@ -10,7 +10,6 @@ from ase import Atoms
 
 from meia.style import AtomColorStrength, AtomSelectionSettings
 from meia.state import (
-    RenderConfig,
     VisualizationState,
     replace_atom_selection,
     resolve_render_context,
@@ -31,13 +30,14 @@ from meia.preview import (
     should_render_preview,
 )
 from meia.i18n import I18n, Locale
+from meia.periodic_display import CellPeriodicSettings
 from meia.presets import visual_state_fingerprint
 from meia.renderer import render_2d
 
 
-def test_preview_is_exactly_two_device_pixels_per_css_pixel(sample_atoms):
+def test_preview_is_exactly_two_device_pixels_per_css_pixel(sample_atoms, context_for):
     """页面窗口应固定为 900×675，实际位图为两倍分辨率。"""
-    fig = render_2d(sample_atoms, RenderConfig(dpi=600, show_unit_cell=0))
+    fig = render_2d(sample_atoms, context_for(sample_atoms, cell_periodic=CellPeriodicSettings(show_unit_cell=0)))
 
     payload = render_preview_png(fig, transparent=True)
 

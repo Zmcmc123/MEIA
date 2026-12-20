@@ -7,10 +7,12 @@ from itertools import combinations_with_replacement
 import math
 import re
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Dict, Iterable, Mapping, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, Mapping, Optional
 
 import numpy as np
 from ase import Atoms
+from ase.data import atomic_numbers, covalent_radii
+from ase.data.colors import jmol_colors
 from matplotlib.colors import is_color_like, to_hex
 
 from .bond_rules import (
@@ -58,39 +60,22 @@ if TYPE_CHECKING:
     from .hydrogen_bonds import DisplayHydrogenBond
 
 # 渲染参数
-DEFAULT_ALLOWED_PAIRS: Set[Tuple[str, str]] = {
-    ("H", "O"),
-    ("C", "O"),
-    ("C", "H"),
-    ("C", "C"),
-    ("O", "Si"),
-    ("Ca", "O"),
-    ("O", "O"),
-    ("Si", "Si"),
-}
-
 @dataclass
 class RenderConfig:
-    """渲染参数配置。"""
+    """由已应用状态解析出的渲染参数，供投影、2D/3D 图与导出共用。"""
 
     # ── 原子渲染 ──────────────────────────────────────────────
     radius_scale: float = 0.6
+    """兼容半径倍率；仅在未提供已解析元素半径映射时使用。"""
     outline_width: float = 0.5
     """原子轮廓粗细"""
 
     # ── 化学键渲染 ────────────────────────────────────────────
-    bond_cutoff: float = 1.0
     bond_width_ratio: float = 0.45
     """键宽 / 平均原子显示半径"""
 
     ellipse_ry_ratio: float = 0.30
     """穹顶深度 = bond_width * ratio（沿键方向的短轴）"""
-
-    ellipse_atom_scale: bool = False
-    """兼容旧配置；v0.5 起椭圆帽只随键宽缩放，不再按原子半径缩放。"""
-
-    ellipse_min_scale: float = 0.5
-    """兼容旧配置；固定比例椭圆帽不再使用此参数。"""
 
     # ── 描边 ──────────────────────────────────────────────────
     stroke_color: str = DEFAULT_STROKE_COLOR
@@ -116,7 +101,6 @@ class RenderConfig:
     scale: float = 1.0
     maxwidth: float = 500
 
-    allowed_pairs: Optional[Set[Tuple[str, str]]] = None
     atom_color_strengths: Mapping[int, float] = field(default_factory=dict)
     atom_color_overrides: Mapping[int, str] = field(default_factory=dict)
     # 新增字段只追加到末尾，保持旧位置参数的含义不变。
@@ -130,8 +114,6 @@ class RenderConfig:
             normalize_color_strength(self.atom_default_color_strength),
         )
         if self.resolved_element_radii_angstrom is not None:
-            from ase.data import atomic_numbers
-
             if not isinstance(self.resolved_element_radii_angstrom, Mapping):
                 raise TypeError("已解析元素半径必须是映射")
             normalized: dict[str, float] = {}
@@ -156,16 +138,7 @@ class RenderConfig:
     def effective_bond_stroke_color(self):
         return self.bond_stroke_color or self.stroke_color
 
-    def get_effective_allowed_pairs(self):
-        if self.allowed_pairs is not None:
-            return self.allowed_pairs if self.allowed_pairs else None
-        return DEFAULT_ALLOWED_PAIRS
-
     def get_atom_colors(self, symbols) -> list:
-        from matplotlib.colors import to_hex
-        from ase.data import atomic_numbers
-        from ase.data.colors import jmol_colors
-
         colors = self.custom_colors or RECOMMENDED_COLORS
         result = []
         strengths = self.get_atom_color_strengths(len(symbols))
@@ -176,15 +149,12 @@ class RenderConfig:
             elif sym in colors:
                 base = colors[sym]
             else:
-                Z = atomic_numbers[sym]
-                base = to_hex(jmol_colors[Z])
+                base = to_hex(jmol_colors[atomic_numbers[sym]])
             result.append(apply_color_strength(base, strengths[index]))
         return result
 
     def get_atom_radii(self, symbols) -> np.ndarray:
         """返回最终原子显示半径；显式解析映射优先于兼容半径倍率。"""
-        from ase.data import atomic_numbers, covalent_radii
-
         symbol_tuple = tuple(symbols)
         if not symbol_tuple:
             return np.empty(0, dtype=float)
@@ -204,8 +174,6 @@ class RenderConfig:
             ) from exc
 
     def get_atom_color_overrides(self, atom_count: int) -> dict[int, str]:
-        from matplotlib.colors import is_color_like, to_hex
-
         values: dict[int, str] = {}
         for atom_index, color in self.atom_color_overrides.items():
             if (
@@ -236,7 +204,6 @@ class RenderConfig:
         return values
 
     def get_atom_outline_colors(self, atom_count: int) -> list[str]:
-
         return [
             apply_color_strength(self.stroke_color, strength)
             for strength in self.get_atom_color_strengths(atom_count)

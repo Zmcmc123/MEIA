@@ -329,7 +329,6 @@
   "bonds.override_element_not_in_pair": "原子 {index} 的元素 {element} 不属于元素对 {pair}。",
   "bonds.pair_enabled_boolean": "元素对 {pair} 的显示开关必须是布尔值；收到 {value}。",
   "bonds.pair_unwrap_boolean": "元素对 {pair} 的周期整理开关必须是布尔值；收到 {value}。",
-  "bonds.threshold_positive": "长距离键默认阈值必须大于 0 Å；收到 {value}。",
   "periodic.internal_error": "周期整理未通过内部一致性检查（{check}）。请报告此问题。",
   "periodic.degenerate_axis": "晶胞 {axes} 方向的矢量长度约为 0，已按非周期处理，不再生成该方向的副本。",
   "periodic.multiple_periodic_blocks": "检测到 {blocks} 组彼此独立的周期连通块，无法同时保持原位；已以原子编号最小的周期块为基准展开其余 {atoms} 个原子。",

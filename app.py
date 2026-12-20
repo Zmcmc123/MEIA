@@ -1062,11 +1062,10 @@ def main() -> None:
         )
     figure_3d = create_3d_figure(
         atoms,
-        output_config,
+        output_context,
         camera=applied_view.camera,
         uirevision=component_revision,
         selected_atom_indices=selected_indices,
-        render_context=output_context,
         figure_messages=i18n.bundle("figure3d"),
     )
     axis_cameras = {
@@ -1128,11 +1127,7 @@ def main() -> None:
         figure_2d = None
         try:
             with st.spinner(i18n.text("preview.rendering")):
-                figure_2d = render_2d(
-                    atoms,
-                    output_config,
-                    render_context=output_context,
-                )
+                figure_2d = render_2d(atoms, output_context)
                 preview_bytes = render_preview_png(
                     figure_2d,
                     transparent=output_config.transparent,

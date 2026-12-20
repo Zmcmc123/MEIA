@@ -10,12 +10,12 @@ from meia.bond_rules import (
     BondRuleError,
     BondSettings,
     OverrideVisibility,
-    initialize_bond_settings,
     normalize_element_pair,
     reapply_bond_visibility,
     resolve_bonds,
 )
-from meia.state import RenderConfig
+from meia.state import PortableStyle, RenderConfig, VisualizationState, merge_pair_rules_for_structure, resolve_render_context
+from meia.style import BondModuleSettings
 from meia.geometry import clip_bond_to_spheres, compute_bond_geometries
 from meia.i18n import I18n, Locale
 from meia.periodic_display import BondDisplayInstance
@@ -171,15 +171,6 @@ def test_atom_override_symbol_must_match_structure():
             "bonds.override_index_out_of_range",
             {"index": 3, "count": 2},
         ),
-        (
-            lambda: initialize_bond_settings(
-                Atoms("CaO", positions=[[0.0, 0.0, 0.0], [2.3, 0.0, 0.0]]),
-                RenderConfig(),
-                long_distance_threshold_angstrom=0,
-            ),
-            "bonds.threshold_positive",
-            {"value": 0.0},
-        ),
     ],
 )
 def test_bond_rule_errors_carry_translation_keys_and_parameters(
@@ -206,21 +197,24 @@ def test_zero_length_periodic_axis_never_bonds_to_its_own_image():
     assert atoms.pbc.all()
 
 
-def test_default_settings_only_keep_pairs_matched_in_the_structure():
-    """``render_2d`` 未提供渲染上下文时使用的默认阈值入口。"""
+def test_default_pair_rules_only_keep_pairs_matched_in_the_structure():
+    """默认策略只为当前结构中实际匹配的元素对补齐规则，并沿用 H–O 距离乘数。"""
     atoms = Atoms("COCa", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [8.0, 0.0, 0.0]])
 
-    settings = initialize_bond_settings(atoms, RenderConfig(bond_cutoff=1.0))
+    merged = merge_pair_rules_for_structure(atoms, BondModuleSettings())
 
-    assert [(rule.pair, rule.min_distance, rule.enabled) for rule in settings.pair_rules] == [
+    assert [(rule.pair, rule.min_distance, rule.enabled) for rule in merged.pair_rules] == [
         (("C", "O"), 0.0, True)
     ]
+    settings = resolve_render_context(
+        atoms, VisualizationState(style=PortableStyle(bonds=merged))
+    ).bond_settings
     assert (settings.style.width_ratio, settings.style.stroke_width) == (0.45, 0.25)
 
     hydroxyl = Atoms("HO", positions=[[0.0, 0.0, 0.0], [1.08, 0.0, 0.0]])
-    settings = initialize_bond_settings(hydroxyl, RenderConfig())
-    assert [rule.max_distance for rule in settings.pair_rules] == [pytest.approx(1.164)]
-    assert [bond.i for bond in resolve_bonds(hydroxyl, settings).visible] == [0]
+    merged = merge_pair_rules_for_structure(hydroxyl, BondModuleSettings())
+    assert [rule.max_distance for rule in merged.pair_rules] == [pytest.approx(1.164)]
+    assert [bond.i for bond in resolve_bonds(hydroxyl, BondSettings(pair_rules=merged.pair_rules)).visible] == [0]
 
 
 def test_clip_bond_to_spheres_uses_surface_intersections():
