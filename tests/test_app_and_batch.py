@@ -1201,6 +1201,11 @@ def _run_main_with_preview_policy(
             self.sidebar = self
             self.buttons = []
             self.captions = []
+            self.preview_events = []
+
+        def markdown(self, value, **_kwargs):
+            if 'class="meia-2d-preview"' in value:
+                self.preview_events.append("display")
 
         def expander(self, *_args, **_kwargs):
             return nullcontext()
@@ -1277,8 +1282,12 @@ def _run_main_with_preview_policy(
     )
     monkeypatch.setattr(app_module, "render_2d", capture_render_2d)
     monkeypatch.setattr(app_module, "render_preview_png", capture_preview_png)
-    monkeypatch.setattr(app_module, "export_figure", lambda *_args, **_kwargs: b"svg")
-    monkeypatch.setattr(app_module, "preview_image_html", lambda *_args, **_kwargs: "")
+
+    def capture_export(*_args, **_kwargs):
+        fake.preview_events.append("export")
+        return b"svg"
+
+    monkeypatch.setattr(app_module, "export_figure", capture_export)
     monkeypatch.setattr(app_module, "_render_export_downloads", lambda *_args: None)
     monkeypatch.setattr(
         app_module, "_initialize_i18n", lambda: I18n(Locale.ZH_CN)
@@ -1314,6 +1323,7 @@ def test_large_system_refresh_generates_one_current_artifact(monkeypatch):
     )
 
     assert calls == {"render_2d": 1, "preview_png": 1, "close": 1}
+    assert fake.preview_events == ["display", "export"]
     assert "生成/更新 2D 预览" in fake.buttons
 
 

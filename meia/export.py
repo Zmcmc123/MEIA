@@ -182,20 +182,14 @@ def postprocess_meia_svg(
         groups[bond_id] = group
 
     for parent, wrapper_to_bond, groups in by_parent.values():
-        first_wrapper = {
-            bond_id: min(
-                (wrapper for wrapper, owner in wrapper_to_bond.items() if owner == bond_id),
-                key=lambda wrapper: list(parent).index(wrapper),
-            )
-            for bond_id in groups
-        }
         rebuilt = []
-        for child in list(parent):
+        for child in parent:
             bond_id = wrapper_to_bond.get(child)
             if bond_id is None:
                 rebuilt.append(child)
-            elif first_wrapper[bond_id] is child:
-                rebuilt.append(groups[bond_id])
+            elif bond_id in groups:
+                # Preserve depth order at the first wrapper in document order.
+                rebuilt.append(groups.pop(bond_id))
         parent[:] = rebuilt
 
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)

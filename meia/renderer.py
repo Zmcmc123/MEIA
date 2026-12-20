@@ -24,6 +24,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
 from matplotlib.patches import Circle, Polygon, Ellipse
 from matplotlib.lines import Line2D
 from matplotlib.collections import PolyCollection
@@ -41,6 +42,40 @@ from .hydrogen_bonds import (
 _DEPTH_SCALE = 100000
 
 
+class _ProjectionAxes(Axes):
+    def get_default_bbox_extra_artists(self):
+        artists = super().get_default_bbox_extra_artists()
+        if not self.transData.is_affine or self.get_adjustable() != "box":
+            return artists
+
+        # The axes already contribute their rectangle to the tight export crop.
+        # A Bézier path lies inside the convex hull of its control points.
+        extras = []
+        bounds = self.viewLim
+        for artist in artists:
+            if (
+                type(artist) in (Circle, Ellipse, Polygon, PathPatch)
+                and artist.get_data_transform() is self.transData
+            ):
+                points = artist.get_patch_transform().transform(artist.get_path().vertices)
+                if bounds.count_contains(points) == len(points):
+                    continue
+            extras.append(artist)
+        return extras
+
+
+def _add_projected_patch(ax, patch):
+    if not isinstance(ax, _ProjectionAxes):
+        ax.add_patch(patch)
+        return
+    # Projection patches use either straight segments or the shared unit-circle
+    # path. Its eight cubic segments reach their local x/y extrema at endpoints.
+    ax.add_artist(patch)
+    path = patch.get_path()
+    vertices = path.vertices[:-1:3] if path is Path.unit_circle() else path.vertices
+    ax.update_datalim(patch.get_patch_transform().transform(vertices))
+
+
 def render(
     proj: ProjectionResult,
     bond_geoms: List[BondGeometry],
@@ -52,7 +87,9 @@ def render(
     surface_settings=None,
 ) -> plt.Figure:
     if fig is None or ax is None:
-        fig, ax = plt.subplots(figsize=(8, 6), dpi=config.dpi)
+        fig, ax = plt.subplots(
+            figsize=(8, 6), dpi=config.dpi, subplot_kw={"axes_class": _ProjectionAxes}
+        )
 
     ax.set_aspect("equal")
     ax.set_axis_off()
@@ -150,7 +187,7 @@ def _draw_atom(ax, proj, i, config, zorder):
     )
     circle.set_gid(_atom_instance_id(proj, i))
     circle.set_zorder(zorder)
-    ax.add_patch(circle)
+    _add_projected_patch(ax, circle)
 
 
 def _atom_instance_id(proj: ProjectionResult, index: int) -> str:
@@ -276,7 +313,7 @@ def _draw_ellipse(
         clip_on=False,
     )
     ell.set_zorder(zorder)
-    ax.add_patch(ell)
+    _add_projected_patch(ax, ell)
     return ell
 
 
@@ -288,7 +325,7 @@ def _draw_rect(ax, corners, color, zorder):
         clip_on=False,
     )
     rect.set_zorder(zorder)
-    ax.add_patch(rect)
+    _add_projected_patch(ax, rect)
     return rect
 
 
@@ -360,4 +397,4 @@ def _draw_cell_lines(ax, proj):
             linewidth=0.5, linestyle="--",
             clip_on=False,
         )
-        ax.add_patch(patch)
+        _add_projected_patch(ax, patch)

@@ -255,6 +255,7 @@
   "export.apply_failed": "导出设置未应用：{detail}",
   "export.generation_failed": "导出文件生成失败：{detail}",
   "export.image_unavailable": "当前设置尚无可下载图像；请先生成或更新 2D 预览。",
+  "export.preparing_image": "正在准备 {format} 下载文件...",
   "export.download_image": "下载 {format}",
   "export.download_style": "下载通用风格预设",
   "export.download_workspace": "下载工作状态快照",

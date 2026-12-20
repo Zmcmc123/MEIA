@@ -255,6 +255,7 @@
   "export.apply_failed": "Export settings were not applied: {detail}",
   "export.generation_failed": "Export file generation failed: {detail}",
   "export.image_unavailable": "No image matching the current settings is available. Generate or update the 2D preview first.",
+  "export.preparing_image": "Preparing the {format} download...",
   "export.download_image": "Download {format}",
   "export.download_style": "Download General Style Preset",
   "export.download_workspace": "Download Workspace Snapshot",

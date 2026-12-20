@@ -748,6 +748,22 @@ def _render_global_forms(
     return visual_state, export_name, download_container
 
 
+def _show_2d_preview(status: PreviewStatus, png: bytes | None, i18n: I18n) -> None:
+    st.caption(i18n.text(f"preview.{status.value}"))
+    if png:
+        st.markdown(
+            preview_image_html(png, alt_text=i18n.text("preview.alt")),
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            i18n.text(
+                "preview.pixel_density",
+                width=PREVIEW_CSS_WIDTH,
+                height=PREVIEW_CSS_HEIGHT,
+            )
+        )
+
+
 def _render_export_downloads(
     container,
     preview_artifact,
@@ -1109,6 +1125,7 @@ def main() -> None:
             use_container_width=True,
         )
 
+    preview_shown = False
     if should_render_preview(
         complexity,
         status,
@@ -1126,14 +1143,22 @@ def main() -> None:
                     figure_2d,
                     transparent=output_config.transparent,
                 )
-                export_format = visual_state.style.export.format
+                if not preview_bytes:
+                    raise ValueError("preview image data was not generated")
+            _show_2d_preview(PreviewStatus.CURRENT, preview_bytes, i18n)
+            preview_shown = True
+
+            export_format = visual_state.style.export.format
+            with st.spinner(
+                i18n.text("export.preparing_image", format=export_format.upper())
+            ):
                 export_bytes = export_figure(
                     figure_2d,
                     export_format,
                     output_config,
                 )
-                if not preview_bytes or not export_bytes:
-                    raise ValueError("preview or export image data was not generated")
+                if not export_bytes:
+                    raise ValueError("export image data was not generated")
                 preview_artifact = PreviewArtifact(
                     key=current_preview_key,
                     preview_png=preview_bytes,
@@ -1141,35 +1166,15 @@ def main() -> None:
                     export_bytes=export_bytes,
                 )
                 st.session_state[PREVIEW_ARTIFACT_KEY] = preview_artifact
-                status = PreviewStatus.CURRENT
         except Exception as exc:
             st.error(i18n.error_text(exc, "export.generation_failed"))
         finally:
             if figure_2d is not None:
                 plt.close(figure_2d)
 
-    if status is PreviewStatus.MISSING:
-        st.caption(i18n.text("preview.missing"))
-    elif status is PreviewStatus.STALE:
-        st.caption(i18n.text("preview.stale"))
-    else:
-        st.caption(i18n.text("preview.current"))
-
-    if isinstance(preview_artifact, PreviewArtifact):
-        st.markdown(
-            preview_image_html(
-                preview_artifact.preview_png,
-                alt_text=i18n.text("preview.alt"),
-            ),
-            unsafe_allow_html=True,
-        )
-        st.caption(
-            i18n.text(
-                "preview.pixel_density",
-                width=PREVIEW_CSS_WIDTH,
-                height=PREVIEW_CSS_HEIGHT,
-            )
-        )
+    if not preview_shown:
+        cached_png = preview_artifact.preview_png if preview_artifact else None
+        _show_2d_preview(status, cached_png, i18n)
 
     _render_export_downloads(
         download_container,
