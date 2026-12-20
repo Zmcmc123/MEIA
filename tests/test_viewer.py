@@ -2,6 +2,8 @@
 
 from unittest.mock import Mock
 
+import json
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -15,6 +17,8 @@ from meia.config import RenderConfig
 from meia.i18n import I18n, Locale
 from meia.bond_rules import BondPairRule, BondSettings
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
+from meia.presets import PresetError, load_default_style, parse_preset
+from meia.presets import style_preset_to_json
 from meia.renderer import render_2d
 from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
 from meia.view_state import (
@@ -172,13 +176,34 @@ def test_lattice_axis_camera_uses_nonorthogonal_direct_vector_and_orthogonalizes
     "camera",
     [
         {"eye": {"x": 0, "y": 0, "z": 0}},
+        {"eye": {"x": 1, "y": 1, "z": 1}, "center": {"x": 1, "y": 1, "z": 1}},
+        {"eye": {"x": 0, "y": 0, "z": 2}, "up": {"x": 0, "y": 0, "z": 1}},
+        {"eye": {"x": 1, "y": 1, "z": 0}, "up": {"x": 0, "y": 0, "z": 0}},
         {"projection": {"type": "perspective"}},
     ],
 )
-def test_invalid_camera_is_rejected(camera):
-    """退化、非有限或透视相机不得覆盖有效 2D 视角。"""
+def test_degenerate_camera_is_rejected_before_rendering(camera):
+    """退化或透视相机在解析边界就被拒绝，不会等到渲染或还原时才失败。"""
     with pytest.raises(CameraValidationError):
-        camera_to_rotation_matrix(camera)
+        CameraState.from_mapping(camera)
+    with pytest.raises(ViewerEventError):
+        accept_apply_camera_event(
+            {**valid_event(), "camera": camera},
+            current_structure_id="structure-a",
+            processed_event_id=None,
+        )
+
+
+def test_preset_camera_is_rejected_at_the_parse_boundary():
+    """预设或工作状态快照里的坏相机在解析时报告可翻译错误。"""
+    document = json.loads(style_preset_to_json(load_default_style()))
+    document["view"]["camera"]["eye"] = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+    with pytest.raises(PresetError) as rejected:
+        parse_preset(json.dumps(document))
+
+    assert rejected.value.message_key == "camera.invalid"
+    assert rejected.value.message_params["detail"] == "camera eye vector must be non-zero"
 
 
 @pytest.mark.parametrize("rotation_text", ["45z,90x"])

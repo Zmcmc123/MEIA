@@ -87,21 +87,46 @@ class CameraState:
                     f"camera {name} must be a finite 3-vector"
                 )
             object.__setattr__(self, name, tuple(float(x) for x in vector))
+        # 无法转换为正交旋转的相机在构造阶段就拒绝，而不是等到渲染或还原。
+        self.rotation_matrix()
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "CameraState":
         if not isinstance(value, Mapping):
             raise CameraValidationError("camera must be a mapping")
-        projection_value = value.get("projection", "orthographic")
-        if isinstance(projection_value, Mapping):
-            projection_value = projection_value.get("type", "orthographic")
-        if projection_value != "orthographic":
-            raise CameraValidationError("camera projection must be orthographic")
+        projection = value.get("projection", "orthographic")
+        if isinstance(projection, Mapping):
+            projection = projection.get("type", "orthographic")
         return cls(
             eye=_vector_from_mapping(value, "eye", cls.eye),
             up=_vector_from_mapping(value, "up", cls.up),
             center=_vector_from_mapping(value, "center", cls.center),
+            projection=projection,
         )
+
+    def rotation_matrix(self) -> np.ndarray:
+        """返回适用于 ``positions @ matrix`` 的正交旋转矩阵。"""
+        eye = np.asarray(self.eye, dtype=float)
+
+        # Plotly 的 eye 是相对 center 的相机向量；平移会同时移动 eye 与 center，
+        # 视线方向只由二者之差决定，因此旋转矩阵不受平移影响。
+        view = np.asarray(self.center, dtype=float) - eye
+        if np.linalg.norm(view) <= 1e-12:
+            raise CameraValidationError("camera eye vector must be non-zero")
+        view = view / np.linalg.norm(view)
+
+        right = np.cross(view, self.up)
+        if np.linalg.norm(right) <= 1e-12:
+            raise CameraValidationError("camera up must not be parallel to view")
+        right = right / np.linalg.norm(right)
+
+        corrected_up = np.cross(right, view)
+        corrected_up = corrected_up / np.linalg.norm(corrected_up)
+        rotation = np.column_stack((right, corrected_up, -view))
+
+        if not np.isfinite(rotation).all():
+            raise CameraValidationError("camera produced an invalid rotation matrix")
+        return rotation
 
     def to_plotly_dict(self) -> dict[str, Any]:
         """返回仅含 JSON 标量的 Plotly scene.camera 字典。"""
@@ -118,34 +143,7 @@ def camera_to_rotation_matrix(
 ) -> np.ndarray:
     """把 Plotly 相机转换成适用于 ``positions @ matrix`` 的旋转矩阵。"""
     state = camera if isinstance(camera, CameraState) else CameraState.from_mapping(camera)
-    eye = np.asarray(state.eye, dtype=float)
-    up = np.asarray(state.up, dtype=float)
-
-    # Plotly 的 eye 是相对 center 的相机向量；平移会同时移动 eye 与 center，
-    # 视线方向只由二者之差决定，因此 2D 旋转矩阵不受平移影响。
-    view = np.asarray(state.center, dtype=float) - eye
-    if np.linalg.norm(view) <= 1e-12:
-        raise CameraValidationError("camera eye vector must be non-zero")
-    view /= np.linalg.norm(view)
-
-    right = np.cross(view, up)
-    if np.linalg.norm(right) <= 1e-12:
-        raise CameraValidationError("camera up must not be parallel to view")
-    right /= np.linalg.norm(right)
-
-    corrected_up = np.cross(right, view)
-    corrected_up /= np.linalg.norm(corrected_up)
-    rotation = np.column_stack((right, corrected_up, -view))
-
-    if not np.isfinite(rotation).all() or not np.allclose(
-        rotation.T @ rotation,
-        np.eye(3),
-        atol=1e-10,
-    ):
-        raise CameraValidationError("camera produced an invalid rotation matrix")
-    if not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-10):
-        raise CameraValidationError("camera rotation must be right-handed")
-    return rotation
+    return state.rotation_matrix()
 
 
 def rotation_matrix_to_camera(
