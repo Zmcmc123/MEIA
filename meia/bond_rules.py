@@ -23,6 +23,8 @@ ElementPair = Tuple[str, str]
 DEFAULT_PAIR_DISTANCE_MULTIPLIERS: Mapping[ElementPair, float] = MappingProxyType(
     {("H", "O"): 1.20}
 )
+# 标记为周期但晶胞矢量长度不超过该值（Å）的轴没有可用的周期像。
+DEGENERATE_CELL_LENGTH_ANGSTROM = 1.0e-8
 
 
 class BondRuleError(LocalizedError):
@@ -60,11 +62,73 @@ def _validate_element(symbol: str) -> str:
     return symbol
 
 
+def finite_number(
+    value: object,
+    label: str,
+    field: str,
+    *,
+    error: type[LocalizedError] = BondRuleError,
+    prefix: str = "bonds",
+) -> float:
+    """要求数值类型且有限，错误键为 ``<prefix>.value_numeric`` / ``value_finite``。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise error(
+            f"{label}必须是数值",
+            message_key=f"{prefix}.value_numeric",
+            message_params={"field": field, "value": repr(value)},
+        )
+    result = float(value)
+    if not math.isfinite(result):
+        raise error(
+            f"{label}必须是有限数值",
+            message_key=f"{prefix}.value_finite",
+            message_params={"field": field, "value": repr(value)},
+        )
+    return result
+
+
+def degenerate_pbc_axes(atoms: Atoms) -> tuple[bool, bool, bool]:
+    """标记为周期但晶胞矢量长度约为 0 的轴。"""
+    lengths = np.asarray(atoms.cell.lengths(), dtype=float)
+    return tuple(
+        bool(atoms.pbc[index]) and lengths[index] <= DEGENERATE_CELL_LENGTH_ANGSTROM
+        for index in range(3)
+    )
+
+
+def periodic_neighbor_source(atoms: Atoms) -> Atoms:
+    """返回供 ``neighbor_list`` 使用的构型，零长度周期轴按非周期处理。
+
+    原构型保持不变；仅在存在这类轴时返回屏蔽了对应 pbc 标志的副本，
+    避免零长度晶胞产生距离为 0 的虚假自镜像键。
+    """
+    degenerate = degenerate_pbc_axes(atoms)
+    if not any(degenerate):
+        return atoms
+    masked = atoms.copy()
+    masked.pbc = [bool(atoms.pbc[index]) and not degenerate[index] for index in range(3)]
+    return masked
+
+
 def normalize_element_pair(element_a: str, element_b: str) -> ElementPair:
     """把元素对规范化为与输入端点顺序无关的稳定元组。"""
     a = _validate_element(element_a)
     b = _validate_element(element_b)
     return tuple(sorted((a, b)))  # type: ignore[return-value]
+
+
+def _duplicates(items: Sequence) -> list:
+    seen: set = set()
+    repeated: set = set()
+    for item in items:
+        if item in seen:
+            repeated.add(item)
+        seen.add(item)
+    return sorted(repeated)
+
+
+def _join_pairs(pairs) -> str:
+    return ", ".join(f"{element_a}–{element_b}" for element_a, element_b in pairs)
 
 
 def default_pair_max_distance(
@@ -88,23 +152,6 @@ def default_pair_max_distance(
     )
 
 
-def _finite_number(value: object, label: str, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
-        raise BondRuleError(
-            f"{label}必须是数值",
-            message_key="bonds.value_numeric",
-            message_params={"field": field, "value": repr(value)},
-        )
-    result = float(value)
-    if not math.isfinite(result):
-        raise BondRuleError(
-            f"{label}必须是有限数值",
-            message_key="bonds.value_finite",
-            message_params={"field": field, "value": repr(value)},
-        )
-    return result
-
-
 @dataclass(frozen=True)
 class BondPairRule:
     """一种元素对的闭区间距离规则，单位为 Å。"""
@@ -118,8 +165,8 @@ class BondPairRule:
 
     def __post_init__(self) -> None:
         pair = normalize_element_pair(self.element_a, self.element_b)
-        minimum = _finite_number(self.min_distance, "最小距离", "minimum distance")
-        maximum = _finite_number(self.max_distance, "最大距离", "maximum distance")
+        minimum = finite_number(self.min_distance, "最小距离", "minimum distance")
+        maximum = finite_number(self.max_distance, "最大距离", "maximum distance")
         if minimum < 0:
             raise BondRuleError(
                 "最小距离不能小于 0 Å",
@@ -134,9 +181,20 @@ class BondPairRule:
                 message_params={"minimum": minimum, "maximum": maximum},
             )
         if not isinstance(self.enabled, bool):
-            raise BondRuleError("元素对显示开关必须是布尔值")
+            raise BondRuleError(
+                "元素对显示开关必须是布尔值",
+                message_key="bonds.pair_enabled_boolean",
+                message_params={"pair": f"{pair[0]}–{pair[1]}", "value": repr(self.enabled)},
+            )
         if not isinstance(self.participates_in_periodic_unwrap, bool):
-            raise BondRuleError("元素对周期整理开关必须是布尔值")
+            raise BondRuleError(
+                "元素对周期整理开关必须是布尔值",
+                message_key="bonds.pair_unwrap_boolean",
+                message_params={
+                    "pair": f"{pair[0]}–{pair[1]}",
+                    "value": repr(self.participates_in_periodic_unwrap),
+                },
+            )
         object.__setattr__(self, "element_a", pair[0])
         object.__setattr__(self, "element_b", pair[1])
         object.__setattr__(self, "min_distance", minimum)
@@ -159,15 +217,27 @@ class AtomBondOverride:
 
     def __post_init__(self) -> None:
         if isinstance(self.atom_index, bool) or not isinstance(self.atom_index, int):
-            raise BondRuleError("具体原子索引必须是整数")
+            raise BondRuleError(
+                "具体原子索引必须是整数",
+                message_key="bonds.override_index_integer",
+                message_params={"value": repr(self.atom_index)},
+            )
         if self.atom_index < 0:
-            raise BondRuleError("具体原子索引不能小于 0")
+            raise BondRuleError(
+                "具体原子索引不能小于 0",
+                message_key="bonds.override_index_nonnegative",
+                message_params={"value": self.atom_index},
+            )
         _validate_element(self.atom_symbol)
         pair = normalize_element_pair(self.element_a, self.element_b)
         try:
             visibility = OverrideVisibility(self.visibility)
         except ValueError as exc:
-            raise BondRuleError(f"非法原子例外状态：{self.visibility!r}") from exc
+            raise BondRuleError(
+                f"非法原子例外状态：{self.visibility!r}",
+                message_key="bonds.override_visibility",
+                message_params={"value": repr(self.visibility)},
+            ) from exc
         object.__setattr__(self, "element_a", pair[0])
         object.__setattr__(self, "element_b", pair[1])
         object.__setattr__(self, "visibility", visibility)
@@ -186,8 +256,8 @@ class BondStyle:
     stroke_color: str = DEFAULT_STROKE_COLOR
 
     def __post_init__(self) -> None:
-        width = _finite_number(self.width_ratio, "键宽比例", "bond width ratio")
-        stroke = _finite_number(self.stroke_width, "键描边粗细", "bond outline width")
+        width = finite_number(self.width_ratio, "键宽比例", "bond width ratio")
+        stroke = finite_number(self.stroke_width, "键描边粗细", "bond outline width")
         if width <= 0:
             raise BondRuleError(
                 "键宽比例必须大于 0",
@@ -218,7 +288,7 @@ class BondStrokeStyle:
     stroke_color: str = DEFAULT_STROKE_COLOR
 
     def __post_init__(self) -> None:
-        stroke = _finite_number(self.stroke_width, "键描边粗细", "bond outline width")
+        stroke = finite_number(self.stroke_width, "键描边粗细", "bond outline width")
         if stroke < 0:
             raise BondRuleError(
                 "键描边粗细不能小于 0",
@@ -245,18 +315,41 @@ class BondSettings:
 
     def __post_init__(self) -> None:
         if not isinstance(self.draw_bonds, bool):
-            raise BondRuleError("化学键总开关必须是布尔值")
+            raise BondRuleError(
+                "化学键总开关必须是布尔值",
+                message_key="bonds.draw_boolean",
+                message_params={"value": repr(self.draw_bonds)},
+            )
         rules = tuple(self.pair_rules)
         overrides = tuple(self.atom_overrides)
         rule_pairs = [rule.pair for rule in rules]
-        if len(rule_pairs) != len(set(rule_pairs)):
-            raise BondRuleError("元素对规则重复")
+        duplicate_pairs = _duplicates(rule_pairs)
+        if duplicate_pairs:
+            raise BondRuleError(
+                f"元素对规则重复：{duplicate_pairs}",
+                message_key="bonds.duplicate_pair",
+                message_params={"pairs": _join_pairs(duplicate_pairs)},
+            )
         override_keys = [(item.atom_index, item.pair) for item in overrides]
-        if len(override_keys) != len(set(override_keys)):
-            raise BondRuleError("具体原子例外规则重复")
+        duplicate_overrides = _duplicates(override_keys)
+        if duplicate_overrides:
+            raise BondRuleError(
+                f"具体原子例外规则重复：{duplicate_overrides}",
+                message_key="bonds.duplicate_override",
+                message_params={
+                    "overrides": ", ".join(
+                        f"#{index + 1} {element_a}–{element_b}"
+                        for index, (element_a, element_b) in duplicate_overrides
+                    )
+                },
+            )
         missing_pairs = sorted({item.pair for item in overrides} - set(rule_pairs))
         if missing_pairs:
-            raise BondRuleError(f"具体原子例外缺少对应元素对规则：{missing_pairs}")
+            raise BondRuleError(
+                f"具体原子例外缺少对应元素对规则：{missing_pairs}",
+                message_key="bonds.override_missing_pair",
+                message_params={"pairs": _join_pairs(missing_pairs)},
+            )
         object.__setattr__(self, "pair_rules", rules)
         object.__setattr__(self, "atom_overrides", overrides)
 
@@ -284,23 +377,41 @@ class BondResolution:
     match_counts: Mapping[ElementPair, int]
 
 
-def validate_bond_settings(atoms: Atoms, settings: BondSettings) -> None:
-    """校验具体原子例外与当前构型一致。"""
-    symbols = atoms.get_chemical_symbols()
+def validate_bond_settings(
+    atoms: Atoms,
+    settings: BondSettings,
+    symbols: Sequence[str] | None = None,
+) -> None:
+    """校验具体原子例外与当前构型一致；``symbols`` 可复用已取得的元素列表。"""
+    symbols = atoms.get_chemical_symbols() if symbols is None else symbols
     for override in settings.atom_overrides:
         if override.atom_index >= len(atoms):
             raise BondRuleError(
-                f"具体原子索引越界：{override.atom_index}，当前共 {len(atoms)} 个原子"
+                f"具体原子索引越界：{override.atom_index}，当前共 {len(atoms)} 个原子",
+                message_key="bonds.override_index_out_of_range",
+                message_params={"index": override.atom_index + 1, "count": len(atoms)},
             )
         actual = symbols[override.atom_index]
         if actual != override.atom_symbol:
             raise BondRuleError(
                 f"具体原子元素不一致：索引 {override.atom_index} "
-                f"应为 {actual}，规则中为 {override.atom_symbol}"
+                f"应为 {actual}，规则中为 {override.atom_symbol}",
+                message_key="bonds.override_element_mismatch",
+                message_params={
+                    "index": override.atom_index + 1,
+                    "actual": actual,
+                    "expected": override.atom_symbol,
+                },
             )
         if actual not in override.pair:
             raise BondRuleError(
-                f"具体原子 {actual} 不属于元素对 {override.pair[0]}–{override.pair[1]}"
+                f"具体原子 {actual} 不属于元素对 {override.pair[0]}–{override.pair[1]}",
+                message_key="bonds.override_element_not_in_pair",
+                message_params={
+                    "index": override.atom_index + 1,
+                    "element": actual,
+                    "pair": _join_pairs([override.pair]),
+                },
             )
 
 
@@ -311,13 +422,17 @@ def initialize_bond_settings(
     long_distance_threshold_angstrom: float = 2.0,
 ) -> BondSettings:
     """按元素对默认阈值，仅为当前实际匹配的类型建立规则。"""
-    threshold = _finite_number(
+    threshold = finite_number(
         long_distance_threshold_angstrom,
         "长距离键默认阈值",
         "long-distance bond threshold",
     )
     if threshold <= 0:
-        raise BondRuleError("长距离键默认阈值必须大于 0 Å")
+        raise BondRuleError(
+            "长距离键默认阈值必须大于 0 Å",
+            message_key="bonds.threshold_positive",
+            message_params={"value": threshold},
+        )
     allowed = config.get_effective_allowed_pairs()
     symbols = atoms.get_chemical_symbols()
     present = set(symbols)
@@ -398,7 +513,8 @@ def _offset_suffix(offset: Tuple[int, int, int]) -> str:
 
 def resolve_bonds(atoms: Atoms, settings: BondSettings) -> BondResolution:
     """按元素对距离与具体原子例外解析当前构型中的化学键。"""
-    validate_bond_settings(atoms, settings)
+    symbols = atoms.get_chemical_symbols()
+    validate_bond_settings(atoms, settings, symbols)
     rules_by_pair = {rule.pair: rule for rule in settings.pair_rules}
     if len(atoms) == 0 or not rules_by_pair:
         return BondResolution((), (), MappingProxyType({}))
@@ -410,11 +526,10 @@ def resolve_bonds(atoms: Atoms, settings: BondSettings) -> BondResolution:
     cutoff = float(np.nextafter(maximum, math.inf))
     first, second, distances, offsets = neighbor_list(
         "ijdS",
-        atoms,
+        periodic_neighbor_source(atoms),
         cutoff=cutoff,
         self_interaction=False,
     )
-    symbols = atoms.get_chemical_symbols()
     overrides = {
         (override.atom_index, override.pair): override.visibility
         for override in settings.atom_overrides

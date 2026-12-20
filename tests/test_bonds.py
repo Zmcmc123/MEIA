@@ -17,6 +17,7 @@ from meia.bond_rules import (
 )
 from meia.config import RenderConfig
 from meia.geometry import clip_bond_to_spheres, compute_bond_geometries
+from meia.i18n import I18n, Locale
 from meia.periodic_display import BondDisplayInstance
 
 
@@ -148,6 +149,61 @@ def test_atom_override_symbol_must_match_structure():
 
     with pytest.raises(BondRuleError, match="元素不一致"):
         resolve_bonds(atoms, settings)
+
+
+@pytest.mark.parametrize(
+    ("action", "message_key", "message_params"),
+    [
+        (lambda: BondSettings(draw_bonds=1), "bonds.draw_boolean", {"value": "1"}),
+        (
+            lambda: BondSettings(pair_rules=(BondPairRule("Ca", "O", 2.1, 2.8),) * 2),
+            "bonds.duplicate_pair",
+            {"pairs": "Ca–O"},
+        ),
+        (
+            lambda: resolve_bonds(
+                Atoms("CaO", positions=[[0.0, 0.0, 0.0], [2.3, 0.0, 0.0]]),
+                BondSettings(
+                    pair_rules=(BondPairRule("Ca", "O", 2.1, 2.8),),
+                    atom_overrides=(AtomBondOverride(2, "O", "Ca", "O", OverrideVisibility.HIDE),),
+                ),
+            ),
+            "bonds.override_index_out_of_range",
+            {"index": 3, "count": 2},
+        ),
+        (
+            lambda: initialize_bond_settings(
+                Atoms("CaO", positions=[[0.0, 0.0, 0.0], [2.3, 0.0, 0.0]]),
+                RenderConfig(),
+                long_distance_threshold_angstrom=0,
+            ),
+            "bonds.threshold_positive",
+            {"value": 0.0},
+        ),
+    ],
+)
+def test_bond_rule_errors_carry_translation_keys_and_parameters(
+    action, message_key, message_params
+):
+    """缺少翻译键和参数的校验在界面上只会显示“化学键设置无效。”。"""
+    with pytest.raises(BondRuleError) as captured:
+        action()
+    assert captured.value.message_key == message_key
+    assert captured.value.message_params == message_params
+    assert "{" not in I18n(Locale.EN).error_text(captured.value, "bonds.invalid_setting")
+
+
+def test_zero_length_periodic_axis_never_bonds_to_its_own_image():
+    atoms = Atoms(
+        "H2", positions=[[0.0, 0.0, 0.0], [0.9, 0.0, 0.0]], cell=[5.0, 0.0, 5.0], pbc=True
+    )
+
+    resolution = resolve_bonds(
+        atoms, BondSettings(pair_rules=(BondPairRule("H", "H", 0.0, 1.0),))
+    )
+
+    assert [(bond.i, bond.j, bond.offset) for bond in resolution.matched] == [(0, 1, (0, 0, 0))]
+    assert atoms.pbc.all()
 
 
 def test_default_settings_only_keep_pairs_matched_in_the_structure():
