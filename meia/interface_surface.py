@@ -9,6 +9,16 @@ from matplotlib.tri import Triangulation
 
 from .i18n import LocalizedError
 
+# 水识别使用的 O–H、O–C 共价距离上限（Å）。
+WATER_OXYGEN_HYDROGEN_MAX_DISTANCE = 1.25
+WATER_OXYGEN_CARBON_MAX_DISTANCE = 1.55
+# outer 分组的原子到参考密度面的最大距离（Å）。
+OUTER_SURFACE_TOLERANCE = 2.2
+# 穿点曲面只描述单层界面：站点高度之间出现超过该值（Å）的空隙即视为多层。
+FIT_LAYER_GAP = 2.0
+# 插值高度允许超出站点 z 范围的余量（Å），超出视为数值不稳定的假曲面。
+FIT_HEIGHT_MARGIN = 5.0
+
 
 def _error(key):
     return LocalizedError(key, message_key="surface." + key)
@@ -63,7 +73,14 @@ class InterfaceSurface(SurfaceMesh):
 
 
 def _water_indices(atoms):
-    i, j, distance = neighbor_list("ijd", atoms, {("O", "H"): 1.25, ("O", "C"): 1.55})
+    i, j, distance = neighbor_list(
+        "ijd",
+        atoms,
+        {
+            ("O", "H"): WATER_OXYGEN_HYDROGEN_MAX_DISTANCE,
+            ("O", "C"): WATER_OXYGEN_CARBON_MAX_DISTANCE,
+        },
+    )
     numbers = atoms.numbers
     oh = np.flatnonzero((numbers[i] == 1) & (numbers[j] == 8))
     ordered = oh[np.lexsort((j[oh], distance[oh], i[oh]))]
@@ -145,6 +162,9 @@ def _kernel(x, y, sites, lengths, length):
 
 
 def _fit(sites, lengths, length):
+    # Sites from several liquid layers cannot describe a single interface height.
+    if np.diff(np.sort(sites[:, 2])).max(initial=0.0) > FIT_LAYER_GAP:
+        raise _error("multilayer")
     # Duplicate horizontal coordinates at different heights are not a height field.
     xy, first, inverse = np.unique(sites[:, :2].round(8), axis=0, return_index=True, return_inverse=True)
     if np.any(np.abs(sites[:, 2]-sites[first[inverse], 2]) > 1e-6):
@@ -168,7 +188,11 @@ def _fit(sites, lengths, length):
     for j, v in enumerate(y):
         h[j] = mean + _kernel(x, np.full_like(x, v), sites, lengths, length) @ weights
     residual = np.abs(h[np.searchsorted(y, sites[:, 1]), np.searchsorted(x, sites[:, 0])] - sites[:, 2]).max()
-    if not np.isfinite(h).all() or residual > 1e-5:
+    # Interpolating through the sites alone is not enough: a runaway surface can
+    # still pass through them, so heights must stay near the site range.
+    if (not np.isfinite(h).all() or residual > 1e-5
+            or h.min() < sites[:, 2].min() - FIT_HEIGHT_MARGIN
+            or h.max() > sites[:, 2].max() + FIT_HEIGHT_MARGIN):
         raise _error("unstable")
     return x, y, h, float(residual)
 
@@ -192,7 +216,7 @@ def build_surface(atoms, settings):
         points[:, 2], top = _unwrap_heights(points[:, 2], lengths[2])
     if settings.group == "outer":
         reference = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold)
-        outer = np.abs(points[:, 2] - _sample_height(*reference, points)) <= 2.2
+        outer = np.abs(points[:, 2] - _sample_height(*reference, points)) <= OUTER_SURFACE_TOLERANCE
         indices, points = indices[outer], points[outer]
         if not len(points):
             raise _error("empty")

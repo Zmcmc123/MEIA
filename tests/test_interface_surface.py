@@ -10,7 +10,7 @@ import pytest
 from ase import Atoms
 
 from meia.export import export_figure
-from meia.i18n import I18n, LocalizedError
+from meia.i18n import I18n, Locale, LocalizedError
 from meia.interface_surface import SurfaceSettings, _grid_mesh, _simplified_mesh, build_surface
 from meia.presets import PresetError, load_default_style, parse_preset, workspace_snapshot_to_json
 from meia.preview import PreviewKey
@@ -69,6 +69,16 @@ def test_invalid_geometry_and_disabled_nonperiodic_structure():
     assert build_surface(atoms, SurfaceSettings()) is None
     with pytest.raises(LocalizedError, match="cell"):
         build_surface(atoms, settings)
+
+
+def test_fit_rejects_multilayer_water_and_points_to_outer_group():
+    """多层水做穿点只会得到离谱的假曲面：直接拒绝并提示改用 outer。"""
+    with pytest.raises(LocalizedError) as captured:
+        build_surface(slab(), SurfaceSettings(enabled=True, mode="fit", group="water"))
+    assert captured.value.message_key == "surface.multilayer"
+    assert "Surface water oxygens" in I18n(Locale.EN).error_text(
+        captured.value, "surface.failed"
+    )
 
 
 def test_roundtrip_preview_key_and_shared_mesh_export():

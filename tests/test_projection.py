@@ -190,3 +190,38 @@ def test_rotation_matrix_input_matches_the_equivalent_rotation_string(sample_ato
 
     assert np.abs(reference.positions_2d - projected.positions_2d).max() < 1e-10
     assert projected.width == reference.width and projected.height == reference.height
+
+
+def test_zero_cell_draws_no_cell_lines_and_ignores_the_origin():
+    """无晶胞构型不生成零长度线段，包围盒也不再把原点算进去。"""
+    atoms = Atoms("O2", positions=[[5.0, 5.0, 0.0], [6.0, 5.0, 0.0]])
+
+    projection = project_atoms(atoms, RenderConfig(show_unit_cell=2))
+
+    assert projection.cell_lines_2d is None
+    np.testing.assert_allclose(
+        projection.positions_2d.mean(axis=0),
+        [projection.width / 2, projection.height / 2],
+        atol=1e-9,
+    )
+
+
+def test_cell_lines_follow_celldisp_like_cell_vertices():
+    atoms = Atoms("H", positions=[[0.5, 0.5, 0.5]], cell=[2.0] * 3, pbc=True)
+    atoms.set_celldisp([5.0, 0.0, 0.0])
+    projection = project_atoms(atoms, RenderConfig(show_unit_cell=2))
+    lines = projection.cell_lines_2d["positions"]
+
+    corners = (
+        np.array([[i, j, k] for i in (0, 2) for j in (0, 2) for k in (0, 2)])
+        + [5.0, 0.0, 0.0]
+    )
+    corners_2d = (
+        (corners @ projection.rotation_matrix)[:, :2] * projection.scale
+        - projection.offset[:2]
+    )
+    np.testing.assert_allclose(
+        [lines[:, 0].min(), lines[:, 0].max(), lines[:, 1].min(), lines[:, 1].max()],
+        [corners_2d[:, 0].min(), corners_2d[:, 0].max(),
+         corners_2d[:, 1].min(), corners_2d[:, 1].max()],
+    )

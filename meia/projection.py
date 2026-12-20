@@ -18,6 +18,7 @@ import numpy as np
 from ase import Atoms
 from ase.utils import rotate
 
+from .bond_rules import DEGENERATE_CELL_LENGTH_ANGSTROM
 from .config import RenderConfig
 from .periodic_display import (
     AtomInstanceKey,
@@ -158,20 +159,17 @@ def project_periodic_display(
 
     if show_unit_cell > 0:
         cell_lines, cell_T, cell_D, cell_vertices_3d = _cell_to_lines(
-            cell,
-            disp,
-            show_unit_cell,
-            radii,
-            positions_3d,
+            cell, disp, radii, positions_3d
         )
     else:
         cell_lines = np.empty((0, 3))
         cell_T = None
         cell_D = None
         cell_vertices_3d = None
+    # A zero cell yields no segments and must not enter the bounding box.
+    nlines = len(cell_lines)
 
     # ── 4. 合并原子和晶胞线段，统一旋转 ──────────────────────
-    nlines = len(cell_lines)
     all_positions = np.empty((natoms + nlines, 3))
     all_positions[:natoms] = positions_3d
     all_positions[natoms:] = cell_lines
@@ -263,20 +261,20 @@ def project_periodic_display(
     )
 
 
-def _cell_to_lines(cell, disp, show_unit_cell, radii, R):
-    """将晶胞边离散为线段（借鉴 ASE cell_to_lines）。
+def _cell_to_lines(cell, disp, radii, R):
+    """将晶胞边离散为线段（借鉴 ASE cell_to_lines），与顶点统一平移 disp。
 
+    零长度晶胞矢量不产生线段；整个晶胞为零时返回 (空数组, None, None, None)。
     返回 (positions, T, D, cell_vertices_3d)
     """
-    from math import sqrt
-
-    nlines = 0
-    nsegments = []
-    for c in range(3):
-        d = sqrt((cell[c] ** 2).sum())
-        n = max(2, int(d / 0.3))
-        nsegments.append(n)
-        nlines += 4 * n
+    cell = np.asarray(cell, dtype=float)
+    nsegments = [
+        0 if length <= DEGENERATE_CELL_LENGTH_ANGSTROM else max(2, int(length / 0.3))
+        for length in np.sqrt((cell**2).sum(axis=1))
+    ]
+    nlines = 4 * sum(nsegments)
+    if nlines == 0:
+        return np.empty((0, 3)), None, None, None
 
     positions = np.empty((nlines, 3))
     T = np.empty(nlines, int)
@@ -285,13 +283,15 @@ def _cell_to_lines(cell, disp, show_unit_cell, radii, R):
     n1 = 0
     for c in range(3):
         n = nsegments[c]
+        if n == 0:
+            continue
         dd = cell[c] / (4 * n - 2)
         D[c] = dd
         P = np.arange(1, 4 * n + 1, 4)[:, None] * dd
         T[n1:] = c
         for i, j in [(0, 0), (0, 1), (1, 0), (1, 1)]:
             n2 = n1 + n
-            positions[n1:n2] = P + i * cell[c - 2] + j * cell[c - 1]
+            positions[n1:n2] = P + i * cell[c - 2] + j * cell[c - 1] + disp
             n1 = n2
 
     # 隐藏被原子完全覆盖的晶胞线段
