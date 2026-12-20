@@ -39,6 +39,7 @@ from meia.periodic_display import CellPeriodicSettings, PeriodicDisplayDiagnosti
 from meia.presets import PresetError, load_default_style, style_preset_to_json, workspace_snapshot_to_json
 from meia.preview import PreviewArtifact, PreviewKey
 from meia.sidebar import VISUAL_STATE_KEY
+from meia.view_state import CameraState
 from meia.state import VisualizationState
 from meia.workspace import ActiveWorkspace, build_style_preset, build_workspace_snapshot, stage_snapshot
 
@@ -363,6 +364,72 @@ def test_app_reset_clears_browser_rehydrated_selection_draft():
             revision,
         )
     ] == ""
+
+
+def _viewer_event(app, active, **fields):
+    """按当前组件修订伪造一个浏览器回传的 3D 组件事件。"""
+    revision = (
+        f"{active.structure_id}:{app.session_state['meia_view_revision']}"
+        f":sel{app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY]}"
+    )
+    return {"event_id": "evt-1", "structure_id": active.structure_id, "view_revision": revision, **fields}
+
+
+def _selected(app):
+    return app.session_state[VISUAL_STATE_KEY].atom_selection.selected_atom_indices
+
+
+def test_reset_invalidates_the_lingering_3d_selection_event():
+    """一键还原后，浏览器里仍滞留的旧框选事件不得被立即重放。"""
+    active = ActiveWorkspace.from_upload(
+        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
+        "fixture.xyz",
+    )
+    app = _app_test(str(APP_PATH))
+    app.session_state[ACTIVE_WORKSPACE_KEY] = active
+    app.run(timeout=30)
+    stale = _viewer_event(app, active, event_type="select_atoms", atom_indices=[1])
+    app.session_state["meia_3d_viewer"] = stale
+    app.run(timeout=30)
+    assert _selected(app) == (1,)
+
+    app.button(key="meia_reset_visual_modules").click()
+    app.run(timeout=30)
+    assert _selected(app) == ()
+    # 浏览器仍保留旧事件的值；再次运行也不得重新应用它。
+    app.session_state["meia_3d_viewer"] = stale
+    app.run(timeout=30)
+    assert not app.exception
+    assert _selected(app) == ()
+
+
+def test_applied_preset_view_survives_the_lingering_camera_event():
+    """应用风格预设后，滞留的旧“应用视角”事件不得覆盖预设视角。"""
+    active = ActiveWorkspace.from_upload(
+        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
+        "fixture.xyz",
+    )
+    app = _app_test(str(APP_PATH))
+    app.session_state[ACTIVE_WORKSPACE_KEY] = active
+    app.run(timeout=30)
+    stale = _viewer_event(
+        app, active, event_type="apply_camera", camera=CameraState(eye=(0.0, 2.0, 0.0)).to_plotly_dict()
+    )
+    app.session_state["meia_3d_viewer"] = stale
+    app.run(timeout=30)
+    assert app.session_state["meia_applied_camera"] == CameraState(eye=(0.0, 2.0, 0.0))
+
+    # 等价于导入一份视角不同的风格预设后的会话状态。
+    preset_camera = CameraState(eye=(1.0, 1.0, 0.0))
+    state = app.session_state[VISUAL_STATE_KEY]
+    app.session_state[VISUAL_STATE_KEY] = replace(
+        state, style=replace(state.style, view=replace(state.style.view, camera=preset_camera))
+    )
+    app.session_state["meia_3d_viewer"] = stale
+    app.run(timeout=30)
+
+    assert not app.exception
+    assert app.session_state["meia_applied_camera"] == preset_camera
 
 
 def test_english_interface_renders_without_chinese_text():

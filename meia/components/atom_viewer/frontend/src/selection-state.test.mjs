@@ -115,16 +115,21 @@ test("Plotly camera matrices project atom trace centers into overlay pixels", ()
 
 test("batch confirmation event carries the complete canonical index set", () => {
   assert.deepEqual(
-    makeAtomSelectionBatchEvent("structure-a", [3, 1, 3], "event-2"),
+    makeAtomSelectionBatchEvent("structure-a", [3, 1, 3], "event-2", "structure-a:r1"),
     {
       event_type: "select_atoms",
       event_id: "event-2",
       structure_id: "structure-a",
+      view_revision: "structure-a:r1",
       atom_indices: [1, 3],
     },
   )
   assert.throws(
-    () => makeAtomSelectionBatchEvent("structure-a", [false], "event-2"),
+    () => makeAtomSelectionBatchEvent("structure-a", [1], "event-2", null),
+    /viewRevision/,
+  )
+  assert.throws(
+    () => makeAtomSelectionBatchEvent("structure-a", [false], "event-2", "structure-a:r1"),
     /atom index/,
   )
 })

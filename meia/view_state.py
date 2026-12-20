@@ -220,6 +220,7 @@ class ApplyCameraEvent:
 
     event_id: str
     structure_id: str
+    view_revision: str
     camera: CameraState
 
 
@@ -229,7 +230,15 @@ class AtomSelectionBatchEvent:
 
     event_id: str
     structure_id: str
+    view_revision: str
     atom_indices: tuple[int, ...]
+
+
+def _identity_string(value: object, name: str) -> str:
+    """事件身份字段必须是非空字符串；否则属于格式错误而非迟到事件。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ViewerEventError(f"viewer {name} must be a non-empty string")
+    return value
 
 
 @dataclass(frozen=True)
@@ -296,12 +305,9 @@ def parse_apply_camera_event(value: object) -> ApplyCameraEvent | None:
     if not isinstance(value, Mapping) or value.get("event_type") != "apply_camera":
         raise ViewerEventError("unsupported viewer event")
 
-    event_id = value.get("event_id")
-    structure_id = value.get("structure_id")
-    if not isinstance(event_id, str) or not event_id.strip():
-        raise ViewerEventError("viewer event_id must be a non-empty string")
-    if not isinstance(structure_id, str) or not structure_id.strip():
-        raise ViewerEventError("viewer structure_id must be a non-empty string")
+    event_id = _identity_string(value.get("event_id"), "event_id")
+    structure_id = _identity_string(value.get("structure_id"), "structure_id")
+    view_revision = _identity_string(value.get("view_revision"), "view_revision")
 
     try:
         raw_camera = value["camera"]
@@ -311,6 +317,7 @@ def parse_apply_camera_event(value: object) -> ApplyCameraEvent | None:
     return ApplyCameraEvent(
         event_id=event_id,
         structure_id=structure_id,
+        view_revision=view_revision,
         camera=camera,
     )
 
@@ -324,13 +331,10 @@ def parse_atom_selection_batch_event(
     if not isinstance(value, Mapping) or value.get("event_type") != "select_atoms":
         raise ViewerEventError("unsupported viewer event")
 
-    event_id = value.get("event_id")
-    structure_id = value.get("structure_id")
+    event_id = _identity_string(value.get("event_id"), "event_id")
+    structure_id = _identity_string(value.get("structure_id"), "structure_id")
+    view_revision = _identity_string(value.get("view_revision"), "view_revision")
     raw_indices = value.get("atom_indices")
-    if not isinstance(event_id, str) or not event_id.strip():
-        raise ViewerEventError("viewer event_id must be a non-empty string")
-    if not isinstance(structure_id, str) or not structure_id.strip():
-        raise ViewerEventError("viewer structure_id must be a non-empty string")
     if not isinstance(raw_indices, list) or any(
         isinstance(index, bool) or not isinstance(index, int) or index < 0
         for index in raw_indices
@@ -344,7 +348,21 @@ def parse_atom_selection_batch_event(
     return AtomSelectionBatchEvent(
         event_id=event_id,
         structure_id=structure_id,
+        view_revision=view_revision,
         atom_indices=indices,
+    )
+
+
+def _belongs_to_current_render(event, current_structure_id, component_revision) -> bool:
+    """事件必须属于当前构型，且由前端在收到当前组件修订后的渲染中发出。
+
+    Streamlit 会一直返回组件最后一次 setComponentValue 的值：组件参数
+    （还原、应用预设或快照）变化后的首轮 rerun 里，旧事件仍然滞留；
+    这类可预期的迟到事件静默丢弃，格式错误仍由解析层报告。
+    """
+    return (
+        event.structure_id == current_structure_id
+        and event.view_revision == component_revision
     )
 
 
@@ -352,17 +370,14 @@ def accept_apply_camera_event(
     value: object,
     *,
     current_structure_id: str,
+    component_revision: str,
     processed_event_id: str | None,
 ) -> AcceptedCameraEvent | None:
-    """校验结构与事件 ID，并生成唯一一次的已接受相机更新。
-
-    Streamlit 在组件参数变化后的首轮 rerun 仍可能返回上一构型的值；
-    这种可预期的迟到事件应静默丢弃，格式错误仍由解析层报告。
-    """
+    """校验结构、组件修订与事件 ID，并生成唯一一次的已接受相机更新。"""
     event = parse_apply_camera_event(value)
     if event is None or event.event_id == processed_event_id:
         return None
-    if event.structure_id != current_structure_id:
+    if not _belongs_to_current_render(event, current_structure_id, component_revision):
         return None
 
     return AcceptedCameraEvent(
@@ -376,14 +391,15 @@ def accept_atom_selection_batch_event(
     value: object,
     *,
     current_structure_id: str,
+    component_revision: str,
     processed_event_id: str | None,
     atom_count: int,
 ) -> AtomSelectionBatchEvent | None:
-    """接受一次属于当前构型且尚未处理的完整多选集合。"""
+    """接受一次属于当前构型、当前组件修订且尚未处理的完整多选集合。"""
     event = parse_atom_selection_batch_event(value)
     if event is None or event.event_id == processed_event_id:
         return None
-    if event.structure_id != current_structure_id:
+    if not _belongs_to_current_render(event, current_structure_id, component_revision):
         return None
     if any(index >= atom_count for index in event.atom_indices):
         raise ViewerEventError("viewer atom_indices contain an out-of-range index")

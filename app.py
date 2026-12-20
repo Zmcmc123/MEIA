@@ -258,12 +258,17 @@ def _consume_reset_widget_reinitialize(session_state) -> bool:
     return True
 
 
+def _selection_draft_revision(session_state) -> int:
+    revision = session_state.get(ATOM_SELECTION_DRAFT_REVISION_KEY, 0)
+    return revision if isinstance(revision, int) and revision >= 0 else 0
+
+
 def _advance_atom_selection_draft_revision(session_state) -> int:
-    """切换选择表单控件身份，避免浏览器恢复已经作废的旧草稿。"""
-    previous = session_state.get(ATOM_SELECTION_DRAFT_REVISION_KEY, 0)
-    if not isinstance(previous, int) or previous < 0:
-        previous = 0
-    revision = previous + 1
+    """切换选择表单控件身份，避免浏览器恢复已经作废的旧草稿。
+
+    该修订同时进入 3D 组件修订，使浏览器里滞留的旧选择事件随之失效。
+    """
+    revision = _selection_draft_revision(session_state) + 1
     session_state[ATOM_SELECTION_DRAFT_REVISION_KEY] = revision
     return revision
 
@@ -809,16 +814,22 @@ def _apply_viewer_event(
     active,
     visual_state,
     applied_view,
+    component_revision: str,
     i18n: I18n | None = None,
 ) -> None:
+    """只接受属于当前组件修订的事件；其余滞留值由校验层静默丢弃。"""
     i18n = i18n or I18n(Locale.ZH_CN)
     if not isinstance(raw_event, dict):
         return
+    identity = {
+        "current_structure_id": active.structure_id,
+        "component_revision": component_revision,
+    }
     try:
         if raw_event.get("event_type") == "select_atoms":
             selection = accept_atom_selection_batch_event(
                 raw_event,
-                current_structure_id=active.structure_id,
+                **identity,
                 processed_event_id=st.session_state.get(
                     "meia_processed_selection_event_id"
                 ),
@@ -841,7 +852,7 @@ def _apply_viewer_event(
 
         accepted_camera = accept_apply_camera_event(
             raw_event,
-            current_structure_id=active.structure_id,
+            **identity,
             processed_event_id=applied_view.event_id,
         )
         if accepted_camera is None:
@@ -889,15 +900,11 @@ def main() -> None:
     pending_selection = st.session_state.pop(
         "meia_pending_atom_selection_indices", None
     )
+    selection_revision = _selection_draft_revision(st.session_state)
     if pending_selection is not None:
-        revision = st.session_state.get(ATOM_SELECTION_DRAFT_REVISION_KEY, 0)
-        if not isinstance(revision, int) or revision < 0:
-            revision = 0
-        selection_widget_key = atom_selection_draft_widget_key(
-            "meia_atom_selection_indices",
-            revision,
-        )
-        st.session_state[selection_widget_key] = list(pending_selection)
+        st.session_state[
+            atom_selection_draft_widget_key("meia_atom_selection_indices", selection_revision)
+        ] = list(pending_selection)
 
     _render_main_title(i18n)
     st.caption(i18n.text("app.subtitle"))
@@ -992,7 +999,11 @@ def main() -> None:
     ):
         st.caption(i18n.text("structure.no_visible_atoms"))
     applied_view = _initialize_applied_view(active.structure_id, visual_state)
-    component_revision = f"{active.structure_id}:{applied_view.view_revision}"
+    # 组件修订同时覆盖视角与选择草稿代次：任何一次重置都会让浏览器里
+    # 滞留的旧相机/选择事件因修订不符而被丢弃。
+    component_revision = (
+        f"{active.structure_id}:{applied_view.view_revision}:sel{selection_revision}"
+    )
     selected_indices = visual_state.atom_selection.selected_atom_indices
     output_config = replace(
         render_context.config,
@@ -1034,7 +1045,7 @@ def main() -> None:
         extreme_3d_interaction=complexity.extreme_3d_interaction,
         key="meia_3d_viewer",
     )
-    _apply_viewer_event(raw_event, active, visual_state, applied_view, i18n)
+    _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n)
 
     st.subheader(i18n.text("preview.title"))
     current_preview_key = PreviewKey.build(

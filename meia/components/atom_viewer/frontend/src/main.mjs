@@ -714,6 +714,7 @@ confirmSelectionButton.addEventListener("click", () => {
     structureId,
     draftSelectedIndices,
     nextEventId(),
+    viewRevision,
   ))
 })
 
@@ -832,6 +833,7 @@ button.addEventListener("click", () => {
     structureId,
     nextEventId(),
     draftCamera,
+    viewRevision,
   ))
 })
 

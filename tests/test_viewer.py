@@ -48,12 +48,20 @@ from meia.view_state import (
 )
 
 
-def valid_event(structure_id="structure-a", event_id="event-1"):
+CURRENT_REVISION = "structure-a:state:r0"
+
+
+def valid_event(
+    structure_id="structure-a",
+    event_id="event-1",
+    view_revision=CURRENT_REVISION,
+):
     """返回包含全部协议字段的有效 apply_camera 事件。"""
     return {
         "event_type": "apply_camera",
         "event_id": event_id,
         "structure_id": structure_id,
+        "view_revision": view_revision,
         "camera": {
             "eye": {"x": 1.0, "y": 1.0, "z": 1.0},
             "up": {"x": 0.0, "y": 0.0, "z": 1.0},
@@ -67,12 +75,14 @@ def valid_batch_selection_event(
     structure_id="structure-a",
     event_id="selection-batch-1",
     atom_indices=None,
+    view_revision=CURRENT_REVISION,
 ):
     """返回一个完整的 select_atoms 批量确认事件。"""
     return {
         "event_type": "select_atoms",
         "event_id": event_id,
         "structure_id": structure_id,
+        "view_revision": view_revision,
         "atom_indices": [0, 2] if atom_indices is None else atom_indices,
     }
 
@@ -173,6 +183,7 @@ def test_degenerate_camera_is_rejected_before_rendering(camera):
         accept_apply_camera_event(
             {**valid_event(), "camera": camera},
             current_structure_id="structure-a",
+            component_revision=CURRENT_REVISION,
             processed_event_id=None,
         )
 
@@ -215,15 +226,39 @@ def test_apply_camera_events_are_typed_deduplicated_and_structure_bound():
     assert parse_apply_camera_event(None) is None
 
     accepted = accept_apply_camera_event(
-        valid_event(), current_structure_id="structure-a", processed_event_id=None
+        valid_event(),
+        current_structure_id="structure-a",
+        component_revision=CURRENT_REVISION,
+        processed_event_id=None,
     )
     assert np.allclose(accepted.rotation_matrix, camera_to_rotation_matrix(accepted.camera))
     assert accept_apply_camera_event(
-        valid_event(), current_structure_id="structure-a", processed_event_id="event-1"
+        valid_event(),
+        current_structure_id="structure-a",
+        component_revision=CURRENT_REVISION,
+        processed_event_id="event-1",
     ) is None
     assert accept_apply_camera_event(
-        valid_event(structure_id="old"), current_structure_id="new", processed_event_id=None
+        valid_event(structure_id="old"),
+        current_structure_id="new",
+        component_revision=CURRENT_REVISION,
+        processed_event_id=None,
     ) is None
+
+
+def test_events_from_an_earlier_component_revision_are_ignored():
+    """还原、应用预设或快照后仍滞留的旧事件不得覆盖新的视角或选区。"""
+    stale = {"current_structure_id": "structure-a", "component_revision": "structure-a:state:r1"}
+    assert accept_apply_camera_event(valid_event(), **stale, processed_event_id=None) is None
+    assert accept_atom_selection_batch_event(
+        valid_batch_selection_event(), **stale, processed_event_id=None, atom_count=3
+    ) is None
+    # 解析出的修订必须原样保留，供调用方对照。
+    assert parse_apply_camera_event(valid_event()).view_revision == CURRENT_REVISION
+    assert (
+        parse_atom_selection_batch_event(valid_batch_selection_event()).view_revision
+        == CURRENT_REVISION
+    )
 
 
 @pytest.mark.parametrize(
@@ -232,6 +267,8 @@ def test_apply_camera_events_are_typed_deduplicated_and_structure_bound():
         "apply_camera",
         {"event_type": "apply_camera", "event_id": "event-1", "structure_id": "s"},
         {**valid_event(), "structure_id": " "},
+        {**valid_event(), "view_revision": " "},
+        {key: value for key, value in valid_event().items() if key != "view_revision"},
         {**valid_event(), "camera": {"projection": {"type": "perspective"}}},
         {**valid_event(), "camera": {"eye": {"x": float("nan"), "y": 1.0, "z": 1.0}}},
     ],
@@ -240,7 +277,10 @@ def test_malformed_viewer_event_is_rejected(event):
     """不完整、未知或数值无效的组件事件必须保留上一视角。"""
     with pytest.raises(ViewerEventError):
         accept_apply_camera_event(
-            event, current_structure_id="structure-a", processed_event_id=None
+            event,
+            current_structure_id="structure-a",
+            component_revision=CURRENT_REVISION,
+            processed_event_id=None,
         )
 
 
@@ -249,6 +289,7 @@ def test_batch_selection_event_requires_a_canonical_in_range_set():
     assert event.atom_indices == (0, 2)
     arguments = {
         "current_structure_id": "structure-a",
+        "component_revision": CURRENT_REVISION,
         "processed_event_id": None,
         "atom_count": 3,
     }
@@ -267,14 +308,16 @@ def test_batch_selection_event_requires_a_canonical_in_range_set():
         (valid_batch_selection_event(atom_indices=[0, True]), "atom_indices"),
         (valid_batch_selection_event(atom_indices=[2, 0]), "canonical"),
         (valid_batch_selection_event(atom_indices=[0, 3]), "range"),
+        (valid_batch_selection_event(view_revision=None), "view_revision"),
     ],
 )
 def test_batch_selection_event_rejects_malformed_or_out_of_range_indices(event, message):
-    """批量协议拒绝隐式转换、重复、非升序和越界索引。"""
+    """批量协议拒绝隐式转换、重复、非升序、越界索引和缺失的修订。"""
     with pytest.raises(ViewerEventError, match=message):
         accept_atom_selection_batch_event(
             event,
             current_structure_id="structure-a",
+            component_revision=CURRENT_REVISION,
             processed_event_id=None,
             atom_count=3,
         )

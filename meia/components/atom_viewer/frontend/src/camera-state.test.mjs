@@ -124,15 +124,26 @@ test("camera apply button returns semantic camera-only states", () => {
 })
 
 
-test("apply camera event carries camera identity only", () => {
-  const event = makeApplyCameraEvent("structure-a", "event-1", normalizeCamera({}))
+test("apply camera event carries camera identity and its render revision", () => {
+  const event = makeApplyCameraEvent(
+    "structure-a",
+    "event-1",
+    normalizeCamera({}),
+    "structure-a:state:abc",
+  )
 
   assert.deepEqual(Object.keys(event).sort(), [
     "camera",
     "event_id",
     "event_type",
     "structure_id",
+    "view_revision",
   ])
+  assert.equal(event.view_revision, "structure-a:state:abc")
+  assert.throws(
+    () => makeApplyCameraEvent("structure-a", "event-1", normalizeCamera({}), ""),
+    /viewRevision/,
+  )
   assert.equal(event.event_type, "apply_camera")
 })
 

@@ -152,17 +152,19 @@ export function cameraApplyButtonState(draftCamera, appliedCamera, waiting) {
 }
 
 
-export function makeApplyCameraEvent(structureId, eventId, camera) {
-  if (typeof structureId !== "string" || structureId.trim().length === 0) {
-    throw new Error("structureId must be a non-empty string")
-  }
-  if (typeof eventId !== "string" || eventId.trim().length === 0) {
-    throw new Error("eventId must be a non-empty string")
+// Events echo the view_revision of the render they were created in, so the
+// Python side can drop values that were produced for an outdated revision.
+export function makeApplyCameraEvent(structureId, eventId, camera, viewRevision) {
+  for (const [value, name] of [[structureId, "structureId"], [eventId, "eventId"], [viewRevision, "viewRevision"]]) {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error(`${name} must be a non-empty string`)
+    }
   }
   return {
     event_type: "apply_camera",
     event_id: eventId,
     structure_id: structureId,
+    view_revision: viewRevision,
     camera: normalizeCamera(camera),
   }
 }

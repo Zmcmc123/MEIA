@@ -130,13 +130,16 @@ export function makeAtomSelectionBatchEvent(
   structureId,
   atomIndices,
   eventId,
+  viewRevision,
 ) {
   nonEmptyString(structureId, "structureId")
   nonEmptyString(eventId, "eventId")
+  nonEmptyString(viewRevision, "viewRevision")
   return {
     event_type: "select_atoms",
     event_id: eventId,
     structure_id: structureId,
+    view_revision: viewRevision,
     atom_indices: normalizeAtomIndices(atomIndices),
   }
 }
