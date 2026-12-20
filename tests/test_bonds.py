@@ -14,8 +14,7 @@ from meia.bond_rules import (
     reapply_bond_visibility,
     resolve_bonds,
 )
-from meia.state import PortableStyle, RenderConfig, VisualizationState, merge_pair_rules_for_structure, resolve_render_context
-from meia.style import BondModuleSettings
+from meia.state import RenderConfig
 from meia.geometry import clip_bond_to_spheres, compute_bond_geometries
 from meia.i18n import I18n, Locale
 from meia.periodic_display import BondDisplayInstance
@@ -195,26 +194,6 @@ def test_zero_length_periodic_axis_never_bonds_to_its_own_image():
 
     assert [(bond.i, bond.j, bond.offset) for bond in resolution.matched] == [(0, 1, (0, 0, 0))]
     assert atoms.pbc.all()
-
-
-def test_default_pair_rules_only_keep_pairs_matched_in_the_structure():
-    """默认策略只为当前结构中实际匹配的元素对补齐规则，并沿用 H–O 距离乘数。"""
-    atoms = Atoms("COCa", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [8.0, 0.0, 0.0]])
-
-    merged = merge_pair_rules_for_structure(atoms, BondModuleSettings())
-
-    assert [(rule.pair, rule.min_distance, rule.enabled) for rule in merged.pair_rules] == [
-        (("C", "O"), 0.0, True)
-    ]
-    settings = resolve_render_context(
-        atoms, VisualizationState(style=PortableStyle(bonds=merged))
-    ).bond_settings
-    assert (settings.style.width_ratio, settings.style.stroke_width) == (0.45, 0.25)
-
-    hydroxyl = Atoms("HO", positions=[[0.0, 0.0, 0.0], [1.08, 0.0, 0.0]])
-    merged = merge_pair_rules_for_structure(hydroxyl, BondModuleSettings())
-    assert [rule.max_distance for rule in merged.pair_rules] == [pytest.approx(1.164)]
-    assert [bond.i for bond in resolve_bonds(hydroxyl, BondSettings(pair_rules=merged.pair_rules)).visible] == [0]
 
 
 def test_clip_bond_to_spheres_uses_surface_intersections():

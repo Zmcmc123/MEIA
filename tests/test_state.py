@@ -1,28 +1,11 @@
-"""已应用可视化状态、成键规则合并与统一渲染上下文（含拓扑缓存键）。"""
+"""已应用可视化状态、成键规则合并与统一渲染上下文（含拓扑缓存键），以及具体原子选择操作。"""
 
+from ase import Atoms
 from dataclasses import replace
-
 import numpy as np
 import pytest
-from ase import Atoms
 
-from meia.style import (
-    AtomColorOverride,
-    AtomColorStrength,
-    AtomHydrogenBondOverride,
-    AtomSelectionSettings,
-    HiddenAtom,
-    HydrogenBondSettings,
-    CovalentSizeProfile,
-    SizeProfileSettings,
-    AtomCellSettings,
-    BondModuleSettings,
-    ExportSettings,
-    PairRuleDefaults,
-    PortableStyle,
-    ViewSettings,
-)
-from meia.bond_rules import AtomBondOverride, BondPairRule, OverrideVisibility
+from meia.bond_rules import AtomBondOverride, BondPairRule, BondSettings, OverrideVisibility, resolve_bonds
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,
@@ -30,8 +13,39 @@ from meia.periodic_display import (
     normalize_periodic_settings,
 )
 from meia.render_topology import build_render_topology, compose_render_context, topology_key
+from meia.state import (
+    AtomSelectionOperation,
+    RenderConfig,
+    VisualizationState,
+    apply_atom_selection_operation,
+    apply_camera_only,
+    apply_portable_style,
+    merge_pair_rules_for_structure,
+    merge_portable_style_for_structure,
+    parse_atom_index_expression,
+    replace_atom_cell,
+    reset_visual_modules_from_style,
+    resolve_render_context,
+)
+from meia.style import (
+    AtomCellSettings,
+    AtomColorOverride,
+    AtomColorStrength,
+    AtomHydrogenBondOverride,
+    AtomSelectionSettings,
+    BondModuleSettings,
+    CovalentSizeProfile,
+    ExportSettings,
+    HiddenAtom,
+    HydrogenBondSettings,
+    PairRuleDefaults,
+    PortableStyle,
+    RadiusMode,
+    SizeProfileSettings,
+    UniformSizeProfile,
+    ViewSettings,
+)
 from meia.view_state import CameraState
-from meia.state import VisualizationState, apply_camera_only, apply_portable_style, merge_pair_rules_for_structure, merge_portable_style_for_structure, replace_atom_cell, reset_visual_modules_from_style, resolve_render_context
 
 
 def _default_state() -> VisualizationState:
@@ -464,3 +478,223 @@ def test_composition_reuses_topology_but_rejects_stale_connectivity():
             topology,
             structure_id="fixture",
         )
+
+
+def test_render_config_fills_from_default_strength_then_applies_exceptions():
+    config = RenderConfig(
+        atom_default_color_strength=0.30,
+        atom_color_strengths={0: 1.0},
+    )
+
+    assert np.allclose(config.get_atom_color_strengths(3), [1.0, 0.30, 0.30])
+    assert config.get_atom_outline_colors(3) == [
+        "#231815",
+        "#BDBAB9",
+        "#BDBAB9",
+    ]
+
+
+def test_specific_atom_color_precedes_element_color_then_strength():
+    """具体原子色必须先于元素色，且绝对强度只在最终基础色上应用一次。"""
+    config = RenderConfig(
+        custom_colors={"O": "#E5A6A6"},
+        atom_color_strengths={0: 0.5},
+        atom_color_overrides={0: "#336699"},
+    )
+
+    assert config.get_atom_colors(["O", "O"]) == ["#99B2CC", "#E5A6A6"]
+    assert config.get_atom_outline_colors(2) == ["#918C8A", "#231815"]
+
+
+def test_render_context_uses_active_profile_for_both_radii_and_bond_width():
+    atoms = Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]])
+    profiles = SizeProfileSettings(
+        active_mode=RadiusMode.UNIFORM,
+        uniform=UniformSizeProfile(
+            global_scale=0.8,
+            reference_radius_angstrom=0.30,
+            reference_overrides_angstrom={"O": 0.25},
+            bond_width_ratio=0.62,
+        ),
+    )
+    state = VisualizationState(
+        style=PortableStyle(
+            size_profiles=profiles,
+            bonds=BondModuleSettings(
+                pair_rules=(BondPairRule("H", "O", 0.8, 1.2),)
+            ),
+        )
+    )
+
+    context = resolve_render_context(atoms, state)
+
+    assert context.config.get_atom_radii(["H", "O"]) == pytest.approx(
+        [0.24, 0.20]
+    )
+    assert context.config.bond_width_ratio == 0.62
+    assert context.bond_settings.style.width_ratio == 0.62
+
+
+def test_strength_operation_compacts_against_profile_default():
+    atoms = Atoms("HH", positions=np.zeros((2, 3)))
+    current = AtomSelectionSettings(
+        selected_atom_indices=(0,),
+        color_strengths=(AtomColorStrength(0, "H", 1.0),),
+        default_color_strength=0.30,
+    )
+
+    restored_to_default = apply_atom_selection_operation(
+        atoms,
+        current,
+        AtomSelectionOperation(strength=0.30),
+        available_pairs=(),
+    )
+    assert restored_to_default.color_strengths == ()
+
+    retained_full_strength = apply_atom_selection_operation(
+        atoms,
+        restored_to_default,
+        AtomSelectionOperation(strength=1.0),
+        available_pairs=(),
+    )
+    assert [
+        (item.atom_index, item.strength)
+        for item in retained_full_strength.color_strengths
+    ] == [(0, 1.0)]
+
+
+def test_selected_atoms_can_be_hidden_restored_and_given_hydrogen_bond_rules():
+    atoms = Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]])
+    selected = AtomSelectionSettings(selected_atom_indices=(0, 1))
+    hidden = apply_atom_selection_operation(
+        atoms,
+        selected,
+        AtomSelectionOperation(
+            visibility_action="hide",
+            hydrogen_bond_visibility=OverrideVisibility.HIDE,
+        ),
+        available_pairs=(("H", "O"),),
+    )
+    assert {(item.atom_index, item.atom_symbol) for item in hidden.hidden_atoms} == {
+        (0, "H"),
+        (1, "O"),
+    }
+    assert {item.atom_index for item in hidden.hydrogen_bond_overrides} == {0, 1}
+    restored = apply_atom_selection_operation(
+        atoms,
+        hidden,
+        AtomSelectionOperation(
+            visibility_action="show",
+            hydrogen_bond_visibility=OverrideVisibility.INHERIT,
+        ),
+        available_pairs=(("H", "O"),),
+    )
+    assert restored.hidden_atoms == ()
+    assert restored.hydrogen_bond_overrides == ()
+
+
+def test_atom_selection_inherit_and_full_strength_remove_only_selected_overrides():
+    atoms = Atoms("HO", positions=np.zeros((2, 3)))
+    state = AtomSelectionSettings(
+        selected_atom_indices=(0,),
+        color_overrides=(
+            AtomColorOverride(0, "H", "#112233"),
+            AtomColorOverride(1, "O", "#445566"),
+        ),
+        color_strengths=(
+            AtomColorStrength(0, "H", 0.2),
+            AtomColorStrength(1, "O", 0.4),
+        ),
+        bond_overrides=(
+            AtomBondOverride(0, "H", "H", "O", OverrideVisibility.HIDE),
+            AtomBondOverride(1, "O", "H", "O", OverrideVisibility.SHOW),
+        ),
+    )
+    operation = AtomSelectionOperation(
+        color_action="inherit",
+        strength=1.0,
+        bond_visibility={("H", "O"): OverrideVisibility.INHERIT},
+    )
+
+    updated = apply_atom_selection_operation(
+        atoms,
+        state,
+        operation,
+        available_pairs=(("H", "O"),),
+    )
+
+    assert [(item.atom_index, item.color) for item in updated.color_overrides] == [
+        (1, "#445566")
+    ]
+    assert [(item.atom_index, item.strength) for item in updated.color_strengths] == [
+        (1, 0.4)
+    ]
+    assert [(item.atom_index, item.visibility) for item in updated.bond_overrides] == [
+        (1, OverrideVisibility.SHOW)
+    ]
+
+
+def test_atom_selection_operation_rejects_invalid_color_without_partial_result():
+    atoms = Atoms("HO", positions=np.zeros((2, 3)))
+    original = AtomSelectionSettings(selected_atom_indices=(0, 1))
+
+    with pytest.raises(ValueError, match="颜色"):
+        operation = AtomSelectionOperation(
+            color_action="set",
+            color="not-a-color",
+            strength=0.3,
+        )
+        apply_atom_selection_operation(
+            atoms,
+            original,
+            operation,
+            available_pairs=(("H", "O"),),
+        )
+
+    assert original.color_overrides == ()
+    assert original.color_strengths == ()
+
+
+def test_atom_selection_operation_rejects_stale_atom_identity():
+    atoms = Atoms("HO", positions=np.zeros((2, 3)))
+    stale = AtomSelectionSettings(
+        selected_atom_indices=(0,),
+        color_overrides=(AtomColorOverride(0, "O", "#112233"),),
+    )
+
+    with pytest.raises(ValueError, match="元素"):
+        apply_atom_selection_operation(
+            atoms,
+            stale,
+            AtomSelectionOperation(),
+            available_pairs=(("H", "O"),),
+        )
+
+
+def test_atom_index_expression_parses_ranges_and_rejects_bad_input():
+
+    assert parse_atom_index_expression("1-3, 5, 3", 5) == (0, 1, 2, 4)
+    with pytest.raises(ValueError, match="原子序号"):
+        parse_atom_index_expression("0, 2", 5)
+    with pytest.raises(ValueError, match="原子序号"):
+        parse_atom_index_expression("4-2", 5)
+
+
+def test_default_pair_rules_only_keep_pairs_matched_in_the_structure():
+    """默认策略只为当前结构中实际匹配的元素对补齐规则，并沿用 H–O 距离乘数。"""
+    atoms = Atoms("COCa", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [8.0, 0.0, 0.0]])
+
+    merged = merge_pair_rules_for_structure(atoms, BondModuleSettings())
+
+    assert [(rule.pair, rule.min_distance, rule.enabled) for rule in merged.pair_rules] == [
+        (("C", "O"), 0.0, True)
+    ]
+    settings = resolve_render_context(
+        atoms, VisualizationState(style=PortableStyle(bonds=merged))
+    ).bond_settings
+    assert (settings.style.width_ratio, settings.style.stroke_width) == (0.45, 0.25)
+
+    hydroxyl = Atoms("HO", positions=[[0.0, 0.0, 0.0], [1.08, 0.0, 0.0]])
+    merged = merge_pair_rules_for_structure(hydroxyl, BondModuleSettings())
+    assert [rule.max_distance for rule in merged.pair_rules] == [pytest.approx(1.164)]
+    assert [bond.i for bond in resolve_bonds(hydroxyl, BondSettings(pair_rules=merged.pair_rules)).visible] == [0]
