@@ -541,6 +541,52 @@ def test_create_3d_figure_can_disable_bonds(figure3d):
     assert [trace.name for trace in fig.data] == ["原子"]
 
 
+def test_create_3d_figure_takes_the_bond_switch_from_render_context(figure3d):
+    """传入 render_context 时，是否成键取自该上下文，显式的 draw_bonds 不生效。"""
+    atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
+    context = resolve_render_context(
+        atoms,
+        VisualizationState(style=PortableStyle(bonds=BondModuleSettings(draw_bonds=False))),
+    )
+
+    fig = figure3d(atoms, RenderConfig(), draw_bonds=True, render_context=context)
+
+    assert [trace.name for trace in fig.data] == ["原子"]
+
+
+@pytest.mark.parametrize(
+    ("indices", "message"),
+    [
+        ([0.5], "must contain integers"),
+        ([True], "must contain integers"),
+        (["0"], "must contain integers"),
+        ([2], "out-of-range"),
+        ([-1], "out-of-range"),
+    ],
+)
+def test_selected_atom_indices_distinguish_non_integers_from_out_of_range(
+    figure3d, indices, message,
+):
+    """非整数下标与越界下标报不同的错，而不是一律说“越界”。"""
+    atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
+
+    with pytest.raises(ValueError, match=message):
+        figure3d(atoms, RenderConfig(), selected_atom_indices=indices)
+
+
+def test_selected_atom_indices_accept_numpy_integers(figure3d):
+    """numpy 整数下标是合法选择，不得被误报为越界。"""
+    atoms = Atoms("HO", positions=[[0.0, 0.0, 0.0], [0.90, 0.0, 0.0]])
+
+    fig = figure3d(
+        atoms,
+        RenderConfig(),
+        selected_atom_indices=np.array([1, 0, 1], dtype=np.int64),
+    )
+
+    assert _trace(fig, "selection").meta["meia_source_atom_indices"] == [0, 1]
+
+
 def test_same_pair_rule_hides_bonds_in_2d_and_3d(figure3d):
     """2D 与 3D 必须读取同一份元素对规则，不能各自重新判断。"""
     atoms = Atoms("CaO", positions=[[0.0, 0.0, 0.0], [2.30, 0.0, 0.0]])

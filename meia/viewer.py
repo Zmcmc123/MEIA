@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
@@ -77,6 +78,34 @@ def _soft_bond_outline_color(color: str) -> str:
     )
 
 
+def _empty_segments() -> dict[str, list]:
+    return {"x": [], "y": [], "z": [], "customdata": []}
+
+
+def _append_segment(coordinates, start, end, identity) -> None:
+    """向同一颜色的折线追加一段键；``None`` 把它与前一段隔开。"""
+    coordinates["x"].extend((float(start[0]), float(end[0]), None))
+    coordinates["y"].extend((float(start[1]), float(end[1]), None))
+    coordinates["z"].extend((float(start[2]), float(end[2]), None))
+    coordinates["customdata"].extend((identity, identity, None))
+
+
+def _normalized_selection(atoms, selected_atom_indices) -> tuple[int, ...]:
+    """校验并规范化要高亮的源原子下标；接受 numpy 整数，拒绝布尔与其他类型。"""
+    if selected_atom_indices is None:
+        return ()
+    indices = tuple(sorted(set(selected_atom_indices)))
+    if any(
+        isinstance(index, bool) or not isinstance(index, numbers.Integral)
+        for index in indices
+    ):
+        raise ValueError("selected_atom_indices must contain integers")
+    indices = tuple(int(index) for index in indices)
+    if any(not 0 <= index < len(atoms) for index in indices):
+        raise ValueError("selected_atom_indices contains an out-of-range index")
+    return indices
+
+
 def create_3d_figure(
     atoms: Any,
     config: RenderConfig,
@@ -89,7 +118,13 @@ def create_3d_figure(
     *,
     figure_messages: Mapping[str, str],
 ) -> go.Figure:
-    """创建带稳定已应用相机的 Plotly 3D 原子构型图。"""
+    """创建带稳定已应用相机的 Plotly 3D 原子构型图。
+
+    传入 ``render_context`` 时，原子副本、键实例、氢键与隐藏原子全部来自该上下文，
+    并且 ``config``、``draw_bonds``、``bond_settings`` 也取自它：此时显式传入的这三个
+    参数会被忽略，应用只需传 ``render_context``。不传 ``render_context`` 时这三个参数
+    才生效，并由本函数临时解析成键与周期显示（仅供独立调用与测试使用）。
+    """
     figure_text = _validate_figure_messages(figure_messages)
     if render_context is not None:
         config = render_context.config
@@ -167,16 +202,7 @@ def create_3d_figure(
         for instance in visible_instances
     ]
 
-    highlighted = (
-        () if selected_atom_indices is None else tuple(sorted(set(selected_atom_indices)))
-    )
-    if any(
-        isinstance(index, bool)
-        or not isinstance(index, int)
-        or not 0 <= index < len(atoms)
-        for index in highlighted
-    ):
-        raise ValueError("selected_atom_indices contains an out-of-range index")
+    highlighted = _normalized_selection(atoms, selected_atom_indices)
 
     fig = go.Figure()
     atom_marker_sizes = radii * 15
@@ -273,25 +299,7 @@ def create_3d_figure(
         else ()
     )
     if bond_instances:
-        segments_by_color: dict[
-            str,
-            dict[str, list[float | None] | list[list[object] | None]],
-        ] = {}
-
-        def append_half(
-            color: str,
-            start: np.ndarray,
-            end: np.ndarray,
-            identity: list[object],
-        ) -> None:
-            coordinates = segments_by_color.setdefault(
-                color,
-                {"x": [], "y": [], "z": [], "customdata": []},
-            )
-            coordinates["x"].extend([float(start[0]), float(end[0]), None])
-            coordinates["y"].extend([float(start[1]), float(end[1]), None])
-            coordinates["z"].extend([float(start[2]), float(end[2]), None])
-            coordinates["customdata"].extend([identity, identity, None])
+        segments_by_color: dict[str, dict[str, list]] = {}
 
         for bond_instance in bond_instances:
             bond = bond_instance.source_bond
@@ -312,18 +320,17 @@ def create_3d_figure(
                 [int(value) for value in atom_i.image_shift],
                 [int(value) for value in atom_j.image_shift],
             ]
-            append_half(
-                source_colors[bond.i],
-                segment.start,
-                segment.midpoint,
-                identity,
-            )
-            append_half(
-                source_colors[bond.j],
-                segment.midpoint,
-                segment.end,
-                identity,
-            )
+            # 每根键拆成两段同元素颜色的半键，在球面裁剪后的中点相接。
+            for color, start, end in (
+                (source_colors[bond.i], segment.start, segment.midpoint),
+                (source_colors[bond.j], segment.midpoint, segment.end),
+            ):
+                _append_segment(
+                    segments_by_color.setdefault(color, _empty_segments()),
+                    start,
+                    end,
+                    identity,
+                )
 
         fill_width = max(1.0, config.bond_width_ratio * 8.0)
         outline_width = fill_width + 2.0 * BOND_3D_OUTLINE_WIDTH
@@ -366,10 +373,7 @@ def create_3d_figure(
             ))
 
     if hydrogen_bonds:
-        hydrogen_by_color: dict[
-            str,
-            dict[str, list[float | None] | list[list[object] | None]],
-        ] = {}
+        hydrogen_by_color: dict[str, dict[str, list]] = {}
         for hydrogen_bond in hydrogen_bonds:
             candidate = hydrogen_bond.candidate
             participants = (
@@ -407,20 +411,14 @@ def create_3d_figure(
                 [int(value) for value in hydrogen_instance.image_shift],
                 [int(value) for value in acceptor_instance.image_shift],
             ]
-            coordinates = hydrogen_by_color.setdefault(
-                hydrogen_bond.color,
-                {"x": [], "y": [], "z": [], "customdata": []},
+            _append_segment(
+                hydrogen_by_color.setdefault(
+                    hydrogen_bond.color, _empty_segments(),
+                ),
+                segment.start,
+                segment.end,
+                identity,
             )
-            coordinates["x"].extend(
-                [float(segment.start[0]), float(segment.end[0]), None]
-            )
-            coordinates["y"].extend(
-                [float(segment.start[1]), float(segment.end[1]), None]
-            )
-            coordinates["z"].extend(
-                [float(segment.start[2]), float(segment.end[2]), None]
-            )
-            coordinates["customdata"].extend([identity, identity, None])
         for index, (color, coordinates) in enumerate(hydrogen_by_color.items()):
             fig.add_trace(go.Scatter3d(
                 x=coordinates["x"],
