@@ -27,7 +27,6 @@ import {
   shouldBlockViewerGesture,
   shouldConsumeSelectionClick,
   shouldMarkCameraInteraction,
-  shouldProjectSelectionAtoms,
 } from "./selection-interactions.mjs"
 import {
   addAtomIndices,
@@ -105,7 +104,6 @@ let draftAspectRatio = null
 let waitingForPython = false
 let lastUserInteractionAt = Number.NEGATIVE_INFINITY
 let axisCameras = null
-let batchSelectionEnabled = false
 let selectionModeActive = false
 let pythonSelectedIndices = []
 let draftSelectedIndices = []
@@ -221,7 +219,7 @@ function selectionIsDirty() {
 
 
 function refreshProjectedAtoms() {
-  if (!shouldProjectSelectionAtoms(batchSelectionEnabled, selectionModeActive)) {
+  if (!selectionModeActive) {
     projectedAtoms = []
     selectionSpatialIndex = null
     return
@@ -377,11 +375,8 @@ async function restoreInteractionLayers() {
 
 
 function updateSelectionControls() {
-  if (!batchSelectionEnabled) {
-    selectionModeActive = false
-  }
   const dirty = selectionIsDirty()
-  selectionModeButton.disabled = !batchSelectionEnabled || waitingForSelection
+  selectionModeButton.disabled = waitingForSelection
   selectionModeButton.setAttribute("aria-pressed", String(selectionModeActive))
   selectionModeButton.textContent = selectionModeActive
     ? text("selection.mode.on")
@@ -389,23 +384,18 @@ function updateSelectionControls() {
   selectionOverlay.classList.toggle("active", selectionModeActive)
   viewerWrap.classList.toggle("selection-active", selectionModeActive)
   selectionOverlay.setAttribute("aria-hidden", String(!selectionModeActive))
-  selectionHint.textContent = !batchSelectionEnabled
-    ? text("selection.unavailable")
-    : (selectionModeActive
-      ? text("selection.hint.active")
-      : text("selection.hint.inactive"))
+  selectionHint.textContent = selectionModeActive
+    ? text("selection.hint.active")
+    : text("selection.hint.inactive")
   selectionCount.textContent = text("selection.count", {
     count: draftSelectedIndices.length,
     pending: dirty ? text("selection.pending") : "",
   })
   clearSelectionButton.disabled = (
-    !batchSelectionEnabled
-    || draftSelectedIndices.length === 0
+    draftSelectedIndices.length === 0
     || waitingForSelection
   )
-  confirmSelectionButton.disabled = (
-    !batchSelectionEnabled || !dirty || waitingForSelection
-  )
+  confirmSelectionButton.disabled = !dirty || waitingForSelection
   confirmSelectionButton.textContent = waitingForSelection
     ? text("selection.confirming")
     : text("selection.confirm")
@@ -457,7 +447,14 @@ function markUserInteraction() {
 
 
 function setToolControlsEnabled(enabled) {
-  for (const control of [...orbitButtons, ...axisButtons]) {
+  const controls = [
+    ...orbitButtons,
+    ...axisButtons,
+    selectionModeButton,
+    clearSelectionButton,
+    confirmSelectionButton,
+  ]
+  for (const control of controls) {
     control.disabled = !enabled
   }
   angleStepInput.disabled = !enabled
@@ -596,7 +593,6 @@ async function onRender(event) {
       nextPythonSelection,
       pythonSelectedIndices,
     )
-    batchSelectionEnabled = Boolean(args.batch_selection_enabled)
     extreme3dInteraction = args.extreme_3d_interaction === true
     if (
       (restoredState === null && (structureChanged || revisionChanged))
@@ -668,9 +664,9 @@ async function onRender(event) {
     void layerQueue.run(restoreInteractionLayers).catch(reportError)
     reportError(error, "error.load")
     button.disabled = true
-    setToolControlsEnabled(false)
-    batchSelectionEnabled = false
+    selectionModeActive = false
     updateSelectionControls()
+    setToolControlsEnabled(false)
   } finally {
     Streamlit.setFrameHeight()
   }

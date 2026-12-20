@@ -54,15 +54,6 @@ test("viewer blocks secondary-button gestures but keeps primary input", async ()
 })
 
 
-test("atom screen projection runs only while batch selection is active", async () => {
-  const { shouldProjectSelectionAtoms } = await import("./selection-interactions.mjs")
-
-  assert.equal(shouldProjectSelectionAtoms(true, true), true)
-  assert.equal(shouldProjectSelectionAtoms(true, false), false)
-  assert.equal(shouldProjectSelectionAtoms(false, true), false)
-})
-
-
 test("selection clicks never refresh the camera-interaction clock", async () => {
   const { shouldMarkCameraInteraction } = await import("./selection-interactions.mjs")
 

@@ -24,7 +24,7 @@ from meia import (
     WORKSPACE_JSON_SUFFIX,
     __version__,
 )
-from meia.bond_rules import normalize_element_pair
+from meia.periodic_display import periodic_diagnostic_notice
 from meia.export import export_figure
 from meia.i18n import (
     APP_LOCALE_SOURCE_KEY,
@@ -87,7 +87,6 @@ from meia.view_state import (
     ViewerEventError,
     accept_apply_camera_event,
     accept_atom_selection_batch_event,
-    accept_atom_selection_event,
     camera_for_lattice_axis,
     camera_to_rotation_matrix,
     load_applied_view_state,
@@ -397,35 +396,10 @@ def _periodic_diagnostic_notice(
     render_context,
     i18n: I18n | None = None,
 ) -> str | None:
-    i18n = i18n or I18n(Locale.ZH_CN)
-    diagnostics = render_context.periodic_display.diagnostics
-    if not diagnostics:
-        return None
-    affected_atoms = {
-        atom_index
-        for diagnostic in diagnostics
-        for atom_index in diagnostic.atom_indices
-    }
-    pairs = sorted(
-        {
-            normalize_element_pair(*pair)
-            for diagnostic in diagnostics
-            for pair in diagnostic.conflicting_element_pairs
-        }
-    )
-    pair_text = i18n.text("common.list_separator").join(
-        f"{element_a}–{element_b}" for element_a, element_b in pairs
-    )
-    pair_clause = (
-        i18n.text("periodic.diagnostic_pairs", pairs=pair_text)
-        if pair_text
-        else ""
-    )
-    return i18n.text(
-        "periodic.diagnostic",
-        conflicts=len(diagnostics),
-        atoms=len(affected_atoms),
-        pair_clause=pair_clause,
+    """零长度晶胞轴、多周期块与跨边界键冲突的提示文案由 periodic_display 统一给出。"""
+    return periodic_diagnostic_notice(
+        render_context.periodic_display.diagnostics,
+        i18n or I18n(Locale.ZH_CN),
     )
 
 
@@ -841,30 +815,6 @@ def _apply_viewer_event(
     if not isinstance(raw_event, dict):
         return
     try:
-        if raw_event.get("event_type") == "select_atom":
-            selection = accept_atom_selection_event(
-                raw_event,
-                current_structure_id=active.structure_id,
-                processed_event_id=st.session_state.get(
-                    "meia_processed_selection_event_id"
-                ),
-                atom_symbols=active.atoms.get_chemical_symbols(),
-            )
-            if selection is None:
-                return
-            updated = replace_selected_indices(
-                visual_state.atom_selection,
-                (selection.atom_index,),
-                len(active.atoms),
-            )
-            visual_state = replace_atom_selection(visual_state, updated)
-            store_visual_state(st.session_state, visual_state)
-            st.session_state["meia_processed_selection_event_id"] = selection.event_id
-            st.session_state["meia_pending_atom_selection_indices"] = (
-                updated.selected_atom_indices
-            )
-            st.rerun()
-
         if raw_event.get("event_type") == "select_atoms":
             selection = accept_atom_selection_batch_event(
                 raw_event,
@@ -1081,7 +1031,6 @@ def main() -> None:
         messages=i18n.bundle("viewer"),
         axis_cameras=axis_cameras,
         selected_atom_indices=selected_indices,
-        batch_selection_enabled=True,
         extreme_3d_interaction=complexity.extreme_3d_interaction,
         key="meia_3d_viewer",
     )

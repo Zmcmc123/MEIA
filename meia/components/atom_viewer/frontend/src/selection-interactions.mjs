@@ -31,14 +31,6 @@ export function shouldBlockViewerGesture(event) {
 }
 
 
-export function shouldProjectSelectionAtoms(
-  batchSelectionEnabled,
-  selectionModeActive,
-) {
-  return Boolean(batchSelectionEnabled) && Boolean(selectionModeActive)
-}
-
-
 export function shouldMarkCameraInteraction(selectionModeActive, event) {
   if (event?.type === "wheel") {
     return true

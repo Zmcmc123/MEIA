@@ -12,7 +12,7 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 from ase import Atoms
 
-from .bond_rules import ElementPair, ResolvedBond, degenerate_pbc_axes
+from .bond_rules import ElementPair, ResolvedBond, degenerate_pbc_axes, normalize_element_pair
 from .i18n import I18n, LocalizedError
 
 
@@ -913,7 +913,9 @@ def periodic_diagnostic_notice(
         pair_text = i18n.text("common.list_separator").join(
             f"{element_a}–{element_b}"
             for element_a, element_b in sorted({
-                pair for item in conflicts for pair in item.conflicting_element_pairs
+                normalize_element_pair(*pair)
+                for item in conflicts
+                for pair in item.conflicting_element_pairs
             })
         )
         pair_clause = (

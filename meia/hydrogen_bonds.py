@@ -20,7 +20,6 @@ from .style import (
 )
 from .bond_rules import (
     OverrideVisibility,
-    ResolvedBond,
     periodic_neighbor_source,
 )
 from .geometry import clip_bond_to_spheres
@@ -99,7 +98,6 @@ def _shift(values: Sequence[int]) -> LatticeShift:
 
 def resolve_hydrogen_bond_candidates(
     atoms: Atoms,
-    matched_covalent_bonds: Sequence[ResolvedBond] = (),
     *,
     max_hydrogen_oxygen_distance: float = HYDROGEN_BOND_MAX_DISTANCE,
     min_angle_degrees: float = HYDROGEN_BOND_MIN_ANGLE,
@@ -107,8 +105,7 @@ def resolve_hydrogen_bond_candidates(
     """按 O–H 供体距离、H···O 距离与角度解析周期氢键候选。
 
     供体 O–H 由固定阈值 ``HYDROGEN_BOND_DONOR_MAX_DISTANCE`` 判定，与普通键
-    规则及其可见性解耦，因此 ``matched_covalent_bonds`` 不参与计算（仅为兼容
-    既有调用签名而保留）。候选不使用 O···O cutoff。
+    规则及其可见性解耦；候选不使用 O···O cutoff。
     所有偏移均表示相应 O 的周期像相对于源 H 坐标的整数晶格平移。
     """
     if not isinstance(atoms, Atoms):
@@ -226,22 +223,6 @@ def resolve_hydrogen_bond_candidates(
             )
         )
     return tuple(candidates)
-
-
-def resolve_hydrogen_bonds(
-    atoms: Atoms,
-    covalent_bonds: Sequence[ResolvedBond] = (),
-    *,
-    max_hydrogen_oxygen_distance: float = HYDROGEN_BOND_MAX_DISTANCE,
-    min_angle_degrees: float = HYDROGEN_BOND_MIN_ANGLE,
-) -> tuple[HydrogenBondCandidate, ...]:
-    """供无渲染上下文的 3D 视图使用的同义入口。"""
-    return resolve_hydrogen_bond_candidates(
-        atoms,
-        covalent_bonds,
-        max_hydrogen_oxygen_distance=max_hydrogen_oxygen_distance,
-        min_angle_degrees=min_angle_degrees,
-    )
 
 
 def instantiate_periodic_hydrogen_bonds(

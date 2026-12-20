@@ -115,10 +115,7 @@ def test_periodic_candidate_keeps_signed_offset_and_exact_distance_boundary():
         pbc=[True, False, False],
     )
 
-    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        (_oh_bond(visible=False),),
-    )
+    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(atoms)
 
     assert len(candidates) == 1
     candidate = candidates[0]
@@ -141,10 +138,7 @@ def test_periodic_candidate_rejects_distance_just_above_2_5_angstrom():
         pbc=[True, False, False],
     )
 
-    assert hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        (_oh_bond(),),
-    ) == ()
+    assert hydrogen_bond_module.resolve_hydrogen_bond_candidates(atoms) == ()
 
 
 def test_same_source_acceptor_keeps_distinct_periodic_images():
@@ -155,12 +149,7 @@ def test_same_source_acceptor_keeps_distinct_periodic_images():
         cell=[1.0, 8.0, 8.0],
         pbc=[True, False, False],
     )
-    donor = _oh_bond(offset=(-1, 0, 0))
-
-    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        (donor,),
-    )
+    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(atoms)
     acceptor_images = {
         candidate.acceptor_offset_from_hydrogen
         for candidate in candidates
@@ -199,10 +188,7 @@ def test_periodic_candidate_keeps_exact_120_degree_angle_boundary(
         ],
     )
 
-    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        (_oh_bond(),),
-    )
+    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(atoms)
 
     assert len(candidates) == expected_count
     if candidates:
@@ -218,10 +204,7 @@ def test_candidate_orients_periodic_donor_offset_from_hydrogen():
         pbc=[True, False, False],
     )
 
-    candidate = hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        (_oh_bond(offset=(1, 0, 0)),),
-    )[0]
+    candidate = hydrogen_bond_module.resolve_hydrogen_bond_candidates(atoms)[0]
 
     assert candidate.donor_oxygen_offset_from_hydrogen == (-1, 0, 0)
     assert candidate.acceptor_offset_from_hydrogen == (0, 0, 0)
@@ -256,10 +239,7 @@ def _periodic_hydrogen_bond_fixture():
         pbc=[True, False, False],
     )
     matched = (_oh_bond(),)
-    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        matched,
-    )
+    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(atoms)
     display = build_periodic_display(
         atoms,
         matched,

@@ -314,9 +314,9 @@ Python 包、导入路径和批处理入口统一为 `meia/`、`meia.*` 和 `pyt
 | `export.py` | 图像导出与 SVG 单键真分组 | Figure, 格式 | SVG/PNG/PDF 文件 |
 | `presets.py` | 仅 schema v7 通用风格/工作状态快照与严格 JSON 往返 | 已应用状态 / JSON | `StylePreset` / `WorkspaceSnapshot` |
 | `workspace.py` | 活动内存结构、上传去重、快照 payload 绑定确认和两类 v7 JSON 构建 | Atoms / session 边界 | `ActiveWorkspace` / v7 预设 |
-| `view_state.py` | 相机与单选/批量原子选择事件校验、去重和已应用视角状态 | Plotly camera / 组件事件 | `AppliedViewState` / `AtomSelectionEvent` / `AtomSelectionBatchEvent` |
+| `view_state.py` | 相机与批量原子选择事件校验、去重和已应用视角状态 | Plotly camera / 组件事件 | `AppliedViewState` / `AtomSelectionBatchEvent` |
 | `viewer.py` | Plotly 3D Figure 与自定义组件调用边界 | atoms, config, camera | Plotly Figure / 组件事件 |
-| `components/atom_viewer/` | 本地 Plotly.js 组件；维护草稿相机和屏幕矩形临时选区，显式确认后提交视角/完整原子选区 | Figure JSON、结构 ID、视角版本、已确认选区 | `apply_camera` / `select_atom` / `select_atoms` 事件 |
+| `components/atom_viewer/` | 本地 Plotly.js 组件；维护草稿相机和屏幕矩形临时选区，显式确认后提交视角/完整原子选区 | Figure JSON、结构 ID、视角版本、已确认选区 | `apply_camera` / `select_atoms` 事件 |
 | `app.py` | Streamlit UI | — | Web 界面 |
 | `batch.py` | 批量处理脚本 | 目录路径, 参数 | 批量导出文件 |
 

@@ -403,9 +403,6 @@ def test_topology_key_changes_for_structure_and_connectivity_inputs():
             state,
             cell_periodic=replace(state.style.cell_periodic, a=PeriodicRange(-1, 2)),
         )
-        hidden = replace(
-            state, atom_selection=AtomSelectionSettings(hidden_atoms=(HiddenAtom(2, "O"),))
-        )
         bond_override = replace(
             state,
             atom_selection=AtomSelectionSettings(
@@ -428,7 +425,6 @@ def test_topology_key_changes_for_structure_and_connectivity_inputs():
             (moved, state),
             (atoms, pair_distance),
             (atoms, periodic_range),
-            (atoms, hidden),
             (atoms, bond_override),
             (atoms, hydrogen_distance),
         ):

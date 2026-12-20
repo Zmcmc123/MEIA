@@ -498,12 +498,6 @@ def render_cell_periodic_form(
                 b=PeriodicRange(*range_values["b"]),
                 c=PeriodicRange(*range_values["c"]),
             )
-            displayed_period_counts = tuple(
-                axis_range.end - axis_range.start if bool(atoms.pbc[index]) else 1
-                for index, axis_range in enumerate(
-                    (raw_candidate.a, raw_candidate.b, raw_candidate.c)
-                )
-            )
             displayed_count = estimate_periodic_atom_instances(
                 atoms,
                 raw_candidate,
@@ -511,6 +505,11 @@ def render_cell_periodic_form(
             candidate = normalize_periodic_settings(
                 atoms,
                 raw_candidate,
+            )
+            # 非周期轴与零长度晶胞轴都已被规范化为单副本，与实际显示一致。
+            displayed_period_counts = tuple(
+                axis_range.end - axis_range.start
+                for axis_range in (candidate.a, candidate.b, candidate.c)
             )
             displayed_count = estimate_periodic_atom_instances(atoms, candidate)
         except (TypeError, ValueError) as exc:

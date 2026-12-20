@@ -13,7 +13,6 @@ const REQUIRED_VIEWER_MESSAGE_KEYS = Object.freeze([
   "selection.tools_aria",
   "selection.mode.on",
   "selection.mode.off",
-  "selection.unavailable",
   "selection.hint.active",
   "selection.hint.inactive",
   "selection.count.one",

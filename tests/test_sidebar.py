@@ -407,6 +407,30 @@ def test_cell_periodic_form_normalizes_non_pbc_and_reports_instance_count(
     assert "预计显示 12 个原子实例" in fake.captions
 
 
+def test_cell_periodic_form_counts_zero_length_axis_as_a_single_copy(monkeypatch):
+    """零长度晶胞轴会被规范化为单副本，周期数提示应与实际显示的实例数一致。"""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]], cell=[5, 0, 5], pbc=True)
+    fake = FakeStreamlit(
+        values={
+            "a 起点": -1,
+            "a 终点": 2,
+            "b 起点": -2,
+            "b 终点": 3,
+            "c 起点": 0,
+            "c 终点": 2,
+        },
+    )
+    monkeypatch.setattr("meia.sidebar.st", fake)
+
+    render_cell_periodic_form(
+        CellPeriodicSettings(a=PeriodicRange(-1, 2), b=PeriodicRange(-2, 3), c=PeriodicRange(0, 2)),
+        atoms,
+    )
+
+    assert "当前周期数：a=3，b=1，c=2" in fake.captions
+    assert "预计显示 12 个原子实例" in fake.captions
+
+
 def test_export_form_is_buffered_and_returns_complete_settings(monkeypatch):
     current = ExportSettings()
     fake = FakeStreamlit(

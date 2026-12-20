@@ -1,4 +1,4 @@
-"""3D Viewer 相机、已应用视角和事件边界的纯函数。"""
+"""3D Viewer 相机、已应用视角与组件事件（相机、批量原子选择）的纯函数。"""
 
 from __future__ import annotations
 
@@ -224,16 +224,6 @@ class ApplyCameraEvent:
 
 
 @dataclass(frozen=True)
-class AtomSelectionEvent:
-    """浏览器点击原子后提交的规范化选择事件。"""
-
-    event_id: str
-    structure_id: str
-    atom_index: int
-    atom_symbol: str
-
-
-@dataclass(frozen=True)
 class AtomSelectionBatchEvent:
     """浏览器确认前端临时选区后提交的完整批量选择。"""
 
@@ -325,34 +315,6 @@ def parse_apply_camera_event(value: object) -> ApplyCameraEvent | None:
     )
 
 
-def parse_atom_selection_event(value: object) -> AtomSelectionEvent | None:
-    """解析 3D 原子点选事件，并拒绝隐式数值转换和空身份。"""
-    if value is None:
-        return None
-    if not isinstance(value, Mapping) or value.get("event_type") != "select_atom":
-        raise ViewerEventError("unsupported viewer event")
-
-    event_id = value.get("event_id")
-    structure_id = value.get("structure_id")
-    atom_index = value.get("atom_index")
-    atom_symbol = value.get("atom_symbol")
-    if not isinstance(event_id, str) or not event_id.strip():
-        raise ViewerEventError("viewer event_id must be a non-empty string")
-    if not isinstance(structure_id, str) or not structure_id.strip():
-        raise ViewerEventError("viewer structure_id must be a non-empty string")
-    if isinstance(atom_index, bool) or not isinstance(atom_index, int):
-        raise ViewerEventError("viewer atom_index must be an integer")
-    if not isinstance(atom_symbol, str) or not atom_symbol.strip():
-        raise ViewerEventError("viewer atom_symbol must be a non-empty string")
-
-    return AtomSelectionEvent(
-        event_id=event_id,
-        structure_id=structure_id,
-        atom_index=atom_index,
-        atom_symbol=atom_symbol,
-    )
-
-
 def parse_atom_selection_batch_event(
     value: object,
 ) -> AtomSelectionBatchEvent | None:
@@ -408,26 +370,6 @@ def accept_apply_camera_event(
         camera=event.camera,
         rotation_matrix=camera_to_rotation_matrix(event.camera),
     )
-
-
-def accept_atom_selection_event(
-    value: object,
-    *,
-    current_structure_id: str,
-    processed_event_id: str | None,
-    atom_symbols: Sequence[str],
-) -> AtomSelectionEvent | None:
-    """接受一次属于当前结构、且与当前原子表一致的点选事件。"""
-    event = parse_atom_selection_event(value)
-    if event is None or event.event_id == processed_event_id:
-        return None
-    if event.structure_id != current_structure_id:
-        return None
-    if not 0 <= event.atom_index < len(atom_symbols):
-        raise ViewerEventError("viewer atom_index is out of range")
-    if atom_symbols[event.atom_index] != event.atom_symbol:
-        raise ViewerEventError("viewer atom_symbol does not match atom_index")
-    return event
 
 
 def accept_atom_selection_batch_event(

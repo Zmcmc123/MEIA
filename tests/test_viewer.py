@@ -32,13 +32,11 @@ from meia.view_state import (
     AcceptedCameraEvent,
     AppliedViewState,
     ApplyCameraEvent,
-    AtomSelectionEvent,
     CameraState,
     CameraValidationError,
     ViewerEventError,
     accept_apply_camera_event,
     accept_atom_selection_batch_event,
-    accept_atom_selection_event,
     camera_for_lattice_axis,
     camera_to_rotation_matrix,
     load_applied_view_state,
@@ -62,22 +60,6 @@ def valid_event(structure_id="structure-a", event_id="event-1"):
             "center": {"x": 0.0, "y": 0.0, "z": 0.0},
             "projection": {"type": "orthographic"},
         },
-    }
-
-
-def valid_selection_event(
-    structure_id="structure-a",
-    event_id="selection-1",
-    atom_index=1,
-    atom_symbol="O",
-):
-    """返回一个完整的 select_atom 事件。"""
-    return {
-        "event_type": "select_atom",
-        "event_id": event_id,
-        "structure_id": structure_id,
-        "atom_index": atom_index,
-        "atom_symbol": atom_symbol,
     }
 
 
@@ -262,50 +244,6 @@ def test_malformed_viewer_event_is_rejected(event):
         )
 
 
-def test_atom_selection_event_follows_the_current_structure_once():
-    event = accept_atom_selection_event(
-        valid_selection_event(),
-        current_structure_id="structure-a",
-        processed_event_id=None,
-        atom_symbols=["C", "O", "H"],
-    )
-    assert event == AtomSelectionEvent(
-        event_id="selection-1", structure_id="structure-a", atom_index=1, atom_symbol="O"
-    )
-    assert accept_atom_selection_event(
-        valid_selection_event(),
-        current_structure_id="structure-a",
-        processed_event_id="selection-1",
-        atom_symbols=["C", "O"],
-    ) is None
-    assert accept_atom_selection_event(
-        valid_selection_event(),
-        current_structure_id="new",
-        processed_event_id=None,
-        atom_symbols=["C", "O"],
-    ) is None
-
-
-@pytest.mark.parametrize(
-    ("event", "message"),
-    [
-        (valid_selection_event(atom_index=True), "atom_index"),
-        (valid_selection_event(atom_symbol=""), "atom_symbol"),
-        (valid_selection_event(atom_index=2), "range"),
-        (valid_selection_event(atom_symbol="C"), "symbol"),
-    ],
-)
-def test_atom_selection_event_rejects_malformed_or_mismatched_atoms(event, message):
-    """组件不能用隐式数值转换、空身份或越界索引绕过点选协议。"""
-    with pytest.raises(ViewerEventError, match=message):
-        accept_atom_selection_event(
-            event,
-            current_structure_id="structure-a",
-            processed_event_id=None,
-            atom_symbols=["C", "O"],
-        )
-
-
 def test_batch_selection_event_requires_a_canonical_in_range_set():
     event = parse_atom_selection_batch_event(valid_batch_selection_event())
     assert event.atom_indices == (0, 2)
@@ -415,7 +353,6 @@ def test_component_adapter_crosses_the_json_boundary(monkeypatch):
     monkeypatch.setattr("meia.components.atom_viewer._component", component)
     arguments = _viewer_call(
         selected_atom_indices=(0, 2),
-        batch_selection_enabled=True,
         extreme_3d_interaction=True,
     )
 
@@ -426,7 +363,8 @@ def test_component_adapter_crosses_the_json_boundary(monkeypatch):
     assert kwargs["figure"] == {"data": [], "layout": {}}
     assert kwargs["applied_camera"] == CameraState().to_plotly_dict()
     assert kwargs["selected_atom_indices"] == [0, 2]
-    assert (kwargs["batch_selection_enabled"], kwargs["extreme_3d_interaction"]) == (True, True)
+    assert kwargs["extreme_3d_interaction"] is True
+    assert "batch_selection_enabled" not in kwargs
     assert (kwargs["locale"], kwargs["default"]) == ("en", None)
     # 只下发前端声明的词条；应用自用的 viewer.* 文案不进入 iframe。
     assert kwargs["messages"] == {

@@ -179,7 +179,6 @@ def build_render_topology(
     hydrogen_bond_candidates = (
         resolve_hydrogen_bond_candidates(
             atoms,
-            bond_resolution.matched,
             max_hydrogen_oxygen_distance=(
                 hydrogen_settings.max_hydrogen_oxygen_distance
             ),

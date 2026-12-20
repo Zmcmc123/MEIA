@@ -20,7 +20,6 @@
   "viewer.selection.tools_aria": "Screen rectangle atom-selection tools",
   "viewer.selection.mode.on": "Selection Mode: On",
   "viewer.selection.mode.off": "Selection Mode: Off",
-  "viewer.selection.unavailable": "Atom selection is unavailable",
   "viewer.selection.hint.active": "Click to toggle atoms; drag a box to add to the temporary selection; the wheel still zooms",
   "viewer.selection.hint.inactive": "Enable to click atoms or drag a selection box without refreshing the page",
   "viewer.selection.count.one": "Temporary selection: {count} atom{pending}",

@@ -20,7 +20,6 @@
   "viewer.selection.tools_aria": "屏幕矩形选择工具",
   "viewer.selection.mode.on": "选择模式：开启",
   "viewer.selection.mode.off": "选择模式：关闭",
-  "viewer.selection.unavailable": "原子选择暂不可用",
   "viewer.selection.hint.active": "点击切换原子；拖框加入临时选区；滚轮可继续缩放",
   "viewer.selection.hint.inactive": "开启后可点击或拖框，操作过程不会刷新页面",
   "viewer.selection.count.one": "临时选择 {count} 个原子{pending}",

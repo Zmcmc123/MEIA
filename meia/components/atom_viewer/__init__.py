@@ -42,7 +42,6 @@ REQUIRED_MESSAGE_KEYS = frozenset(
         "selection.tools_aria",
         "selection.mode.on",
         "selection.mode.off",
-        "selection.unavailable",
         "selection.hint.active",
         "selection.hint.inactive",
         "selection.count.one",
@@ -88,7 +87,6 @@ def render_atom_viewer(
     axis_cameras: Mapping[str, CameraState],
     key: str,
     selected_atom_indices: Sequence[int] | None = None,
-    batch_selection_enabled: bool = False,
     extreme_3d_interaction: bool = False,
 ) -> Any:
     """渲染 3D 组件并返回其最新用户确认事件。
@@ -111,7 +109,6 @@ def render_atom_viewer(
             for axis, camera in axis_cameras.items()
         },
         selected_atom_indices=list(selected_atom_indices or ()),
-        batch_selection_enabled=bool(batch_selection_enabled),
         extreme_3d_interaction=extreme_3d_interaction,
         locale=Locale(locale).value,
         messages=_validated_messages(messages),
