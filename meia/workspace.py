@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import Enum
 from hashlib import sha256
 import json
 
@@ -134,6 +135,74 @@ class PendingSnapshot:
 
 def stage_snapshot(snapshot: WorkspaceSnapshot) -> PendingSnapshot:
     return PendingSnapshot(snapshot)
+
+
+class SnapshotImportStatus(str, Enum):
+    """当前上传内容在快照导入流程中所处的状态。"""
+
+    IDLE = "idle"
+    PENDING = "pending"
+    CANCELLED = "cancelled"
+
+
+@dataclass
+class SnapshotImport:
+    """快照的两步确认流程，整个流程只占一个 session_state 键。
+
+    取消或导入成功后记住该文件的内容哈希：再次选择同一文件不再自动
+    暂存，只保留重试入口；换一个文件则从头开始。
+    """
+
+    pending: PendingSnapshot | None = None
+    payload_sha256: str | None = None
+    handled_sha256: str | None = None
+    cancelled: bool = False
+
+    def sync(
+        self,
+        snapshot: WorkspaceSnapshot | None,
+        payload_sha256: str | None,
+    ) -> SnapshotImportStatus:
+        """按当前上传内容推进流程，返回本次运行应呈现的状态。"""
+        if snapshot is None or payload_sha256 is None:
+            self.pending = self.payload_sha256 = self.handled_sha256 = None
+            self.cancelled = False
+            return SnapshotImportStatus.IDLE
+        if payload_sha256 == self.handled_sha256:
+            self.pending = None
+            self.payload_sha256 = None
+            return SnapshotImportStatus.CANCELLED if self.cancelled else SnapshotImportStatus.IDLE
+        if payload_sha256 != self.payload_sha256 or not isinstance(self.pending, PendingSnapshot):
+            self.pending = stage_snapshot(snapshot)
+            self.payload_sha256 = payload_sha256
+        return SnapshotImportStatus.PENDING
+
+    def _mark_handled(self) -> str | None:
+        handled, self.payload_sha256 = self.payload_sha256, None
+        self.pending = None
+        return handled
+
+    def cancel(self) -> None:
+        """放弃待确认快照，并记住它以免同一文件被再次自动暂存。"""
+        self.handled_sha256 = self._mark_handled()
+        self.cancelled = True
+
+    def complete(self) -> None:
+        self.handled_sha256 = self._mark_handled()
+        self.cancelled = False
+
+    def retry(self) -> None:
+        """下次同步时重新暂存最近取消的文件。"""
+        self.handled_sha256 = None
+        self.cancelled = False
+
+
+@dataclass(frozen=True)
+class UploadedStructure:
+    """本会话由上传得到的工作区；应用快照后仍可一键返回。"""
+
+    workspace: ActiveWorkspace
+    payload_sha256: str
 
 
 def activate_snapshot(snapshot: WorkspaceSnapshot) -> ActiveWorkspace:

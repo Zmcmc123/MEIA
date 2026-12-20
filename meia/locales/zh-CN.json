@@ -52,9 +52,9 @@
   "sidebar.periodic": "晶胞与周期性",
   "sidebar.selection": "原子选择",
   "sidebar.export": "导出",
-  "sidebar.reset": "一键还原初始配置",
+  "sidebar.reset": "还原到最近应用的风格",
   "sidebar.reset_failed": "还原失败：{detail}",
-  "sidebar.reset_done": "已还原为最近应用的通用风格。",
+  "sidebar.reset_done": "已还原到最近应用的风格（预设或快照）；尚未应用过时为默认风格。",
   "file.module": "📁 文件",
   "file.upload_structure": "上传构型文件",
   "file.upload_structure_help": "支持 POSCAR/CONTCAR、CIF、XYZ、LAMMPS data 等 ASE 可读格式",
@@ -367,5 +367,9 @@
   "batch.invalid_args": "批处理参数无效：{detail}",
   "batch.rotation_invalid": "无法解析旋转角度 {value}：请使用“角度+轴”的写法，例如 90x 或 45x,30y。",
   "common.yes": "是",
-  "common.no": "否"
+  "common.no": "否",
+  "file.version_notice": "该文件由 MEIA {version} 生成，当前运行的是 {current}；仍可应用，但个别设置可能与新版本不完全对应。",
+  "file.restore_upload": "返回本会话上传的构型（{source}）",
+  "file.upload_restored": "已返回本会话上传的构型 {source}；视觉设置已按默认风格重新开始。",
+  "file.retry_snapshot": "重试导入该快照"
 }

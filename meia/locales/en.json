@@ -52,9 +52,9 @@
   "sidebar.periodic": "Unit Cell & Periodicity",
   "sidebar.selection": "Atom Selection",
   "sidebar.export": "Export",
-  "sidebar.reset": "Restore Initial Settings",
+  "sidebar.reset": "Restore the Most Recently Applied Style",
   "sidebar.reset_failed": "Restore failed: {detail}",
-  "sidebar.reset_done": "Restored the most recently applied general style.",
+  "sidebar.reset_done": "Restored the most recently applied style (preset or snapshot), or the default style if none was applied.",
   "file.module": "📁 File",
   "file.upload_structure": "Upload Structure File",
   "file.upload_structure_help": "Supports ASE-readable POSCAR/CONTCAR, CIF, XYZ, LAMMPS data, and related formats.",
@@ -367,5 +367,9 @@
   "batch.invalid_args": "Invalid batch arguments: {detail}",
   "batch.rotation_invalid": "Cannot parse the rotation {value}: use angle-plus-axis notation such as 90x or 45x,30y.",
   "common.yes": "Yes",
-  "common.no": "No"
+  "common.no": "No",
+  "file.version_notice": "This file was written by MEIA {version} while MEIA {current} is running. It can still be applied, but a few settings may not carry over exactly.",
+  "file.restore_upload": "Return to the structure uploaded in this session ({source})",
+  "file.upload_restored": "Returned to the structure uploaded in this session ({source}); its visual settings restarted from the default style.",
+  "file.retry_snapshot": "Retry importing this snapshot"
 }

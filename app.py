@@ -108,24 +108,21 @@ from meia.state import (
 )
 from meia.workspace import (
     ActiveWorkspace,
-    PendingSnapshot,
-    activate_upload,
+    SnapshotImport,
+    SnapshotImportStatus,
+    UploadedStructure,
     build_style_preset,
     build_workspace_snapshot,
     confirm_pending_snapshot,
-    stage_snapshot,
 )
 
 
 ACTIVE_WORKSPACE_KEY = "meia_active_workspace"
-LAST_UPLOAD_SHA256_KEY = "meia_last_seen_upload_sha256"
+UPLOADED_WORKSPACE_KEY = "meia_uploaded_workspace"
 VISUAL_STRUCTURE_ID_KEY = "meia_visual_state_structure_id"
-PENDING_SNAPSHOT_KEY = "meia_pending_workspace_snapshot"
-PENDING_SNAPSHOT_HASH_KEY = "meia_pending_workspace_snapshot_sha256"
-HANDLED_SNAPSHOT_HASH_KEY = "meia_handled_workspace_snapshot_sha256"
+SNAPSHOT_IMPORT_KEY = "meia_snapshot_import"
+SNAPSHOT_CONFIRM_KEY = "meia_snapshot_overwrite_confirmed"
 TOPOLOGY_CACHE_KEY = "meia_render_topology_cache"
-SNAPSHOT_CONFIRMATION_KEY = "meia_snapshot_overwrite_confirmed"
-SNAPSHOT_CONFIRMATION_RESET_KEY = "meia_reset_snapshot_confirmation"
 RESET_STYLE_BASELINE_KEY = "meia_reset_style_baseline"
 PREVIEW_ARTIFACT_KEY = "meia_2d_preview_artifact"
 LOCALE_DRAFT_SNAPSHOT_KEY = "meia_locale_draft_snapshot"
@@ -183,23 +180,6 @@ def _render_locale_selector(i18n: I18n) -> I18n:
         for key, value in draft_snapshot.items():
             st.session_state[key] = value
     return i18n
-
-
-def _reset_snapshot_confirmation_for_payload(
-    session_state,
-    payload_sha256: str,
-) -> bool:
-    """新快照内容必须重新得到覆盖确认。"""
-    changed = session_state.get(PENDING_SNAPSHOT_HASH_KEY) != payload_sha256
-    if changed:
-        session_state[SNAPSHOT_CONFIRMATION_KEY] = False
-    return changed
-
-
-def _consume_snapshot_confirmation_reset(session_state) -> None:
-    """在复选框实例化前清理上次取消或成功导入的状态。"""
-    if session_state.pop(SNAPSHOT_CONFIRMATION_RESET_KEY, False):
-        session_state[SNAPSHOT_CONFIRMATION_KEY] = False
 
 
 def _read_uploaded_structure(uploaded) -> tuple[bytes, Atoms]:
@@ -273,23 +253,30 @@ def _advance_atom_selection_draft_revision(session_state) -> int:
     return revision
 
 
-def _clear_buffered_visual_widgets() -> None:
-    prefixes = (
-        "meia_view_form_",
-        "meia_atom_cell_",
-        "meia_bond_form_",
-        "meia_surface_",
-        "meia_cell_periodic_",
-        "meia_atom_selection_",
-        "meia_export_form_",
-    )
-    for key in list(st.session_state):
-        if key.startswith(prefixes):
-            del st.session_state[key]
-    _advance_atom_selection_draft_revision(st.session_state)
+BUFFERED_WIDGET_PREFIXES = (
+    "meia_view_form_",
+    "meia_atom_cell_",
+    "meia_bond_form_",
+    "meia_surface_",
+    "meia_cell_periodic_",
+    "meia_atom_selection_",
+    "meia_export_form_",
+)
 
 
-def _active_workspace_from_upload(uploaded) -> tuple[ActiveWorkspace | None, bool]:
+def _clear_buffered_visual_widgets(session_state) -> None:
+    """丢弃浏览器可能回放的旧表单草稿，并让选择草稿换代。"""
+    for key in list(session_state):
+        if key.startswith(BUFFERED_WIDGET_PREFIXES):
+            del session_state[key]
+    _advance_atom_selection_draft_revision(session_state)
+
+
+def _active_workspace_from_upload(
+    uploaded,
+    payload_sha256: str | None = None,
+) -> tuple[ActiveWorkspace | None, bool]:
+    """新载荷替换活动结构；同一载荷保持现状，不覆盖之后应用的快照。"""
     current = st.session_state.get(ACTIVE_WORKSPACE_KEY)
     if current is not None and not isinstance(current, ActiveWorkspace):
         current = None
@@ -302,24 +289,39 @@ def _active_workspace_from_upload(uploaded) -> tuple[ActiveWorkspace | None, boo
             message_key="file.unsupported_filename",
             message_params={"filename": uploaded.name},
         )
+    if payload_sha256 is None:
+        payload_sha256 = sha256(uploaded.getvalue()).hexdigest()
+    stored = st.session_state.get(UPLOADED_WORKSPACE_KEY)
+    if isinstance(stored, UploadedStructure) and stored.payload_sha256 == payload_sha256:
+        return current or stored.workspace, current is None
 
-    payload = uploaded.getvalue()
-    upload_sha256 = sha256(payload).hexdigest()
-    last_seen = st.session_state.get(LAST_UPLOAD_SHA256_KEY)
-    if current is not None and upload_sha256 == last_seen:
-        return current, False
-
-    payload, atoms = _read_uploaded_structure(uploaded)
-    active, observed_sha256, replaced_structure = activate_upload(
-        current,
-        last_seen,
-        payload,
-        uploaded.name,
-        atoms,
-    )
+    _payload, atoms = _read_uploaded_structure(uploaded)
+    active = ActiveWorkspace.from_upload(atoms, uploaded.name)
     st.session_state[ACTIVE_WORKSPACE_KEY] = active
-    st.session_state[LAST_UPLOAD_SHA256_KEY] = observed_sha256
-    return active, replaced_structure
+    st.session_state[UPLOADED_WORKSPACE_KEY] = UploadedStructure(active, payload_sha256)
+    return active, True
+
+
+def _offer_upload_restore(active, payload_sha256: str | None, i18n: I18n) -> None:
+    """活动结构来自快照且上传器仍是本会话上传的同一载荷时，提供返回入口。"""
+    stored = st.session_state.get(UPLOADED_WORKSPACE_KEY)
+    if (
+        payload_sha256 is None
+        or active is None
+        or active.origin != "snapshot"
+        or not isinstance(stored, UploadedStructure)
+        or stored.payload_sha256 != payload_sha256
+    ):
+        return
+    if st.button(
+        i18n.text("file.restore_upload", source=stored.workspace.source_name),
+        key="meia_restore_upload",
+    ):
+        st.session_state[ACTIVE_WORKSPACE_KEY] = stored.workspace
+        st.session_state["meia_notice"] = i18n.text(
+            "file.upload_restored", source=stored.workspace.source_name
+        )
+        st.rerun()
 
 
 def _reset_visual_state_for_structure(
@@ -339,7 +341,9 @@ def _reset_visual_state_for_structure(
         store_visual_state(st.session_state, state)
         st.session_state[VISUAL_STRUCTURE_ID_KEY] = structure_id
         st.session_state["meia_processed_selection_event_id"] = None
-        _clear_buffered_visual_widgets()
+        # 新结构从默认风格开始，还原基准随之回到默认风格。
+        st.session_state.pop(RESET_STYLE_BASELINE_KEY, None)
+        _clear_buffered_visual_widgets(st.session_state)
         return state
     return load_visual_state(st.session_state)
 
@@ -376,25 +380,27 @@ def _resolve_cached_render_context(
     )
 
 
-def _style_import_notice(i18n: I18n | None = None) -> str:
-    return (i18n or I18n(Locale.ZH_CN)).text("file.style_applied")
+def _adopt_visual_state(session_state, active, state, baseline) -> None:
+    """一次性切换活动结构与已应用状态；还原基准跟随最近应用的风格。"""
+    session_state[ACTIVE_WORKSPACE_KEY] = active
+    store_visual_state(session_state, state)
+    session_state[RESET_STYLE_BASELINE_KEY] = baseline
+    session_state[VISUAL_STRUCTURE_ID_KEY] = active.structure_id
+    _clear_buffered_visual_widgets(session_state)
 
 
-def _commit_confirmed_snapshot(
-    session_state,
-    pending: PendingSnapshot,
-    *,
-    confirmed: bool,
-) -> tuple[ActiveWorkspace, VisualizationState]:
+def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: bool, i18n: I18n) -> None:
     """先完成快照规范化与校验，成功后才同时替换会话状态。"""
-    activated, normalized_state = confirm_pending_snapshot(
-        pending,
-        confirmed=confirmed,
-    )
-    session_state[ACTIVE_WORKSPACE_KEY] = activated
-    store_visual_state(session_state, normalized_state)
-    session_state[VISUAL_STRUCTURE_ID_KEY] = activated.structure_id
-    return activated, normalized_state
+    try:
+        activated, normalized_state = confirm_pending_snapshot(flow.pending, confirmed=confirmed)
+    except (PresetError, TypeError, ValueError) as exc:
+        st.error(i18n.error_text(exc, "file.snapshot_not_applied"))
+        return
+    flow.complete()
+    _adopt_visual_state(session_state, activated, normalized_state, normalized_state.style)
+    session_state["meia_processed_selection_event_id"] = None
+    session_state["meia_notice"] = i18n.text("file.snapshot_applied")
+    st.rerun()
 
 
 def _periodic_diagnostic_notice(
@@ -408,6 +414,21 @@ def _periodic_diagnostic_notice(
     )
 
 
+def _parse_document(upload, expected):
+    """严格解析 JSON，并拒绝放错导入口的预设类型。"""
+    parsed = parse_preset(upload.getvalue())
+    if not isinstance(parsed, expected):
+        raise PresetError(
+            f"expected {expected.__name__}",
+            message_key=(
+                "preset.workspace_in_style_slot"
+                if expected is StylePreset
+                else "preset.style_in_workspace_slot"
+            ),
+        )
+    return parsed
+
+
 def _render_json_imports(
     active: ActiveWorkspace | None,
     visual_state,
@@ -416,158 +437,76 @@ def _render_json_imports(
     container,
     i18n: I18n | None = None,
 ) -> None:
+    """解析两份 JSON：风格直接应用；快照走“暂存 → 确认覆盖 → 应用”两步。"""
     i18n = i18n or I18n(Locale.ZH_CN)
     with container:
-        parsed_style = None
-        if style_upload is not None:
+        documents = {}
+        for label, upload, expected, invalid_key in (
+            ("style", style_upload, StylePreset, "file.style_invalid"),
+            ("snapshot", snapshot_upload, WorkspaceSnapshot, "file.snapshot_invalid"),
+        ):
+            if upload is None:
+                continue
             try:
-                parsed_style = parse_preset(style_upload.getvalue())
-                if not isinstance(parsed_style, StylePreset):
-                    raise PresetError(
-                        "workspace snapshot supplied to the style field",
-                        message_key="preset.workspace_in_style_slot",
-                    )
+                documents[label] = _parse_document(upload, expected)
             except PresetError as exc:
-                st.error(i18n.error_text(exc, "file.style_invalid"))
+                st.error(i18n.error_text(exc, invalid_key))
                 return
+        for document in documents.values():
+            if document.metadata.meia_version != __version__:
+                st.caption(i18n.text("file.version_notice", version=document.metadata.meia_version,
+                                     current=__version__))
 
-        parsed_snapshot = None
-        if snapshot_upload is not None:
-            try:
-                parsed_snapshot = parse_preset(snapshot_upload.getvalue())
-                if not isinstance(parsed_snapshot, WorkspaceSnapshot):
-                    raise PresetError(
-                        "style preset supplied to the workspace snapshot field",
-                        message_key="preset.style_in_workspace_slot",
-                    )
-            except PresetError as exc:
-                st.error(i18n.error_text(exc, "file.snapshot_invalid"))
-                return
-
-        _consume_snapshot_confirmation_reset(st.session_state)
+        preset = documents.get("style")
         with st.form("meia_style_import_form", clear_on_submit=False):
             apply_style = st.form_submit_button(
                 i18n.text("file.apply_style"),
                 type="primary",
-                disabled=active is None or parsed_style is None,
+                disabled=active is None or preset is None,
             )
         if apply_style:
             try:
-                if active is None:
-                    raise PresetError(
-                        "a structure is required before applying a style",
-                        message_key="preset.structure_required",
-                    )
-                if isinstance(parsed_style, StylePreset):
-                    updated = apply_style_preset(
-                        visual_state,
-                        parsed_style,
-                        active.atoms,
-                    )
-                else:
-                    raise PresetError(
-                        "workspace snapshot supplied to the style field",
-                        message_key="preset.workspace_in_style_slot",
-                    )
+                updated = apply_style_preset(visual_state, preset, active.atoms)
             except (PresetError, TypeError, ValueError) as exc:
                 st.error(i18n.error_text(exc, "file.style_not_applied"))
             else:
-                store_visual_state(st.session_state, updated)
-                st.session_state[RESET_STYLE_BASELINE_KEY] = parsed_style.style
-                st.session_state[VISUAL_STRUCTURE_ID_KEY] = active.structure_id
-                _clear_buffered_visual_widgets()
-                st.session_state["meia_notice"] = _style_import_notice(i18n)
+                _adopt_visual_state(st.session_state, active, updated, preset.style)
+                st.session_state["meia_notice"] = i18n.text("file.style_applied")
                 st.rerun()
 
-        pending_snapshot = st.session_state.get(PENDING_SNAPSHOT_KEY)
-        if not isinstance(pending_snapshot, PendingSnapshot):
-            pending_snapshot = None
-            st.session_state.pop(PENDING_SNAPSHOT_KEY, None)
-        if snapshot_upload is None:
-            pending_snapshot = None
-            st.session_state.pop(PENDING_SNAPSHOT_KEY, None)
-            st.session_state.pop(PENDING_SNAPSHOT_HASH_KEY, None)
-            st.session_state.pop(HANDLED_SNAPSHOT_HASH_KEY, None)
-            st.session_state[SNAPSHOT_CONFIRMATION_KEY] = False
-        else:
-            snapshot_payload = snapshot_upload.getvalue()
-            snapshot_sha256 = sha256(snapshot_payload).hexdigest()
-            _reset_snapshot_confirmation_for_payload(
-                st.session_state,
-                snapshot_sha256,
-            )
-            already_handled = (
-                snapshot_sha256
-                == st.session_state.get(HANDLED_SNAPSHOT_HASH_KEY)
-            )
-            staged_sha256 = st.session_state.get(PENDING_SNAPSHOT_HASH_KEY)
-            if not already_handled and (
-                pending_snapshot is None or staged_sha256 != snapshot_sha256
-            ):
-                pending_snapshot = stage_snapshot(parsed_snapshot)
-                st.session_state[PENDING_SNAPSHOT_KEY] = pending_snapshot
-                st.session_state[PENDING_SNAPSHOT_HASH_KEY] = snapshot_sha256
-            elif already_handled:
-                pending_snapshot = None
-
-        if pending_snapshot is not None:
-            st.info(
-                i18n.text(
-                    "file.snapshot_pending",
-                    filename=snapshot_upload.name,
-                    source=pending_snapshot.source_name,
-                    count=pending_snapshot.atom_count,
-                )
-            )
+        flow = st.session_state.get(SNAPSHOT_IMPORT_KEY)
+        if not isinstance(flow, SnapshotImport):
+            flow = st.session_state[SNAPSHOT_IMPORT_KEY] = SnapshotImport()
+        previous_sha256 = flow.payload_sha256
+        payload_sha256 = sha256(snapshot_upload.getvalue()).hexdigest() if snapshot_upload else None
+        status = flow.sync(documents.get("snapshot"), payload_sha256)
+        if status is SnapshotImportStatus.PENDING and flow.payload_sha256 != previous_sha256:
+            st.session_state[SNAPSHOT_CONFIRM_KEY] = False  # 新内容必须重新确认
+        if status is SnapshotImportStatus.PENDING:
+            st.info(i18n.text("file.snapshot_pending", filename=snapshot_upload.name,
+                              source=flow.pending.source_name, count=flow.pending.atom_count))
             st.warning(i18n.text("file.snapshot_warning"))
-
         with st.form("meia_snapshot_import_form", clear_on_submit=False):
-            if SNAPSHOT_CONFIRMATION_KEY not in st.session_state:
-                st.session_state[SNAPSHOT_CONFIRMATION_KEY] = False
+            idle = status is not SnapshotImportStatus.PENDING
             confirmed = st.checkbox(
-                i18n.text("file.snapshot_confirm"),
-                disabled=pending_snapshot is None,
-                key=SNAPSHOT_CONFIRMATION_KEY,
+                i18n.text("file.snapshot_confirm"), key=SNAPSHOT_CONFIRM_KEY, disabled=idle,
             )
             apply_snapshot = st.form_submit_button(
-                i18n.text("file.apply_snapshot"),
-                type="primary",
-                disabled=pending_snapshot is None,
+                i18n.text("file.apply_snapshot"), type="primary", disabled=idle,
             )
             cancel_snapshot = st.form_submit_button(
-                i18n.text("file.cancel_snapshot"),
-                disabled=pending_snapshot is None,
+                i18n.text("file.cancel_snapshot"), disabled=idle,
             )
         if cancel_snapshot:
-            staged_sha256 = st.session_state.get(PENDING_SNAPSHOT_HASH_KEY)
-            if staged_sha256 is not None:
-                st.session_state[HANDLED_SNAPSHOT_HASH_KEY] = staged_sha256
-            st.session_state.pop(PENDING_SNAPSHOT_KEY, None)
-            st.session_state.pop(PENDING_SNAPSHOT_HASH_KEY, None)
-            st.session_state[SNAPSHOT_CONFIRMATION_RESET_KEY] = True
+            flow.cancel()
             st.session_state["meia_notice"] = i18n.text("file.snapshot_cancelled")
             st.rerun()
         if apply_snapshot:
-            try:
-                activated, _normalized_state = _commit_confirmed_snapshot(
-                    st.session_state,
-                    pending_snapshot,
-                    confirmed=confirmed,
-                )
-            except (PresetError, TypeError, ValueError) as exc:
-                st.error(i18n.error_text(exc, "file.snapshot_not_applied"))
-            else:
-                st.session_state["meia_processed_selection_event_id"] = None
-                staged_sha256 = st.session_state.get(PENDING_SNAPSHOT_HASH_KEY)
-                if staged_sha256 is not None:
-                    st.session_state[HANDLED_SNAPSHOT_HASH_KEY] = staged_sha256
-                st.session_state.pop(PENDING_SNAPSHOT_KEY, None)
-                st.session_state.pop(PENDING_SNAPSHOT_HASH_KEY, None)
-                st.session_state[SNAPSHOT_CONFIRMATION_RESET_KEY] = True
-                _clear_buffered_visual_widgets()
-                st.session_state["meia_notice"] = (
-                    i18n.text("file.snapshot_applied")
-                )
+            _apply_pending_snapshot(st.session_state, flow, confirmed=confirmed, i18n=i18n)
+        if status is SnapshotImportStatus.CANCELLED:
+            st.caption(i18n.text("file.snapshot_cancelled"))
+            if st.button(i18n.text("file.retry_snapshot"), key="meia_snapshot_retry"):
+                flow.retry()
                 st.rerun()
 
 
@@ -701,6 +640,7 @@ def _render_global_forms(
             key="meia_reset_visual_modules",
         )
         if reset_clicked:
+            # 基准是最近应用的风格（预设或快照），否则是默认风格。
             baseline = st.session_state.get(RESET_STYLE_BASELINE_KEY)
             if not isinstance(baseline, PortableStyle):
                 baseline = default_style.style
@@ -941,8 +881,11 @@ def main() -> None:
             key="meia_snapshot_upload",
         )
 
+    upload_sha256 = (
+        sha256(structure_upload.getvalue()).hexdigest() if structure_upload is not None else None
+    )
     try:
-        active, replaced_structure = _active_workspace_from_upload(structure_upload)
+        active, replaced_structure = _active_workspace_from_upload(structure_upload, upload_sha256)
     except Exception as exc:
         st.error(i18n.error_text(exc, "file.structure_read_failed"))
         return
@@ -952,14 +895,9 @@ def main() -> None:
         default_style,
         force=replaced_structure,
     )
-    _render_json_imports(
-        active,
-        visual_state,
-        style_upload,
-        snapshot_upload,
-        file_module,
-        i18n,
-    )
+    _render_json_imports(active, visual_state, style_upload, snapshot_upload, file_module, i18n)
+    with file_module:
+        _offer_upload_restore(active, upload_sha256, i18n)
     visual_state, export_name, download_container = _render_global_forms(
         active,
         visual_state,

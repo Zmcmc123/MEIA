@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -13,27 +14,28 @@ from ase.io import write
 from streamlit.testing.v1 import AppTest
 
 import app as app_module
+from meia import __version__ as meia_version
 from app import (
     ACTIVE_WORKSPACE_KEY,
     ATOM_SELECTION_DRAFT_REVISION_KEY,
-    PENDING_SNAPSHOT_HASH_KEY,
     PREVIEW_ARTIFACT_KEY,
     RESET_STYLE_BASELINE_KEY,
+    SNAPSHOT_IMPORT_KEY,
     RESET_WIDGET_REINITIALIZE_KEY,
-    SNAPSHOT_CONFIRMATION_KEY,
-    SNAPSHOT_CONFIRMATION_RESET_KEY,
+    SNAPSHOT_CONFIRM_KEY,
+    UPLOADED_WORKSPACE_KEY,
     VISUAL_STRUCTURE_ID_KEY,
-    _commit_confirmed_snapshot,
+    _active_workspace_from_upload,
+    _apply_pending_snapshot,
     _consume_reset_widget_reinitialize,
-    _consume_snapshot_confirmation_reset,
+    _offer_upload_restore,
     _periodic_diagnostic_notice,
     _render_export_downloads,
     _render_json_imports,
-    _reset_snapshot_confirmation_for_payload,
     atom_selection_draft_widget_key,
 )
 from meia.style import AtomSelectionSettings, AtomCellSettings, PortableStyle
-from meia.i18n import APP_LOCALE_KEY, APP_LOCALE_SOURCE_KEY, Locale, LocalizedError
+from meia.i18n import APP_LOCALE_KEY, APP_LOCALE_SOURCE_KEY, I18n, Locale, LocalizedError
 from meia.io import StructureReadError
 from meia.periodic_display import CellPeriodicSettings, PeriodicDisplayDiagnostic, PeriodicRange
 from meia.presets import PresetError, load_default_style, style_preset_to_json, workspace_snapshot_to_json
@@ -41,7 +43,14 @@ from meia.preview import PreviewArtifact, PreviewKey
 from meia.sidebar import VISUAL_STATE_KEY
 from meia.view_state import CameraState
 from meia.state import VisualizationState
-from meia.workspace import ActiveWorkspace, build_style_preset, build_workspace_snapshot, stage_snapshot
+from meia.workspace import (
+    ActiveWorkspace,
+    SnapshotImport,
+    SnapshotImportStatus,
+    UploadedStructure,
+    build_style_preset,
+    build_workspace_snapshot,
+)
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 
@@ -175,7 +184,7 @@ def _portable_style_with_complete_palette(**changes):
     return replace(PortableStyle(atom_cell=atom_cell), **changes)
 
 
-def test_snapshot_commit_preserves_old_session_values_when_validation_rejects():
+def test_snapshot_commit_preserves_old_session_values_when_validation_rejects(monkeypatch):
     old_atoms = Atoms("H", positions=[[0, 0, 0]])
     old_active = ActiveWorkspace.from_upload(old_atoms, "old.xyz")
     old_state = VisualizationState(load_default_style().style)
@@ -196,19 +205,18 @@ def test_snapshot_commit_preserves_old_session_values_when_validation_rejects():
             cell_periodic=CellPeriodicSettings(a=PeriodicRange(0, 25_001)),
         )
     )
-    pending = stage_snapshot(
-        build_workspace_snapshot(
-            snapshot_atoms,
-            "too-large.legacy",
-            invalid_state,
-            "too-large",
-            "0.8.0",
-        )
+    flow = SnapshotImport()
+    flow.sync(
+        build_workspace_snapshot(snapshot_atoms, "too-large.legacy", invalid_state, "too-large", "0.8.0"),
+        "payload",
     )
+    fake = _ImportBoundaryStreamlit(session_state, set())
+    monkeypatch.setattr(app_module, "st", fake)
 
-    with pytest.raises(PresetError, match="50,000"):
-        _commit_confirmed_snapshot(session_state, pending, confirmed=True)
+    _apply_pending_snapshot(session_state, flow, confirmed=True, i18n=I18n(Locale.EN))
 
+    assert len(fake.errors) == 1 and "50,000" in fake.errors[0]
+    assert flow.payload_sha256 == "payload"  # 未成功：流程保持待确认
     assert session_state[ACTIVE_WORKSPACE_KEY] is old_active
     assert session_state["meia_visual_state"] is old_state
     assert session_state[VISUAL_STRUCTURE_ID_KEY] == old_active.structure_id
@@ -221,6 +229,8 @@ class _ImportBoundaryStreamlit:
         self.session_state = session_state
         self.submitted_labels = set(submitted_labels)
         self.errors = []
+        self.captions = []
+        self.clicked = set()
         self.rerun_count = 0
 
     def form(self, *_args, **_kwargs):
@@ -244,17 +254,14 @@ class _ImportBoundaryStreamlit:
     def warning(self, _message):
         return None
 
+    def caption(self, message):
+        self.captions.append(message)
+
+    def button(self, _label, *, key=None, **_kwargs):
+        return key in self.clicked
+
     def rerun(self):
         self.rerun_count += 1
-
-
-class _JsonUpload:
-    def __init__(self, name, payload):
-        self.name = name
-        self._payload = payload
-
-    def getvalue(self):
-        return self._payload
 
 
 def test_periodic_diagnostic_notice_lists_unique_atoms_and_element_pairs():
@@ -295,26 +302,32 @@ def test_periodic_diagnostic_notice_is_absent_without_diagnostics():
     assert _periodic_diagnostic_notice(context) is None
 
 
-def test_new_snapshot_requires_a_fresh_overwrite_confirmation():
-    """取消后或换文件时，不得沿用上一份快照的覆盖确认。"""
-    state = {
-        PENDING_SNAPSHOT_HASH_KEY: "first-payload",
-        SNAPSHOT_CONFIRMATION_KEY: True,
-    }
-
-    changed = _reset_snapshot_confirmation_for_payload(
-        state,
-        "second-payload",
+def test_snapshot_import_flow_remembers_cancelled_payload_until_retried():
+    """取消后同一文件不再自动暂存；换文件重新开始；重试才再次暂存。"""
+    state = VisualizationState(load_default_style().style)
+    first, second = (
+        build_workspace_snapshot(Atoms("H", positions=[[0, 0, 0]]), name, state, name, "0.11.0")
+        for name in ("first", "second")
     )
+    flow = SnapshotImport()
+    assert flow.sync(None, None) is SnapshotImportStatus.IDLE
 
-    assert changed is True
-    assert state[SNAPSHOT_CONFIRMATION_KEY] is False
+    assert flow.sync(first, "sha-first") is SnapshotImportStatus.PENDING
+    assert flow.sync(first, "sha-first") is SnapshotImportStatus.PENDING
+    assert flow.payload_sha256 == "sha-first"
 
-    state[SNAPSHOT_CONFIRMATION_KEY] = True
-    state[SNAPSHOT_CONFIRMATION_RESET_KEY] = True
-    _consume_snapshot_confirmation_reset(state)
-    assert state[SNAPSHOT_CONFIRMATION_KEY] is False
-    assert SNAPSHOT_CONFIRMATION_RESET_KEY not in state
+    flow.cancel()
+    assert flow.sync(first, "sha-first") is SnapshotImportStatus.CANCELLED
+    assert flow.pending is None
+    assert flow.sync(second, "sha-second") is SnapshotImportStatus.PENDING  # 换文件重新开始
+
+    flow.retry()
+    assert flow.sync(second, "sha-second") is SnapshotImportStatus.PENDING
+    flow.complete()
+    assert flow.sync(second, "sha-second") is SnapshotImportStatus.IDLE
+    assert flow.cancelled is False
+    assert flow.sync(None, None) is SnapshotImportStatus.IDLE
+    assert (flow.payload_sha256, flow.handled_sha256) == (None, None)
 
 
 def test_reset_reinitialize_consumes_browser_rehydrated_visual_drafts():
@@ -350,7 +363,7 @@ def test_app_reset_clears_browser_rehydrated_selection_draft():
     next(
         item for item in app.text_input if item.label == "按序号加入选择"
     ).set_value("1")
-    next(item for item in app.button if item.label == "一键还原初始配置").click()
+    app.button(key="meia_reset_visual_modules").click()
     app.run(timeout=30)
 
     selection_range = next(
@@ -471,6 +484,8 @@ def test_loaded_app_renders_3d_2d_preview_and_downloads():
 
 
 class _Upload:
+    """st.file_uploader / UploadedFile 的最小替身。"""
+
     def __init__(self, name, payload):
         self.name = name
         self._payload = payload
@@ -498,6 +513,57 @@ def test_upload_reads_the_structure_and_skips_unchanged_payloads(monkeypatch, tm
         resolve(_Upload("broken.xyz", b"not a structure"))
 
 
+def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tmp_path):
+    """应用快照后，上传器仍是同一载荷时不得被覆盖，并提供返回上传构型的入口。"""
+    source = tmp_path / "water.xyz"
+    write(source, Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]))
+    payload = source.read_bytes()
+    digest = sha256(payload).hexdigest()
+    session_state = {}
+    monkeypatch.setattr(app_module, "st", SimpleNamespace(session_state=session_state))
+    uploaded, _ = _active_workspace_from_upload(_Upload("water.xyz", payload), digest)
+    snapshot_ws = ActiveWorkspace.from_snapshot(
+        build_workspace_snapshot(
+            Atoms("C", positions=[[0, 0, 0]]), "snap.xyz", VisualizationState(load_default_style().style), "s", "0.11.0"
+        )
+    )
+    session_state[ACTIVE_WORKSPACE_KEY] = snapshot_ws
+
+    # 同一载荷：保持快照为活动结构，但记住上传的工作区以便返回。
+    assert _active_workspace_from_upload(_Upload("water.xyz", payload), digest) == (snapshot_ws, False)
+    actions = []
+    fake = SimpleNamespace(
+        session_state=session_state,
+        button=lambda _label=None, **kwargs: actions.append(kwargs["key"]) or True,
+        rerun=lambda: actions.append("rerun"),
+    )
+    monkeypatch.setattr(app_module, "st", fake)
+
+    # 活动结构就是上传本身：没有返回入口。
+    _offer_upload_restore(uploaded, digest, I18n(Locale.EN))
+    assert actions == []
+    _offer_upload_restore(snapshot_ws, digest, I18n(Locale.EN))
+    _offer_upload_restore(snapshot_ws, "another-payload", I18n(Locale.EN))
+
+    assert actions == ["meia_restore_upload", "rerun"]
+    assert session_state[ACTIVE_WORKSPACE_KEY] is uploaded
+    assert "snap.xyz" not in session_state["meia_notice"]
+
+
+def test_import_shows_a_non_blocking_notice_for_other_meia_versions(monkeypatch):
+    style = _portable_style_with_complete_palette()
+    incoming = style_preset_to_json(
+        build_style_preset(VisualizationState(style), "incoming", "0.10.0")
+    ).encode("utf-8")
+    fake = _ImportBoundaryStreamlit({}, set())
+    monkeypatch.setattr(app_module, "st", fake)
+
+    _render_json_imports(None, VisualizationState(style), _Upload("incoming.meia.json", incoming), None, nullcontext())
+
+    assert len(fake.captions) == 1 and "0.10.0" in fake.captions[0] and meia_version in fake.captions[0]
+    assert fake.errors == []
+
+
 def test_style_import_updates_state_and_reset_baseline_only_when_applied(monkeypatch):
     active = ActiveWorkspace.from_upload(
         Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]),
@@ -520,14 +586,14 @@ def test_style_import_updates_state_and_reset_baseline_only_when_applied(monkeyp
     monkeypatch.setattr(app_module, "st", fake)
 
     _render_json_imports(
-        active, current, _JsonUpload("incoming.meia.json", incoming), None, nullcontext()
+        active, current, _Upload("incoming.meia.json", incoming), None, nullcontext()
     )
     assert session_state[RESET_STYLE_BASELINE_KEY] is old_baseline
     assert "meia_visual_state" not in session_state
 
     fake.submitted_labels.add("应用通用风格预设")
     _render_json_imports(
-        active, current, _JsonUpload("incoming.meia.json", incoming), None, nullcontext()
+        active, current, _Upload("incoming.meia.json", incoming), None, nullcontext()
     )
 
     assert session_state[RESET_STYLE_BASELINE_KEY] == incoming_style
@@ -558,7 +624,7 @@ def test_snapshot_import_needs_confirmation_and_replaces_the_workspace(monkeypat
     }
     fake = _ImportBoundaryStreamlit(session_state, set())
     monkeypatch.setattr(app_module, "st", fake)
-    upload = _JsonUpload("snapshot.workspace.meia.json", payload)
+    upload = _Upload("snapshot.workspace.meia.json", payload)
 
     _render_json_imports(old_active, state, None, upload, nullcontext())
     assert session_state[ACTIVE_WORKSPACE_KEY] is old_active
@@ -568,8 +634,37 @@ def test_snapshot_import_needs_confirmation_and_replaces_the_workspace(monkeypat
 
     assert session_state[ACTIVE_WORKSPACE_KEY].source_name == "snapshot.xyz"
     assert session_state[ACTIVE_WORKSPACE_KEY].atoms.get_chemical_symbols() == ["H", "O"]
-    assert session_state[RESET_STYLE_BASELINE_KEY] is baseline
+    # 还原基准跟随快照自带的风格。
+    assert session_state[RESET_STYLE_BASELINE_KEY] == state.style
     assert fake.rerun_count == 1
+
+
+def test_cancelled_snapshot_offers_feedback_and_retry(monkeypatch):
+    """取消后重选同一文件：明确反馈 + 重试按钮，重试才重新暂存。"""
+    state = VisualizationState(load_default_style().style)
+    payload = workspace_snapshot_to_json(
+        build_workspace_snapshot(Atoms("H", positions=[[0, 0, 0]]), "snapshot.xyz", state, "s", "0.11.0")
+    ).encode("utf-8")
+    session_state = {}
+    fake = _ImportBoundaryStreamlit(session_state, set())
+    monkeypatch.setattr(app_module, "st", fake)
+    upload = _Upload("snapshot.workspace.meia.json", payload)
+    flow = lambda: session_state[SNAPSHOT_IMPORT_KEY]
+
+    _render_json_imports(None, state, None, upload, nullcontext())  # 暂存
+    assert flow().pending is not None and not fake.captions
+    fake.submitted_labels.add("取消本次快照导入")
+    _render_json_imports(None, state, None, upload, nullcontext())  # 取消
+    assert flow().pending is None and fake.rerun_count == 1
+    fake.submitted_labels.clear()
+    _render_json_imports(None, state, None, upload, nullcontext())  # 同一文件：只反馈
+    assert flow().pending is None and fake.captions and fake.rerun_count == 1
+
+    fake.clicked.add("meia_snapshot_retry")
+    _render_json_imports(None, state, None, upload, nullcontext())  # 重试
+    assert fake.rerun_count == 2
+    _render_json_imports(None, state, None, upload, nullcontext())  # 重新暂存
+    assert flow().pending is not None and flow().payload_sha256 is not None
 
 
 class _DownloadStreamlit:
