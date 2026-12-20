@@ -533,6 +533,46 @@ def test_duplicate_color_strength_atom_is_rejected():
     assert info.value.message_params == {"indices": "#3"}
 
 
+def _key_order(node):
+    if isinstance(node, dict):
+        return {key: _key_order(value) for key, value in node.items()}
+    return [_key_order(value) for value in node[:2]] if isinstance(node, list) else None
+
+
+def test_serialized_key_order_matches_the_committed_files():
+    example = PROJECT_ROOT / "examples" / "meia-visual-state.workspace.meia.json"
+
+    style_text = style_preset_to_json(load_default_style())
+    snapshot_text = workspace_snapshot_to_json(parse_preset(example.read_bytes()))
+
+    assert _key_order(json.loads(style_text)) == _key_order(json.loads(DEFAULT_STYLE_PATH.read_text(encoding="utf-8")))
+    assert _key_order(json.loads(snapshot_text)) == _key_order(json.loads(example.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message_key"),
+    [
+        # 单条成键规则内先校验 min/max，再校验 enabled 与 unwrap。
+        (lambda d: d["bonds"]["pair_rules"][0].update(enabled="yes", min_distance_angstrom="x"), "preset.number_required"),
+        # 元素对乘数与成键规则（阶段 0）先于视角（阶段 1）和导出格式（阶段 2）。
+        (lambda d: (d["view"].update(rotation=5), d["bonds"]["pair_rule_defaults"]["pair_distance_multipliers"].append(
+            {"elements": ["H", "O"], "multiplier": 1.5})), "preset.duplicate_pair_multiplier"),
+        (lambda d: (d["export"].update(format="x"), d["view"].update(rotation=5)), "preset.string_required"),
+        # ranges.a 的内部形状不在早期形状检查之列，晚于 atoms.outline_width。
+        (lambda d: (d["atoms"].update(outline_width="x"), d["cell_periodic"]["ranges"]["a"].update(start="x")),
+         "preset.number_required"),
+    ],
+)
+def test_error_precedence_with_several_faults_stays_stable(mutate, message_key):
+    data = json.loads(style_preset_to_json(_style_preset()))
+    mutate(data)
+
+    with pytest.raises(PresetError) as info:
+        parse_preset(json.dumps(data))
+
+    assert info.value.message_key == message_key
+
+
 def test_default_style_is_a_complete_generic_v7_preset():
     preset = load_default_style()
 
