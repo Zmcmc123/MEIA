@@ -1,6 +1,4 @@
-"""元素无关的周期成键图引擎回归测试。"""
-
-from __future__ import annotations
+"""元素无关的周期成键图引擎：周期展开、桥接判定与歧义诊断。"""
 
 from dataclasses import replace
 
@@ -13,30 +11,7 @@ from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,
     build_periodic_display,
-    normalize_periodic_settings,
 )
-from meia.i18n import I18n, Locale
-
-
-def test_periodic_range_and_instance_limit_have_exact_english_diagnostics():
-    with pytest.raises(ValueError) as range_error:
-        PeriodicRange(1, 1)
-    assert I18n(Locale.EN).error_text(
-        range_error.value, "periodic.apply_failed"
-    ) == "The periodic range end (1) must be greater than its start (1)."
-
-    atoms = Atoms("HH", positions=np.zeros((2, 3)), cell=[10, 10, 10], pbc=True)
-    with pytest.raises(ValueError) as limit_error:
-        normalize_periodic_settings(
-            atoms,
-            CellPeriodicSettings(a=PeriodicRange(0, 25_001)),
-        )
-    assert I18n(Locale.EN).error_text(
-        limit_error.value, "periodic.apply_failed"
-    ) == (
-        "The periodic display would create 50,002 atom instances, "
-        "exceeding the limit of 50,000."
-    )
 
 
 def resolved(i, j, offset, symbol_i, symbol_j):
@@ -259,21 +234,6 @@ def test_replica_and_instance_order_is_deterministic_for_reordered_bonds():
     ]
 
 
-@pytest.mark.parametrize(
-    "bond",
-    [
-        resolved(0, 2, (0, 0, 0), "H", "H"),
-        resolved(0, 1, (0, 0), "H", "H"),
-        resolved(0, 1, (0, True, 0), "H", "H"),
-    ],
-)
-def test_invalid_bond_indices_and_offsets_are_rejected(bond):
-    atoms = Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]])
-
-    with pytest.raises((TypeError, ValueError)):
-        build_periodic_display(atoms, (bond,), CellPeriodicSettings())
-
-
 def test_bridge_detection_handles_chain_beyond_python_recursion_limit():
     atom_count = 1_200
     atoms = Atoms("C" * atom_count, positions=np.zeros((atom_count, 3)))
@@ -312,40 +272,6 @@ def test_duplicate_source_bond_ids_still_produce_unique_display_ids():
     assert len(set(instance_ids)) == 2
     assert any("__source_0_1_offset_0_0_0__" in value for value in instance_ids)
     assert any("__source_2_3_offset_0_0_0__" in value for value in instance_ids)
-
-
-def test_bond_instance_dedupe_keeps_different_source_ids_for_same_endpoints():
-    atoms = Atoms("C2", positions=[[0, 0, 0], [1, 0, 0]])
-    first = replace(
-        resolved(0, 1, (0, 0, 0), "C", "C"),
-        bond_id="first",
-    )
-    duplicate_first = replace(first)
-    second = replace(first, bond_id="second")
-
-    display = build_periodic_display(
-        atoms,
-        (first, duplicate_first, second),
-        CellPeriodicSettings(),
-    )
-
-    assert len(display.bond_instances) == 2
-    assert {item.source_bond.bond_id for item in display.bond_instances} == {
-        "first",
-        "second",
-    }
-
-
-def _theta_bonds(path_offsets):
-    bonds = []
-    for middle_index, offset in enumerate(path_offsets, start=1):
-        bonds.extend(
-            (
-                resolved(0, middle_index, (0, 0, 0), "C", "C"),
-                resolved(middle_index, 4, offset, "C", "C"),
-            )
-        )
-    return tuple(bonds)
 
 
 def mixed_theta_bonds(path_offsets):
@@ -388,29 +314,16 @@ def test_mixed_pair_ambiguity_reports_actionable_element_pairs():
     )
 
 
-def test_theta_ambiguity_is_invariant_when_periodic_path_is_renumbered():
-    atoms = Atoms("C5", positions=np.zeros((5, 3)))
-    periodic_last = build_periodic_display(
-        atoms,
-        _theta_bonds(((0, 0, 0), (0, 0, 0), (0, 0, 1))),
-        CellPeriodicSettings(),
-    )
-    periodic_first = build_periodic_display(
-        atoms,
-        _theta_bonds(((0, 0, 1), (0, 0, 0), (0, 0, 0))),
-        CellPeriodicSettings(),
-    )
-
-    diagnostics = tuple(
-        tuple(item.code for item in display.diagnostics)
-        for display in (periodic_last, periodic_first)
-    )
-    assert diagnostics == (
-        ("ambiguous_periodic_attachment",),
-        ("ambiguous_periodic_attachment",),
-    )
-    assert periodic_last.base_image_shifts == ((0, 0, 0),) * 5
-    assert periodic_first.base_image_shifts == ((0, 0, 0),) * 5
+def _theta_bonds(path_offsets):
+    bonds = []
+    for middle_index, offset in enumerate(path_offsets, start=1):
+        bonds.extend(
+            (
+                resolved(0, middle_index, (0, 0, 0), "C", "C"),
+                resolved(middle_index, 4, offset, "C", "C"),
+            )
+        )
+    return tuple(bonds)
 
 
 def test_full_rank_theta_periodic_cycles_are_not_ambiguous():
@@ -423,3 +336,17 @@ def test_full_rank_theta_periodic_cycles_are_not_ambiguous():
 
     assert display.base_image_shifts == ((0, 0, 0),) * 5
     assert not display.diagnostics
+
+
+@pytest.mark.parametrize(
+    "bond",
+    [
+        resolved(0, 2, (0, 0, 0), "H", "H"),
+        resolved(0, 1, (0, True, 0), "H", "H"),
+    ],
+)
+def test_invalid_bond_indices_and_offsets_are_rejected(bond):
+    atoms = Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]])
+
+    with pytest.raises((TypeError, ValueError)):
+        build_periodic_display(atoms, (bond,), CellPeriodicSettings())

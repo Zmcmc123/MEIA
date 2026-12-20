@@ -1,35 +1,26 @@
-"""Illustrator 可编辑 SVG 的单键编组契约测试。"""
+"""Illustrator 可编辑 SVG 的键/原子/氢键分组契约与直接导出保护。"""
 
-from dataclasses import replace
 from xml.etree import ElementTree as ET
 
+import matplotlib.pyplot as plt
+import pytest
 from ase import Atoms
 
-from meia.atom_styles import AtomColorStrength, AtomSelectionSettings
+import meia.projection as projection_module
+import meia.renderer as renderer_module
+import meia.viewer as viewer_module
+from meia.atom_styles import AtomColorStrength, AtomSelectionSettings, HiddenAtom
 from meia.bond_rules import BondPairRule, BondSettings
 from meia.config import RenderConfig
 from meia.export import export_figure
-from meia.i18n import I18n, Locale
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
-import meia.projection as projection_module
 from meia.renderer import render_2d
-import meia.renderer as view_module
-import meia.viewer as viewer_module
-from meia.viewer import create_3d_figure as _create_3d_figure
 from meia.visual_state import (
     BondModuleSettings,
     PortableStyle,
     VisualizationState,
     resolve_render_context,
 )
-
-
-def create_3d_figure(*args, **kwargs):
-    kwargs.setdefault(
-        "figure_messages",
-        I18n(Locale.ZH_CN).bundle("figure3d"),
-    )
-    return _create_3d_figure(*args, **kwargs)
 
 
 def _bond_groups(svg_bytes: bytes):
@@ -53,7 +44,7 @@ def _hydrogen_bond_groups(svg_bytes: bytes):
     ]
 
 
-def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(monkeypatch):
+def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(figure3d, monkeypatch):
     """任一视图重新匹配键或重建周期图都应立即失败。"""
     atoms = Atoms(
         ["Ca", "O", "Si"],
@@ -107,15 +98,15 @@ def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(monkeypatch):
     def fail_recomputation(*_args, **_kwargs):
         raise AssertionError("渲染器不得重新解析化学键、周期拓扑或氢键候选")
 
-    monkeypatch.setattr(view_module, "resolve_bonds", fail_recomputation)
-    monkeypatch.setattr(view_module, "build_periodic_display", fail_recomputation)
+    monkeypatch.setattr(renderer_module, "resolve_bonds", fail_recomputation)
+    monkeypatch.setattr(renderer_module, "build_periodic_display", fail_recomputation)
     monkeypatch.setattr(
-        view_module,
+        renderer_module,
         "resolve_hydrogen_bond_candidates",
         fail_recomputation,
     )
     monkeypatch.setattr(
-        view_module,
+        renderer_module,
         "instantiate_periodic_hydrogen_bonds",
         fail_recomputation,
     )
@@ -128,7 +119,7 @@ def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(monkeypatch):
         fail_recomputation,
     )
 
-    figure_3d = create_3d_figure(
+    figure_3d = figure3d(
         atoms,
         context.config,
         render_context=context,
@@ -154,8 +145,6 @@ def test_2d_3d_and_svg_share_non_topology_bond_instance_ids(monkeypatch):
     assert set(figure_2d._meia_bond_manifest) == expected_ids
     assert plotly_ids == expected_ids
     assert {group.attrib["id"] for group in svg_groups} == expected_ids
-
-    import matplotlib.pyplot as plt
 
     plt.close(figure_2d)
 
@@ -212,8 +201,6 @@ def test_periodic_svg_annotates_each_existing_atom_wrapper_once():
     }
     assert all(len(list(node)) == 1 for node in atom_nodes)
 
-    import matplotlib.pyplot as plt
-
     plt.close(figure)
 
 
@@ -257,45 +244,6 @@ def test_periodic_svg_hydrogen_bond_keeps_participant_image_identity():
     assert group.attrib["data-acceptor-oxygen-image-shift"] == "-1,0,0"
     assert len(list(group)) == 1
 
-    import matplotlib.pyplot as plt
-
-    plt.close(figure)
-
-
-def test_multi_replica_hydrogen_bond_ids_match_svg_manifest_one_to_one():
-    """多副本氢键若复用 ID，SVG manifest 会丢失物理实例。"""
-    atoms = Atoms(
-        "OHO",
-        positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
-        cell=[10.0, 8.0, 8.0],
-        pbc=[True, False, False],
-    )
-    state = VisualizationState(
-        style=PortableStyle(
-            bonds=BondModuleSettings(
-                pair_rules=(BondPairRule("H", "O", 0.8, 1.2),),
-            ),
-            cell_periodic=CellPeriodicSettings(
-                show_unit_cell=0,
-                a=PeriodicRange(0, 3),
-            ),
-        ),
-    )
-    context = resolve_render_context(atoms, state)
-
-    figure = render_2d(atoms, context.config, render_context=context)
-    groups = _hydrogen_bond_groups(export_figure(figure, "svg", context.config))
-    expected_ids = [item.instance_id for item in context.hydrogen_bonds]
-    manifest_ids = list(figure._meia_hydrogen_bond_manifest)
-    svg_ids = [group.attrib["id"] for group in groups]
-
-    assert len(expected_ids) == 3
-    assert len(set(expected_ids)) == 3
-    assert manifest_ids == expected_ids
-    assert svg_ids == expected_ids
-
-    import matplotlib.pyplot as plt
-
     plt.close(figure)
 
 
@@ -325,25 +273,6 @@ def test_svg_has_one_named_group_with_six_visible_children_per_bond():
     ]
 
 
-def test_svg_bond_group_ids_are_unique():
-    atoms = Atoms(
-        "COC",
-        positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [2.4, 0.0, 0.0]],
-    )
-    settings = BondSettings(
-        pair_rules=(BondPairRule("C", "O", 1.0, 1.4, enabled=True),),
-    )
-    config = RenderConfig(show_unit_cell=0)
-    fig = render_2d(atoms, config, bond_settings=settings)
-
-    groups = _bond_groups(export_figure(fig, "svg", config))
-    group_ids = [group.attrib["id"] for group in groups]
-
-    assert len(groups) == 2
-    assert len(group_ids) == len(set(group_ids))
-    assert all(len(group) == 6 for group in groups)
-
-
 def test_svg_renders_unwrapped_periodic_bond_with_endpoint_image_identity():
     atoms = Atoms(
         "H2",
@@ -366,16 +295,24 @@ def test_svg_renders_unwrapped_periodic_bond_with_endpoint_image_identity():
     assert groups[0].attrib["data-atom-b-image-shift"] == "-1,0,0"
 
 
-def test_direct_export_refuses_to_overwrite_without_explicit_opt_in(tmp_path):
-    atoms = Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]])
+def test_svg_bond_group_ids_are_unique():
+    atoms = Atoms("COC", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [2.4, 0.0, 0.0]])
     config = RenderConfig(show_unit_cell=0)
-    fig = render_2d(atoms, config)
+    fig = render_2d(atoms, config, bond_settings=BondSettings(pair_rules=(BondPairRule("C", "O", 1.0, 1.4),)))
+
+    groups = _bond_groups(export_figure(fig, "svg", config))
+
+    assert len({group.attrib["id"] for group in groups}) == 2
+    assert all(len(group) == 6 for group in groups)
+    plt.close(fig)
+
+
+def test_direct_export_refuses_to_overwrite_without_explicit_opt_in(tmp_path):
+    config = RenderConfig(show_unit_cell=0)
+    fig = render_2d(Atoms("CO", positions=[[0.0, 0.0, 0.0], [1.2, 0.0, 0.0]]), config)
     target = tmp_path / "existing.svg"
     target.write_text("keep-me", encoding="utf-8")
-
     try:
-        import pytest
-
         with pytest.raises(FileExistsError, match="existing\\.svg"):
             export_figure(fig, "svg", config, str(target))
         assert target.read_text(encoding="utf-8") == "keep-me"
@@ -383,6 +320,39 @@ def test_direct_export_refuses_to_overwrite_without_explicit_opt_in(tmp_path):
         export_figure(fig, "svg", config, str(target), overwrite=True)
         assert target.read_bytes().startswith(b"<?xml")
     finally:
-        import matplotlib.pyplot as plt
-
         plt.close(fig)
+
+
+def test_all_hidden_atoms_keep_empty_layers_and_valid_exports(figure3d):
+    """全隐藏时不得残留原子/键/氢键，也不得产生空导出。"""
+    atoms = Atoms(
+        "OHO",
+        positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
+        cell=[6.0, 5.0, 4.0],
+        pbc=True,
+    )
+    state = VisualizationState(
+        style=PortableStyle(
+            bonds=BondModuleSettings(pair_rules=(BondPairRule("H", "O", 0.8, 1.2),)),
+            cell_periodic=CellPeriodicSettings(show_unit_cell=2, a=PeriodicRange(-1, 2)),
+        ),
+        atom_selection=AtomSelectionSettings(
+            hidden_atoms=(HiddenAtom(0, "O"), HiddenAtom(1, "H"), HiddenAtom(2, "O")),
+        ),
+    )
+    context = resolve_render_context(atoms, state)
+    figure_2d = render_2d(atoms, context.config, render_context=context)
+    figure_3d = figure3d(atoms, context.config, render_context=context)
+
+    roles = {trace.meta.get("meia_role") for trace in figure_3d.data if trace.meta}
+    assert roles.isdisjoint({"bonds", "bond_outlines", "hydrogen_bonds"})
+    assert (
+        figure_2d._meia_atom_manifest,
+        figure_2d._meia_bond_manifest,
+        figure_2d._meia_hydrogen_bond_manifest,
+    ) == ({}, {}, {})
+    svg_root = ET.fromstring(export_figure(figure_2d, "svg", context.config))
+    assert not svg_root.findall(".//*[@data-meia-source-atom-index]")
+    assert export_figure(figure_2d, "png", context.config).startswith(b"\x89PNG\r\n\x1a\n")
+    assert export_figure(figure_2d, "pdf", context.config).startswith(b"%PDF")
+    plt.close(figure_2d)

@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import ast
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from meia.i18n import I18n, Locale, LocalizedError, validate_catalog_pair
+from meia.i18n import (
+    APP_LOCALE_KEY,
+    APP_LOCALE_SOURCE_KEY,
+    I18n,
+    Locale,
+    LocalizedError,
+    initialize_locale,
+    locale_cookie_markup,
+    load_locale,
+    set_manual_locale,
+    validate_catalog_pair,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,9 +29,11 @@ def test_catalogs_have_identical_keys_and_placeholders():
 
 
 def test_plural_forms_and_bundles_follow_the_active_locale():
-    assert I18n(Locale.ZH_CN).text("viewer.selection.count", count=1, pending="") == "临时选择 1 个原子"
-    assert I18n(Locale.EN).text("viewer.selection.count", count=1, pending="") == "Temporary selection: 1 atom"
-    assert I18n(Locale.EN).text("viewer.selection.count", count=2, pending="") == "Temporary selection: 2 atoms"
+    count = partial(I18n(Locale.ZH_CN).text, "viewer.selection.count", pending="")
+    assert count(count=1) == "临时选择 1 个原子"
+    english = partial(I18n(Locale.EN).text, "viewer.selection.count", pending="")
+    assert english(count=1) == "Temporary selection: 1 atom"
+    assert english(count=2) == "Temporary selection: 2 atoms"
     bundle = I18n(Locale.EN).bundle("viewer")
     assert bundle["camera.apply"] == "Apply Current View"
     assert all(not key.startswith("viewer.") for key in bundle)
@@ -86,3 +100,36 @@ def test_streamlit_surface_strings_are_catalog_owned():
             ):
                 violations.append((relative_path, node.lineno, node.value))
     assert violations == []
+
+
+@pytest.mark.parametrize(
+    ("accept_language", "expected"),
+    [
+        ("en-US,en;q=0.9", Locale.EN),
+        ("zh-TW,zh;q=0.9,en;q=0.8", Locale.ZH_CN),
+        ("en;q=0,zh-CN;q=1", Locale.ZH_CN),
+        (None, Locale.ZH_CN),
+    ],
+)
+def test_browser_language_initializes_locale_with_chinese_fallback(accept_language, expected):
+    session = {"meia_visual_state": "untouched"}
+
+    assert initialize_locale(session, stored_locale=None, accept_language=accept_language) is expected
+
+    assert session[APP_LOCALE_SOURCE_KEY] == "browser"
+    assert session["meia_visual_state"] == "untouched"
+
+
+def test_stored_or_manual_locale_wins_and_is_persisted_as_cookie():
+    session = {}
+    assert initialize_locale(session, stored_locale="en", accept_language="zh-CN") is Locale.EN
+    assert session[APP_LOCALE_SOURCE_KEY] == "manual"
+    assert set_manual_locale(session, Locale.ZH_CN) is Locale.ZH_CN
+    assert initialize_locale(session, stored_locale=None, accept_language="en") is Locale.ZH_CN
+    assert locale_cookie_markup(Locale.EN) == (
+        '<script>document.cookie = "meia.locale=en; Path=/; '
+        'Max-Age=31536000; SameSite=Lax";</script>'
+    )
+    session[APP_LOCALE_KEY] = "fr"
+    assert load_locale(session) is None
+    assert APP_LOCALE_KEY not in session

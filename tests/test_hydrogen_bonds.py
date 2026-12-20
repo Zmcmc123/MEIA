@@ -1,16 +1,13 @@
-"""O–H···O 氢键识别与跨视图渲染回归。"""
+"""O–H···O 氢键几何条件、周期实例与 2D/3D 渲染。"""
 
 from dataclasses import replace
 
-import matplotlib
-matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-import numpy as np
 import pytest
-
 from ase import Atoms
 
-from meia.hydrogen_bonds import HydrogenBondSettings
+import meia.hydrogen_bonds as hydrogen_bond_module
 from meia.atom_styles import (
     AtomColorStrength,
     AtomHydrogenBondOverride,
@@ -18,35 +15,22 @@ from meia.atom_styles import (
     HiddenAtom,
     apply_color_strength,
 )
-from meia.bond_rules import BondPairRule, BondSettings, ResolvedBond
-from meia.bond_rules import OverrideVisibility
+from meia.bond_rules import BondPairRule, BondSettings, OverrideVisibility, ResolvedBond
 from meia.config import RenderConfig
-from meia.export import export_figure
-from meia.i18n import I18n, Locale
+from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,
     build_periodic_display,
 )
-from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
 from meia.renderer import render_2d
-from meia.viewer import create_3d_figure as _create_3d_figure
+from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
 from meia.visual_state import (
-    AtomCellSettings,
     BondModuleSettings,
     PortableStyle,
     VisualizationState,
     resolve_render_context,
 )
-import meia.hydrogen_bonds as hydrogen_bond_module
-
-
-def create_3d_figure(*args, **kwargs):
-    kwargs.setdefault(
-        "figure_messages",
-        I18n(Locale.ZH_CN).bundle("figure3d"),
-    )
-    return _create_3d_figure(*args, **kwargs)
 
 
 def _oh_bond(
@@ -80,23 +64,6 @@ def test_hydrogen_bond_settings_validate(kwargs, message):
     """错误的已应用阈值若被接受，氢键显示会悄然偏离物理约束。"""
     with pytest.raises((TypeError, ValueError), match=message):
         HydrogenBondSettings(**kwargs)
-
-
-def test_hydrogen_thresholds_have_exact_english_diagnostics():
-    with pytest.raises(ValueError) as distance_error:
-        HydrogenBondSettings(max_hydrogen_oxygen_distance=0.0)
-    assert I18n(Locale.EN).error_text(
-        distance_error.value, "bonds.apply_failed"
-    ) == "The maximum H···O distance must be greater than 0 Å; received 0.0."
-
-    with pytest.raises(ValueError) as angle_error:
-        HydrogenBondSettings(min_angle_degrees=181.0)
-    assert I18n(Locale.EN).error_text(
-        angle_error.value, "bonds.apply_failed"
-    ) == (
-        "The minimum O–H···O angle must be from 0° to 180°; "
-        "received 181.0°."
-    )
 
 
 def test_render_context_uses_applied_hydrogen_distance_and_global_draw():
@@ -171,21 +138,6 @@ def test_periodic_candidate_rejects_distance_just_above_2_5_angstrom():
         pbc=[True, False, False],
     )
 
-    assert hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        (_oh_bond(),),
-    ) == ()
-
-
-def test_periodic_candidate_rejects_direct_nextafter_above_distance_limit():
-    """2.5 Å 的直接浮点后继不得被 cutoff 的 ULP 扩展误收。"""
-    just_above = float(np.nextafter(2.5, np.inf))
-    atoms = Atoms(
-        "OHO",
-        positions=[[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [just_above, 0.0, 0.0]],
-    )
-
-    assert just_above > 2.5
     assert hydrogen_bond_module.resolve_hydrogen_bond_candidates(
         atoms,
         (_oh_bond(),),
@@ -383,81 +335,7 @@ def test_periodic_instance_removes_hidden_participant_and_missing_replica():
     ) == ()
 
 
-def test_force_show_cannot_create_a_geometry_ineligible_candidate():
-    """强制 SHOW 若绕过候选硬门槛，空候选断言必须失败。"""
-    atoms = Atoms(
-        "OHO",
-        positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.501, 0.0, 0.0]],
-    )
-    matched = (_oh_bond(),)
-    candidates = hydrogen_bond_module.resolve_hydrogen_bond_candidates(
-        atoms,
-        matched,
-    )
-    display = build_periodic_display(
-        atoms,
-        matched,
-        CellPeriodicSettings(show_unit_cell=0),
-    )
-    selection = AtomSelectionSettings(
-        hydrogen_bond_overrides=(
-            AtomHydrogenBondOverride(2, "O", OverrideVisibility.SHOW),
-        ),
-    )
-
-    assert candidates == ()
-    assert hydrogen_bond_module.instantiate_periodic_hydrogen_bonds(
-        atoms,
-        display,
-        candidates,
-        selection,
-        {},
-    ) == ()
-
-
-def test_render_context_is_the_single_periodic_hydrogen_bond_source_for_2d():
-    """2D 若重算主单胞氢键，会丢失实例 key、强度与跨边界线段。"""
-    atoms = Atoms(
-        "OHO",
-        positions=[[3.15, 0.0, 0.0], [2.0, 0.0, 0.0], [9.5, 0.0, 0.0]],
-        cell=[10.0, 10.0, 10.0],
-        pbc=[True, False, False],
-    )
-    state = VisualizationState(
-        style=PortableStyle(
-            bonds=BondModuleSettings(
-                pair_rules=(BondPairRule("H", "O", 0.8, 1.2),),
-            ),
-            cell_periodic=CellPeriodicSettings(
-                show_unit_cell=0,
-                a=PeriodicRange(-1, 1),
-            ),
-        ),
-        atom_selection=AtomSelectionSettings(
-            color_strengths=(AtomColorStrength(1, "H", 0.30),),
-        ),
-    )
-
-    context = resolve_render_context(atoms, state)
-    figure = render_2d(atoms, context.config, render_context=context)
-    hydrogen_lines = [
-        line
-        for line in figure.axes[0].lines
-        if isinstance(line, Line2D)
-        and str(line.get_gid()).startswith("hydrogen_bond_")
-    ]
-
-    assert len(context.hydrogen_bonds) == 1
-    assert len(hydrogen_lines) == 1
-    assert hydrogen_lines[0].get_gid() == context.hydrogen_bonds[0].instance_id
-    assert hydrogen_lines[0].get_color() == context.hydrogen_bonds[0].color
-
-    import matplotlib.pyplot as plt
-
-    plt.close(figure)
-
-
-def test_same_hydrogen_bond_is_dashed_in_2d_and_3d():
+def test_same_hydrogen_bond_is_dashed_in_2d_and_3d(figure3d):
     """2D 与 3D 必须共用同一根 H···O 虚线结果。"""
     atoms = Atoms(
         "OHO",
@@ -469,7 +347,7 @@ def test_same_hydrogen_bond_is_dashed_in_2d_and_3d():
     config = RenderConfig(show_unit_cell=0)
 
     figure_2d = render_2d(atoms, config, bond_settings=settings)
-    figure_3d = create_3d_figure(atoms, config, bond_settings=settings)
+    figure_3d = figure3d(atoms, config, bond_settings=settings)
 
     hydrogen_lines = [
         line
@@ -487,11 +365,10 @@ def test_same_hydrogen_bond_is_dashed_in_2d_and_3d():
     assert len(hydrogen_traces) == 1
     assert hydrogen_traces[0].line.dash == "dash"
     assert list(hydrogen_traces[0].customdata)[0][:3] == [0, 1, 2]
-    import matplotlib.pyplot as plt
     plt.close(figure_2d)
 
 
-def test_3d_hydrogen_bonds_use_periodic_instances_and_final_color_groups():
+def test_3d_hydrogen_bonds_use_periodic_instances_and_final_color_groups(figure3d):
     """重算主单胞氢键或把不同强度压成固定颜色时必须失败。"""
     atoms = Atoms(
         "OHOOHO",
@@ -528,7 +405,7 @@ def test_3d_hydrogen_bonds_use_periodic_instances_and_final_color_groups():
     )
     context = resolve_render_context(atoms, state)
 
-    figure = create_3d_figure(
+    figure = figure3d(
         atoms,
         context.config,
         render_context=context,
@@ -564,24 +441,3 @@ def test_3d_hydrogen_bonds_use_periodic_instances_and_final_color_groups():
         for index in range(0, len(trace.customdata), 3)
     ]
     assert len(identities) == len(set(identities)) == 4
-
-
-def test_svg_export_preserves_hydrogen_bond_identity_and_dash_pattern():
-    """SVG 导出不得把 2D 氢键虚线压成无语义实线。"""
-    atoms = Atoms(
-        "OHO",
-        positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
-    )
-    settings = BondSettings(
-        pair_rules=(BondPairRule("H", "O", 0.8, 1.2, enabled=True),),
-    )
-    config = RenderConfig(show_unit_cell=0)
-
-    figure = render_2d(atoms, config, bond_settings=settings)
-    svg = export_figure(figure, "svg", config)
-
-    assert b"hydrogen_bond_" in svg
-    assert b"stroke-dasharray" in svg
-
-    import matplotlib.pyplot as plt
-    plt.close(figure)

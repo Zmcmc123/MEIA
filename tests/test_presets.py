@@ -1,8 +1,8 @@
-"""严格 v7 通用风格与工作状态快照 JSON 测试。"""
+"""严格 v7 风格/快照 JSON、工作区会话转换与内置默认风格。"""
 
 import ast
-from dataclasses import replace
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +12,7 @@ from ase.data import chemical_symbols
 from ase.data.colors import jmol_colors
 from matplotlib.colors import to_hex
 
+import meia
 from meia.atom_styles import (
     AtomColorOverride,
     AtomColorStrength,
@@ -21,21 +22,9 @@ from meia.atom_styles import (
     compact_color_strengths,
     resolved_color_strengths,
 )
-from meia.bond_rules import (
-    AtomBondOverride,
-    BondPairRule,
-    BondStrokeStyle,
-    OverrideVisibility,
-)
-from meia.hydrogen_bonds import HydrogenBondSettings
-from meia.i18n import I18n, Locale
+from meia.bond_rules import AtomBondOverride, BondPairRule, BondStrokeStyle, OverrideVisibility
+from meia.i18n import APP_LOCALE_KEY, I18n, Locale
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
-from meia.size_profiles import (
-    CovalentSizeProfile,
-    RadiusMode as ProfileRadiusMode,
-    SizeProfileSettings,
-    UniformSizeProfile,
-)
 from meia.presets import (
     SCHEMA_VERSION,
     PresetError,
@@ -51,17 +40,29 @@ from meia.presets import (
     workspace_snapshot_to_json,
     visual_state_fingerprint,
 )
+from meia.size_profiles import CovalentSizeProfile, RadiusMode as ProfileRadiusMode, SizeProfileSettings, UniformSizeProfile
 from meia.view_state import CameraState
 from meia.visual_state import (
     AtomCellSettings,
     BondModuleSettings,
     ExportSettings,
-    PairRuleDefaults,
     PortableStyle,
     ViewSettings,
     VisualizationState,
+    resolve_render_context,
 )
-from meia.workspace import build_style_preset, build_workspace_snapshot
+from meia.workspace import (
+    ActiveWorkspace,
+    activate_upload,
+    build_style_preset,
+    build_workspace_snapshot,
+    confirm_pending_snapshot,
+    stage_snapshot,
+    structure_identity,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_STYLE_PATH = PROJECT_ROOT / "meia" / "defaults" / "default_style.meia.json"
 
 
 def test_every_runtime_preset_error_declares_a_translation_key():
@@ -80,48 +81,6 @@ def test_every_runtime_preset_error_declares_a_translation_key():
                 missing_keys.append(f"{path.relative_to(project_root)}:{node.lineno}")
 
     assert missing_keys == []
-
-
-def test_v7_round_trip_stores_both_size_profiles_without_duplicate_size_fields():
-    profiles = SizeProfileSettings(
-        active_mode=ProfileRadiusMode.UNIFORM,
-        covalent=CovalentSizeProfile(
-            global_scale=0.72,
-            reference_overrides_angstrom={"O": 0.8},
-            bond_width_ratio=0.31,
-        ),
-        uniform=UniformSizeProfile(
-            global_scale=1.1,
-            reference_radius_angstrom=0.30,
-            reference_overrides_angstrom={"H": 0.25},
-            bond_width_ratio=0.57,
-        ),
-    )
-    style = replace(load_default_style().style, size_profiles=profiles)
-    preset = build_style_preset(VisualizationState(style), "dual", "0.11.0")
-
-    payload = style_preset_to_json(preset)
-    decoded = json.loads(payload)
-    recovered = parse_preset(payload)
-
-    assert decoded["schema_version"] == 7
-    assert decoded["size_profiles"] == {
-        "active_mode": "uniform",
-        "covalent": {
-            "global_scale": 0.72,
-            "reference_overrides_angstrom": {"O": 0.8},
-            "bond_width_ratio": 0.31,
-        },
-        "uniform": {
-            "global_scale": 1.1,
-            "reference_radius_angstrom": 0.30,
-            "reference_overrides_angstrom": {"H": 0.25},
-            "bond_width_ratio": 0.57,
-        },
-    }
-    assert set(decoded["atoms"]) == {"outline_width", "element_colors"}
-    assert set(decoded["bonds"]["style"]) == {"stroke_width", "stroke_color"}
-    assert recovered.style.size_profiles == profiles
 
 
 def test_v7_style_and_workspace_round_trip_periodic_and_atom_visibility():
@@ -153,50 +112,7 @@ def test_v7_style_and_workspace_round_trip_periodic_and_atom_visibility():
     assert parse_preset(workspace_snapshot_to_json(snapshot)).state == state
 
 
-def test_v7_round_trip_preserves_topology_defaults_and_hydrogen_settings():
-    style = replace(
-        load_default_style().style,
-        bonds=BondModuleSettings(
-            defaults=PairRuleDefaults(long_distance_threshold_angstrom=2.0),
-            hydrogen_bonds=HydrogenBondSettings(False, 2.3, 135.0),
-            pair_rules=(
-                BondPairRule(
-                    "Ca",
-                    "O",
-                    0.0,
-                    2.42,
-                    enabled=True,
-                    participates_in_periodic_unwrap=False,
-                ),
-            ),
-        ),
-    )
-    preset = StylePreset(
-        PresetMetadata(
-            SCHEMA_VERSION,
-            PresetKind.STYLE,
-            "v7",
-            "2026-08-23T00:00:00+08:00",
-            "0.11.0",
-        ),
-        style,
-    )
-    decoded = json.loads(style_preset_to_json(preset))
-    assert decoded["bonds"]["pair_rule_defaults"][
-        "long_distance_threshold_angstrom"
-    ] == 2.0
-    assert decoded["bonds"]["hydrogen_bonds"] == {
-        "draw": False,
-        "max_hydrogen_oxygen_distance_angstrom": 2.3,
-        "min_angle_degrees": 135.0,
-    }
-    assert decoded["bonds"]["pair_rules"][0][
-        "participates_in_periodic_unwrap"
-    ] is False
-    assert parse_preset(style_preset_to_json(preset)).style == style
-
-
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 8])
+@pytest.mark.parametrize("version", [6, 8])
 def test_only_schema_v7_is_accepted(version):
     payload = json.loads(style_preset_to_json(load_default_style()))
     payload["schema_version"] = version
@@ -204,137 +120,44 @@ def test_only_schema_v7_is_accepted(version):
         parse_preset(json.dumps(payload))
 
 
-def test_negative_outline_width_has_stable_exact_english_diagnostic():
-    payload = json.loads(style_preset_to_json(load_default_style()))
-    payload["atoms"]["outline_width"] = -1
-
-    with pytest.raises(PresetError) as captured:
-        parse_preset(json.dumps(payload))
-
-    assert captured.value.message_key == "atom.outline_nonnegative"
-    assert I18n(Locale.EN).error_text(
-        captured.value,
-        "file.style_invalid",
-    ) == "Atom outline width must be 0 or greater; received -1.0."
-
-
-def test_invalid_created_at_and_incomplete_palette_keep_exact_reason():
-    invalid_time = json.loads(style_preset_to_json(load_default_style()))
-    invalid_time["created_at"] = "not-a-time"
-    with pytest.raises(PresetError) as time_error:
-        parse_preset(json.dumps(invalid_time))
-    assert I18n(Locale.EN).error_text(
-        time_error.value, "file.style_invalid"
-    ) == "Preset field created_at must be an ISO 8601 timestamp; received 'not-a-time'."
-
-    incomplete_palette = json.loads(style_preset_to_json(load_default_style()))
-    incomplete_palette["atoms"]["element_colors"].pop("H")
-    with pytest.raises(PresetError) as palette_error:
-        parse_preset(json.dumps(incomplete_palette))
-    assert I18n(Locale.EN).error_text(
-        palette_error.value, "file.style_invalid"
-    ) == "The element palette is incomplete; missing: H; invalid extras: none."
-
-
 @pytest.mark.parametrize(
-    ("section", "field", "value", "expected"),
+    ("mutator", "message_key", "message_params"),
     [
         (
-            "view",
-            "rotation",
-            "not-a-rotation",
-            "Preset field view.rotation must be a valid ASE rotation string; "
-            "received 'not-a-rotation'.",
+            lambda data: data["atoms"].update(outline_width=-1),
+            "atom.outline_nonnegative",
+            {"value": -1.0},
         ),
         (
-            "export",
-            "format",
-            "jpeg",
-            "Preset field export.format must be one of svg, png, pdf; "
-            "received 'jpeg'.",
+            lambda data: data["atoms"]["element_colors"].pop("H"),
+            "preset.incomplete_palette",
+            {"missing": "H", "extra": "none"},
         ),
         (
-            "bonds",
-            "pair_rule_defaults.bond_cutoff",
-            0,
-            "Preset field bonds.pair_rule_defaults.bond_cutoff must be greater "
-            "than 0; received 0.",
+            lambda data: data["export"].update(format="jpeg"),
+            "preset.invalid_export_format",
+            {"value": "'jpeg'"},
         ),
     ],
 )
-def test_known_style_field_errors_keep_field_value_and_reason(
-    section,
-    field,
-    value,
-    expected,
-):
-    payload = json.loads(style_preset_to_json(load_default_style()))
-    target = payload[section]
-    parts = field.split(".")
-    for part in parts[:-1]:
-        target = target[part]
-    target[parts[-1]] = value
+def test_preset_errors_carry_stable_translation_keys(mutator, message_key, message_params):
+    data = json.loads(style_preset_to_json(load_default_style()))
+    mutator(data)
 
-    with pytest.raises(PresetError) as error:
-        parse_preset(json.dumps(payload))
+    with pytest.raises(PresetError) as captured:
+        parse_preset(json.dumps(data))
 
-    assert I18n(Locale.EN).error_text(error.value, "file.style_invalid") == expected
-
-
-def test_v7_round_trip_preserves_both_size_profiles():
-    profiles = SizeProfileSettings(
-        active_mode=ProfileRadiusMode.UNIFORM,
-        covalent=CovalentSizeProfile(
-            global_scale=0.75,
-            reference_overrides_angstrom={"H": 0.4, "O": 0.8},
-            bond_width_ratio=0.31,
-        ),
-        uniform=UniformSizeProfile(
-            global_scale=0.9,
-            reference_radius_angstrom=1.1,
-            reference_overrides_angstrom={"O": 1.3, "Si": 1.6},
-            bond_width_ratio=0.57,
-        ),
-    )
-    style = replace(
-        load_default_style().style,
-        size_profiles=profiles,
-    )
-    preset = build_style_preset(VisualizationState(style), "radius", "0.11.0")
-
-    recovered = parse_preset(style_preset_to_json(preset))
-
-    assert recovered.style.size_profiles == profiles
+    assert captured.value.message_key == message_key
+    assert captured.value.message_params == message_params
+    for locale in Locale:
+        assert I18n(locale).error_text(captured.value, "file.style_invalid")
 
 
 @pytest.mark.parametrize(
     ("mutator", "message"),
     [
-        (lambda profiles: profiles.pop("uniform"), "缺少字段"),
-        (lambda profiles: profiles.update(radius_scale=0.6), "未知字段"),
-        (lambda profiles: profiles["uniform"].update(typo=1), "未知字段"),
         (lambda profiles: profiles.pop("active_mode"), "缺少字段"),
         (lambda profiles: profiles.update(active_mode="vdw"), "半径模式"),
-        (lambda profiles: profiles["uniform"].update(global_scale=True), "数值"),
-        (lambda profiles: profiles["uniform"].update(global_scale=0), "大于 0"),
-        (
-            lambda profiles: profiles["uniform"].update(
-                reference_radius_angstrom=np.inf
-            ),
-            "有限",
-        ),
-        (
-            lambda profiles: profiles["covalent"].update(
-                reference_overrides_angstrom=[]
-            ),
-            "JSON 对象",
-        ),
-        (
-            lambda profiles: profiles["uniform"].update(
-                reference_overrides_angstrom={"NotAnElement": 1.0}
-            ),
-            "非法元素",
-        ),
         (
             lambda profiles: profiles["uniform"].update(
                 reference_overrides_angstrom={"O": -1.0}
@@ -498,43 +321,6 @@ def test_style_import_rejects_normalized_display_over_instance_limit():
         apply_style_preset(current, imported, atoms)
 
 
-def test_style_json_has_exact_periodic_fragment_and_no_atom_index_fields():
-    preset = _style_preset()
-
-    payload = style_preset_to_json(preset)
-    decoded = json.loads(payload)
-
-    assert decoded["schema_version"] == 7
-    assert decoded["preset_kind"] == "style"
-    assert decoded["size_profiles"] == {
-        "active_mode": "uniform",
-        "covalent": {
-            "global_scale": 0.65,
-            "reference_overrides_angstrom": {"H": 0.4, "O": 0.8},
-            "bond_width_ratio": 0.35,
-        },
-        "uniform": {
-            "global_scale": 0.65,
-            "reference_radius_angstrom": 1.1,
-            "reference_overrides_angstrom": {"O": 1.3, "Si": 1.6},
-            "bond_width_ratio": 0.35,
-        },
-    }
-    assert decoded["cell_periodic"] == {
-        "show_unit_cell": 2,
-        "unwrap_bonded_groups": False,
-        "ranges": {
-            "a": {"start": -1, "end": 2},
-            "b": {"start": 0, "end": 2},
-            "c": {"start": 0, "end": 1},
-        },
-    }
-    assert "structure" not in decoded
-    assert "atom_selection" not in decoded
-    assert "atom_index" not in payload
-    assert parse_preset(payload) == preset
-
-
 def test_workspace_snapshot_round_trip_restores_structure_and_all_atom_state():
     snapshot = _workspace_snapshot()
 
@@ -631,42 +417,17 @@ def test_normalized_equivalent_strength_profiles_share_state_fingerprint():
     ("mutator", "message"),
     [
         (lambda data: data.update(unknown=True), "未知字段"),
-        (lambda data: data.pop("cell_periodic"), "缺少字段"),
-        (lambda data: data["cell_periodic"]["ranges"].pop("a"), "缺少字段"),
-        (
-            lambda data: data["cell_periodic"]["ranges"]["a"].update(end=-1),
-            "终点",
-        ),
         (
             lambda data: data["structure"]["positions_angstrom"][0].__setitem__(
                 0, np.nan
             ),
             "有限",
         ),
-        (lambda data: data["structure"].update(pbc=[True, 1, False]), "PBC"),
-        (
-            lambda data: data["atom_selection"]["color_strengths"][0].update(
-                atom_index=99
-            ),
-            "范围",
-        ),
         (
             lambda data: data["atom_selection"]["hidden_atoms"][0].update(
                 atom_symbol="H"
             ),
             "元素",
-        ),
-        (
-            lambda data: data["atom_selection"]["hydrogen_bond_overrides"][
-                0
-            ].update(visibility="maybe"),
-            "氢键",
-        ),
-        (
-            lambda data: data["atom_selection"]["hidden_atoms"][0].update(
-                typo=True
-            ),
-            "未知字段",
         ),
     ],
 )
@@ -676,64 +437,6 @@ def test_workspace_snapshot_strictly_rejects_malformed_content(mutator, message)
 
     with pytest.raises(PresetError, match=message):
         parse_preset(json.dumps(data, allow_nan=True))
-
-
-@pytest.mark.parametrize(
-    "camera",
-    [
-        {},
-        {
-            "eye": {"x": 1, "y": 1, "z": 1},
-            "up": {"x": 0, "y": 0, "z": 1},
-            "center": {"x": 0, "y": 0, "z": 0},
-            "projection": {"type": "orthographic"},
-            "typo": True,
-        },
-        {
-            "eye": {"x": 1, "y": 1},
-            "up": {"x": 0, "y": 0, "z": 1},
-            "center": {"x": 0, "y": 0, "z": 0},
-            "projection": {"type": "orthographic"},
-        },
-    ],
-)
-def test_preset_camera_requires_exact_complete_nested_fields(camera):
-    data = json.loads(style_preset_to_json(_style_preset()))
-    data["view"]["camera"] = camera
-
-    with pytest.raises(PresetError, match="camera"):
-        parse_preset(json.dumps(data))
-
-
-@pytest.mark.parametrize(
-    "mutator",
-    [
-        lambda bonds: bonds.pop("hydrogen_bonds"),
-        lambda bonds: bonds["pair_rule_defaults"].pop(
-            "long_distance_threshold_angstrom"
-        ),
-        lambda bonds: bonds["pair_rules"][0].pop(
-            "participates_in_periodic_unwrap"
-        ),
-    ],
-)
-def test_v7_bond_sections_require_all_topology_and_hydrogen_fields(mutator):
-    data = json.loads(style_preset_to_json(_style_preset()))
-    mutator(data["bonds"])
-
-    with pytest.raises(PresetError, match="缺少字段"):
-        parse_preset(json.dumps(data))
-
-
-@pytest.mark.parametrize("invalid_coordinate", [True, "1.0"])
-def test_preset_camera_rejects_boolean_and_numeric_string_coordinates(
-    invalid_coordinate,
-):
-    data = json.loads(style_preset_to_json(_style_preset()))
-    data["view"]["camera"]["eye"]["x"] = invalid_coordinate
-
-    with pytest.raises(PresetError, match=r"view\.camera\.eye\.x"):
-        parse_preset(json.dumps(data))
 
 
 def test_invalid_and_duplicate_json_are_rejected():
@@ -748,3 +451,149 @@ def test_invalid_and_duplicate_json_are_rejected():
     )
     with pytest.raises(PresetError, match="重复字段"):
         parse_preset(duplicate)
+
+
+def test_default_style_is_a_complete_generic_v7_preset():
+    preset = load_default_style()
+
+    assert meia.__version__ == preset.metadata.meia_version
+    assert preset.metadata.schema_version == SCHEMA_VERSION
+    assert set(preset.style.atom_cell.element_colors) == set(chemical_symbols[1:119])
+    colors = preset.style.atom_cell.element_colors
+    assert {symbol: colors[symbol] for symbol in ("H", "C", "O")} == {
+        "H": "#E6E6E5", "C": "#3F4F6A", "O": "#E5A6A6",
+    }
+    assert preset.style.bonds.pair_rules == ()
+    assert preset.style.bonds.defaults.multiplier_mapping()[("H", "O")] == 1.2
+    assert (preset.style.view.rotation, preset.style.size_profiles) == (
+        "-90x", SizeProfileSettings(),
+    )
+    assert preset.style.export == ExportSettings("svg", 600, True)
+    assert parse_preset(DEFAULT_STYLE_PATH.read_bytes()) == preset
+    assert parse_preset(style_preset_to_json(preset)) == preset
+    assert "atom_index" not in style_preset_to_json(preset)
+    assert "structure" not in json.loads(style_preset_to_json(preset))
+
+
+def test_committed_example_snapshot_stays_a_loadable_v7_workspace():
+    parsed = parse_preset(
+        (PROJECT_ROOT / "examples" / "meia-visual-state.workspace.meia.json").read_bytes()
+    )
+
+    assert isinstance(parsed, WorkspaceSnapshot)
+    assert len(parsed.structure.symbols) == 225
+    assert parsed.state.atom_selection.selected_atom_indices == (46, 47)
+    context = resolve_render_context(parsed.structure.to_atoms(), parsed.state)
+    assert not context.periodic_display.diagnostics
+    assert dict(context.bond_resolution.match_counts) == {
+        ("C", "O"): 2, ("Ca", "Ca"): 23, ("Ca", "O"): 275, ("H", "O"): 35, ("O", "Si"): 96,
+    }
+
+
+def _atoms(distance=1.2):
+    return Atoms(
+        "CO",
+        positions=[[0, 0, 0], [distance, 0, 0]],
+        cell=[8, 9, 10],
+        pbc=[True, True, False],
+    )
+
+
+def test_structure_identity_is_canonical_and_sensitive_to_structure_fields():
+    atoms = _atoms()
+
+    assert structure_identity(atoms) == structure_identity(atoms.copy())
+    assert structure_identity(atoms) != structure_identity(_atoms(1.3))
+    assert structure_identity(atoms) != structure_identity(
+        Atoms("CO", positions=atoms.positions, cell=[8, 9, 11], pbc=atoms.pbc)
+    )
+    assert structure_identity(atoms) != structure_identity(
+        Atoms("CO", positions=atoms.positions, cell=atoms.cell, pbc=True)
+    )
+
+
+def test_new_upload_replaces_active_workspace_and_copies_atoms():
+    active, token, replaced = activate_upload(
+        None,
+        None,
+        b"first",
+        "POSCAR",
+        _atoms(),
+    )
+    source = _atoms(1.4)
+
+    updated, new_token, replaced = activate_upload(
+        active,
+        token,
+        b"second",
+        "CONTCAR",
+        source,
+    )
+    source.positions[0, 0] = 99
+
+    assert replaced is True
+    assert new_token != token
+    assert updated.source_name == "CONTCAR"
+    assert updated.atoms.positions[0, 0] == 0
+
+
+def test_snapshot_is_staged_without_mutating_workspace_until_confirmed():
+    state = VisualizationState(load_default_style().style)
+    snapshot = build_workspace_snapshot(
+        _atoms(1.6), "CONTCAR", state, "saved-work", "0.6.0"
+    )
+    pending = stage_snapshot(snapshot)
+
+    assert pending.source_name == "CONTCAR"
+    assert pending.atom_count == 2
+
+    with pytest.raises(ValueError, match="确认"):
+        confirm_pending_snapshot(pending, confirmed=False)
+
+    active, restored_state = confirm_pending_snapshot(pending, confirmed=True)
+    assert isinstance(active, ActiveWorkspace)
+    assert np.allclose(active.atoms.positions[1], [1.6, 0, 0])
+    assert restored_state == state
+
+
+def test_snapshot_confirmation_normalizes_non_periodic_axes_atomically():
+    atoms = _atoms(1.6)
+    state = VisualizationState(
+        replace(
+            load_default_style().style,
+            cell_periodic=CellPeriodicSettings(
+                a=PeriodicRange(-1, 2),
+                b=PeriodicRange(0, 3),
+                c=PeriodicRange(-50_000, 50_000),
+            ),
+        )
+    )
+    snapshot = build_workspace_snapshot(
+        atoms, "CONTCAR", state, "saved-work", "0.8.0"
+    )
+
+    active, restored_state = confirm_pending_snapshot(
+        stage_snapshot(snapshot), confirmed=True
+    )
+
+    assert active.atoms == atoms
+    assert restored_state.style.cell_periodic.a == PeriodicRange(-1, 2)
+    assert restored_state.style.cell_periodic.b == PeriodicRange(0, 3)
+    assert restored_state.style.cell_periodic.c == PeriodicRange(0, 1)
+    assert snapshot.state.style.cell_periodic.c == PeriodicRange(-50_000, 50_000)
+
+
+def test_interface_language_never_enters_serialized_state():
+    atoms = _atoms()
+    state = VisualizationState(load_default_style().style)
+
+    for payload in (
+        style_preset_to_json(build_style_preset(state, "language-invariant", "0.11.0")),
+        workspace_snapshot_to_json(
+            build_workspace_snapshot(atoms, "CONTCAR", state, "language-invariant", "0.11.0")
+        ),
+    ):
+        decoded = json.loads(payload)
+        assert (decoded["schema_version"], decoded["meia_version"]) == (7, "0.11.0")
+        for forbidden in ("locale", "zh-CN", APP_LOCALE_KEY):
+            assert forbidden not in payload

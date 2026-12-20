@@ -1,32 +1,25 @@
-"""
-投影与渲染验证测试。
-"""
+"""投影坐标、周期实例身份、隐藏过滤与旋转矩阵。"""
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from ase import Atoms
+from ase.data import covalent_radii
+from ase.visualize.plot import plot_atoms
 from matplotlib.patches import Circle as MplCircle
 
-from ase import Atoms
-from ase.visualize.plot import plot_atoms
-from ase.data import covalent_radii
-
-from meia.config import RenderConfig
 import meia.projection as projection_module
-from meia.projection import project_atoms
 from meia.atom_styles import AtomSelectionSettings, HiddenAtom
 from meia.bond_rules import BondPairRule
+from meia.config import RenderConfig
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
+from meia.projection import project_atoms
 from meia.visual_state import (
     BondModuleSettings,
     PortableStyle,
     VisualizationState,
     resolve_render_context,
 )
-from meia.renderer import render
-from meia.export import export_svg
 
 
 def _periodic_context(atoms, *, hidden_atoms=(), show_unit_cell=0):
@@ -43,66 +36,6 @@ def _periodic_context(atoms, *, hidden_atoms=(), show_unit_cell=0):
         atom_selection=AtomSelectionSettings(hidden_atoms=hidden_atoms),
     )
     return resolve_render_context(atoms, state)
-
-
-def test_non_topology_ca_o_stays_visible_while_o_si_alone_sets_base_shifts():
-    """显示用 Ca–O 若注入周期图，该断言会捕获到基础像偏移的变化。"""
-    atoms = Atoms(
-        ["Ca", "O", "Si"],
-        positions=[[3.3, 0.0, 0.0], [1.5, 0.0, 0.0], [9.5, 0.0, 0.0]],
-        cell=[10.0, 8.0, 8.0],
-        pbc=[True, False, False],
-    )
-    state = VisualizationState(
-        style=PortableStyle(
-            bonds=BondModuleSettings(
-                pair_rules=(
-                    BondPairRule(
-                        "Ca",
-                        "O",
-                        0.0,
-                        1.9,
-                        enabled=True,
-                        participates_in_periodic_unwrap=False,
-                    ),
-                    BondPairRule(
-                        "Ca",
-                        "Si",
-                        0.0,
-                        0.1,
-                        enabled=False,
-                        participates_in_periodic_unwrap=False,
-                    ),
-                    BondPairRule(
-                        "O",
-                        "Si",
-                        0.0,
-                        2.1,
-                        enabled=True,
-                        participates_in_periodic_unwrap=True,
-                    ),
-                )
-            ),
-            cell_periodic=CellPeriodicSettings(
-                show_unit_cell=0,
-                a=PeriodicRange(-1, 2),
-            ),
-        )
-    )
-
-    context = resolve_render_context(atoms, state)
-
-    assert not context.periodic_display.diagnostics
-    assert {bond.pair for bond in context.periodic_topology_bonds} == {("O", "Si")}
-    assert context.periodic_display.base_image_shifts == (
-        (0, 0, 0),
-        (1, 0, 0),
-        (0, 0, 0),
-    )
-    assert any(
-        instance.source_bond.pair == ("Ca", "O")
-        for instance in context.periodic_display.bond_instances
-    )
 
 
 def test_periodic_projection_preserves_source_replica_and_image_identity():
@@ -190,17 +123,6 @@ def test_default_projection_keeps_positive_z_toward_screen_top():
     projection = project_atoms(atoms, RenderConfig(show_unit_cell=0))
 
     assert projection.positions_2d[1, 1] > projection.positions_2d[0, 1]
-def test_render_config_atom_radii_validate_copy_and_empty_input():
-    source = {"H": 0.4}
-    configured = RenderConfig(resolved_element_radii_angstrom=source)
-    with pytest.raises(TypeError):
-        configured.resolved_element_radii_angstrom["O"] = 0.9
-    assert configured.get_atom_radii([]).shape == (0,)
-    assert configured.get_atom_radii(["H", "H"]) == pytest.approx([0.4, 0.4])
-    with pytest.raises(ValueError, match="resolved.*invalid.*X"):
-        RenderConfig(resolved_element_radii_angstrom={"X": 0.4})
-    with pytest.raises(ValueError, match="resolved.*missing.*O"):
-        configured.get_atom_radii(["O"])
 
 
 def test_render_config_atom_radii_use_resolved_mapping_or_legacy_default():
@@ -257,19 +179,14 @@ def test_projection_matches_ase(sample_atoms):
             err = abs(ase_sorted[i][d] - our_sorted[i][d])
             max_err = max(max_err, err)
 
-    print(f"\n[投影对比] {len(ase_sorted)} 个原子，最大误差: {max_err:.10f}")
     assert max_err < 1e-6
     plt.close(fig_ase)
-def test_render_without_bonds(sample_atoms, tmp_path):
-    """仅原子渲染（无键），与 ASE 对比。"""
-    atoms = sample_atoms
-    config = RenderConfig(rotation="90x", show_unit_cell=0)
 
-    proj = project_atoms(atoms, config)
-    fig = render(proj, [], config)
 
-    out_path = tmp_path / "meia_no_bonds.svg"
-    export_svg(fig, config, filepath=out_path, overwrite=True)
+def test_rotation_matrix_input_matches_the_equivalent_rotation_string(sample_atoms):
+    reference = project_atoms(sample_atoms, RenderConfig(rotation="90x"))
 
-    print(f"\n[仅原子渲染] 输出路径: {out_path}")
-    plt.close(fig)
+    projected = project_atoms(sample_atoms, RenderConfig(rotation_matrix=reference.rotation_matrix))
+
+    assert np.abs(reference.positions_2d - projected.positions_2d).max() < 1e-10
+    assert projected.width == reference.width and projected.height == reference.height

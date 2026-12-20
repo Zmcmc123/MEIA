@@ -1,3 +1,5 @@
+"""气液界面曲面：等密度面、穿点插值与 SVG 网格导出。"""
+
 from dataclasses import replace
 import json
 from xml.etree import ElementTree as ET
@@ -12,7 +14,6 @@ from meia.i18n import I18n, LocalizedError
 from meia.interface_surface import SurfaceSettings, _grid_mesh, _simplified_mesh, build_surface
 from meia.presets import PresetError, load_default_style, parse_preset, workspace_snapshot_to_json
 from meia.preview import PreviewKey
-from meia.sidebar import parse_indices
 from meia.renderer import render_2d
 from meia.viewer import create_3d_figure
 from meia.visual_state import VisualizationState, resolve_render_context
@@ -57,9 +58,6 @@ def test_fit_anchors_are_mesh_vertices_and_outer_water_excludes_bulk():
         for mesh in (surface, surface.svg_mesh):
             delta = (mesh.vertices - atoms.positions[i]) / atoms.cell.lengths()
             assert np.any(np.linalg.norm(delta - np.round(delta), axis=1) < 1e-6)
-    assert parse_indices("3, 1–2 3", 4) == (0, 1, 2)
-    with pytest.raises(LocalizedError):
-        parse_indices("1-99999", 4)
 
 
 def test_invalid_geometry_and_disabled_nonperiodic_structure():
