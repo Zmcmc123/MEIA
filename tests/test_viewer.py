@@ -428,9 +428,12 @@ def test_component_adapter_crosses_the_json_boundary(monkeypatch):
     assert kwargs["applied_camera"] == CameraState().to_plotly_dict()
     assert kwargs["selected_atom_indices"] == [0, 2]
     assert (kwargs["batch_selection_enabled"], kwargs["extreme_3d_interaction"]) == (True, True)
-    assert (kwargs["locale"], kwargs["messages"], kwargs["default"]) == (
-        "en", arguments["messages"], None,
-    )
+    assert (kwargs["locale"], kwargs["default"]) == ("en", None)
+    # 只下发前端声明的词条；应用自用的 viewer.* 文案不进入 iframe。
+    assert kwargs["messages"] == {
+        key: arguments["messages"][key] for key in sorted(REQUIRED_MESSAGE_KEYS)
+    }
+    assert len(arguments["messages"]) > len(kwargs["messages"])
     assert kwargs["axis_cameras"] == {
         axis: camera.to_plotly_dict()
         for axis, camera in arguments["axis_cameras"].items()

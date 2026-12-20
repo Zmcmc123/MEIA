@@ -73,7 +73,8 @@ def _validated_messages(messages: Mapping[str, str]) -> dict[str, str]:
             "messages are missing keys required by the 3D viewer frontend: "
             f"{missing}"
         )
-    return dict(messages)
+    # 只下发前端声明的键；应用自己的 viewer.* 文案不会进入 iframe。
+    return {key: messages[key] for key in sorted(REQUIRED_MESSAGE_KEYS)}
 
 
 def render_atom_viewer(
@@ -93,6 +94,7 @@ def render_atom_viewer(
     """渲染 3D 组件并返回其最新用户确认事件。
 
     ``axis_cameras`` 提供 a/b/c 三个晶格轴的预设相机，必须由调用方按当前晶胞构造。
+    ``messages`` 需包含前端要求的全部词条（见 ``REQUIRED_MESSAGE_KEYS``），组件只接收这些键。
     """
     if not isinstance(extreme_3d_interaction, bool):
         raise TypeError("extreme_3d_interaction must be a boolean")
