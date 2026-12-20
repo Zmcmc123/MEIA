@@ -1,37 +1,30 @@
-"""
-批量处理脚本（独立运行，不依赖 Streamlit）。
+"""批量处理入口（独立运行，不依赖 Streamlit）。
 
-用法：
-    python -m meia.batch <input_dir> [options]
-
-示例：
-    # 批量导出 SVG
-    python -m meia.batch /path/to/structures -o /path/to/output
-
-    # 指定格式和旋转角度
-    python -m meia.batch /path/to/structures -o /path/to/output -f png --rotation 90x
-
-    # 不绘制化学键
-    python -m meia.batch /path/to/structures -o /path/to/output --no-bonds
-
-渲染依赖（NumPy、ASE、Matplotlib 及 meia 的预设/渲染模块）只在参数解析
-之后导入，因此 ``--help`` 与参数错误可以即时返回。
+用法与示例见 ``python -m meia.batch --help``；帮助和提示信息按 ``--lang``、
+``MEIA_LANG``、系统语言的顺序选择中文或英文。渲染依赖只在参数解析之后导入，
+因此 ``--help`` 与参数错误可以即时返回。
 """
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+import locale
 import os
 import sys
 import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional, Sequence
 
-from .i18n import LocalizedError
+from .i18n import I18n, LocalizedError
 
 if TYPE_CHECKING:
     from .presets import StylePreset
+
+# 与 ``--preset`` 互斥的渲染选项（argparse 目标名）。
+_RENDER_OPTIONS = (
+    "format rotation no_bonds cutoff radius_scale bond_width dpi no_transparent"
+).split()
 
 
 class OutputCollisionError(LocalizedError):
@@ -50,18 +43,12 @@ def plan_output_paths(
     targets = [Path(output_dir) / f"{Path(path).stem}.{suffix}" for path in filepaths]
     owners: dict[str, tuple[Path, list[str]]] = {}
     for source, target in zip(filepaths, targets):
-        resolved = target.resolve(strict=False)
-        # macOS 常见卷不区分大小写，并可能归一化 Unicode 文件名。
-        # 为了保证批处理在任何目标卷上都不静默覆盖，
-        # 预检使用保守的 NFC + casefold 键。
-        collision_key = unicodedata.normalize("NFC", str(resolved)).casefold()
-        if collision_key not in owners:
-            owners[collision_key] = (target, [])
-        owners[collision_key][1].append(str(source))
+        # macOS 常见卷不区分大小写并可能归一化 Unicode 文件名；预检使用
+        # 保守的 NFC + casefold 键，保证批处理在任何目标卷上都不静默覆盖。
+        key = unicodedata.normalize("NFC", str(target.resolve(strict=False))).casefold()
+        owners.setdefault(key, (target, []))[1].append(str(source))
     collisions = [
-        (target, sources)
-        for target, sources in owners.values()
-        if len(sources) > 1
+        (target, sources) for target, sources in owners.values() if len(sources) > 1
     ]
     if collisions:
         details = "; ".join(
@@ -100,78 +87,58 @@ def _style_preset_with_overrides(
     from .view_state import rotation_matrix_to_camera
 
     style = preset.style
-    view = style.view
-    size_profiles = style.size_profiles
-    bonds = style.bonds
-    defaults = bonds.defaults
-    export = style.export
-
+    view, size_profiles, bonds, export = (
+        style.view, style.size_profiles, style.bonds, style.export
+    )
     if rotation is not None:
-        matrix = np.asarray(rotate(rotation), dtype=float)
+        try:
+            matrix = np.asarray(rotate(rotation), dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise LocalizedError(
+                f"invalid rotation: {rotation!r}",
+                message_key="batch.rotation_invalid",
+                message_params={"value": rotation},
+            ) from exc
         view = replace(
-            view,
-            rotation=rotation,
-            camera=rotation_matrix_to_camera(matrix),
+            view, rotation=rotation, camera=rotation_matrix_to_camera(matrix)
         )
     if radius_scale is not None:
-        if size_profiles.active_mode is RadiusMode.COVALENT:
-            size_profiles = replace(
-                size_profiles,
-                covalent=replace(
-                    size_profiles.covalent,
-                    global_scale=radius_scale,
-                ),
-            )
-        else:
-            size_profiles = replace(
-                size_profiles,
-                uniform=replace(
-                    size_profiles.uniform,
-                    global_scale=radius_scale,
-                ),
-            )
+        active = "covalent" if size_profiles.active_mode is RadiusMode.COVALENT else "uniform"
+        size_profiles = replace(
+            size_profiles,
+            **{active: replace(getattr(size_profiles, active), global_scale=radius_scale)},
+        )
     if draw_bonds is not None:
         bonds = replace(bonds, draw_bonds=draw_bonds)
     if bond_cutoff is not None:
-        defaults = replace(defaults, bond_cutoff=bond_cutoff)
+        bonds = replace(bonds, defaults=replace(bonds.defaults, bond_cutoff=bond_cutoff))
     if bond_width_ratio is not None:
-        size_profiles = replace_active_bond_width(
-            size_profiles,
-            bond_width_ratio,
-        )
-    bonds = replace(bonds, defaults=defaults)
-    if output_format is not None:
-        export = replace(export, format=output_format)
-    if dpi is not None:
-        export = replace(export, dpi=dpi)
-    if transparent is not None:
-        export = replace(export, transparent=transparent)
-
+        size_profiles = replace_active_bond_width(size_profiles, bond_width_ratio)
+    for name, value in (("format", output_format), ("dpi", dpi), ("transparent", transparent)):
+        if value is not None:
+            export = replace(export, **{name: value})
     return replace(
         preset,
         style=replace(
-            style,
-            view=view,
-            size_profiles=size_profiles,
-            bonds=bonds,
-            export=export,
+            style, view=view, size_profiles=size_profiles, bonds=bonds, export=export
         ),
     )
 
 
 def find_structure_files(input_dir: str) -> List[str]:
-    """扫描目录，返回所有支持的构型文件路径。"""
+    """扫描目录返回所有支持的构型文件路径；单个受支持的文件原样返回。"""
     from .io import is_supported_structure_filename
 
     input_path = Path(input_dir)
+    if input_path.is_file():
+        return [str(input_path)] if is_supported_structure_filename(input_path.name) else []
     if not input_path.is_dir():
         raise ValueError(f"输入路径不是目录：{input_dir}")
-
-    files = []
-    for f in sorted(input_path.iterdir()):
-        if f.is_file() and is_supported_structure_filename(f.name):
-            files.append(str(f))
-    return files
+    return [
+        str(path)
+        for path in sorted(input_path.iterdir())
+        if path.is_file() and is_supported_structure_filename(path.name)
+    ]
 
 
 def batch_process(
@@ -182,26 +149,12 @@ def batch_process(
     visualization_preset: Optional[StylePreset] = None,
     *,
     overwrite: bool = False,
+    lang: str = "zh-CN",
 ) -> List[Optional[str]]:
-    """批量处理目录中的构型文件，与网页走同一条“风格 → 状态 → 渲染上下文”路径。
+    """批量处理目录（或单个文件）中的构型，与网页走同一条“风格 → 状态 → 渲染上下文”路径。
 
-    Parameters
-    ----------
-    input_dir : str
-        输入目录，包含构型文件
-    output_dir : str
-        输出目录
-    draw_bonds : bool
-        是否绘制化学键；仅在未提供预设时生效
-    output_format : str
-        输出格式：svg, png, pdf；仅在未提供预设时生效
-    visualization_preset : StylePreset, optional
-        通用风格预设；为 None 时读取内置 v7 默认风格
-
-    Returns
-    -------
-    List[Optional[str]]
-        成功导出的文件路径列表；失败项为 None
+    ``draw_bonds`` 与 ``output_format`` 仅在未提供预设时生效；返回每个输入对应的
+    导出路径，失败项为 None；没有可处理的构型文件时打印原因并返回空列表。
     """
     import matplotlib
 
@@ -210,158 +163,122 @@ def batch_process(
 
     from .export import export_figure
     from .io import SUPPORTED_STRUCTURE_EXTENSIONS, read_structure
-    from .presets import (
-        PresetError,
-        StylePreset,
-        WorkspaceSnapshot,
-        apply_style_preset,
-        load_default_style,
-    )
+    from .presets import PresetError, StylePreset, apply_style_preset, load_default_style
     from .renderer import render_2d
     from .state import VisualizationState, resolve_render_context
 
-    if isinstance(visualization_preset, WorkspaceSnapshot):
-        raise PresetError(
-            "批处理只接受通用风格预设；工作状态快照包含单一具体结构，"
-            "不能应用到输入目录。",
-            message_key="preset.batch_style_only",
-        )
-    if visualization_preset is not None and not isinstance(
-        visualization_preset, StylePreset
-    ):
-        raise PresetError(
-            "批处理只接受 StylePreset 通用风格预设",
-            message_key="preset.batch_style_only",
-        )
+    t = I18n(lang).text
     if visualization_preset is None:
         visualization_preset = _style_preset_with_overrides(
-            load_default_style(),
-            output_format=output_format,
-            draw_bonds=draw_bonds,
+            load_default_style(), output_format=output_format, draw_bonds=draw_bonds
         )
-    output_format = visualization_preset.style.export.format
-    draw_bonds = visualization_preset.style.bonds.draw_bonds
-
+    elif not isinstance(visualization_preset, StylePreset):
+        # 工作状态快照绑定单一具体结构，不能应用到输入目录。
+        raise PresetError(
+            "批处理只接受通用风格预设，不接受工作状态快照。",
+            message_key="preset.batch_style_only",
+        )
+    style = visualization_preset.style
     files = find_structure_files(input_dir)
     if not files:
-        print(f"⚠️  在 {input_dir} 中未找到支持的构型文件")
-        print(f"   支持的格式：{', '.join(sorted(SUPPORTED_STRUCTURE_EXTENSIONS))}")
+        print(t("batch.no_files", input_dir=input_dir))
+        formats = ", ".join(sorted(SUPPORTED_STRUCTURE_EXTENSIONS))
+        print(t("batch.supported_formats", formats=formats))
         return []
-
-    output_paths = plan_output_paths(
-        files,
-        output_dir,
-        output_format,
-        overwrite=overwrite,
-    )
+    output_paths = plan_output_paths(files, output_dir, style.export.format, overwrite=overwrite)
     os.makedirs(output_dir, exist_ok=True)
-
-    print(f"📂 输入目录：{input_dir}")
-    print(f"📁 输出目录：{output_dir}")
-    print(f"🔢 找到 {len(files)} 个文件")
-    print(f"🎨 格式：{output_format} | 化学键：{'是' if draw_bonds else '否'}")
-    print(f"🔄 旋转：{visualization_preset.style.view.rotation}")
+    yes_no = (t("common.no"), t("common.yes"))
+    print(t("batch.input_dir", value=input_dir))
+    print(t("batch.output_dir", value=output_dir))
+    print(t("batch.file_count", count=len(files)))
+    print(t("batch.style", format=style.export.format, bonds=yes_no[style.bonds.draw_bonds]))
+    print(t("batch.rotation", value=style.view.rotation))
     print("-" * 50)
 
-    results = []
-    for i, (filepath, out_path) in enumerate(zip(files, output_paths), 1):
+    results: List[Optional[str]] = []
+    for index, (filepath, out_path) in enumerate(zip(files, output_paths), 1):
         basename = os.path.basename(filepath)
         try:
             atoms = read_structure(filepath)
-            state = apply_style_preset(
-                VisualizationState(style=visualization_preset.style),
-                visualization_preset,
-                atoms,
-            )
+            state = apply_style_preset(VisualizationState(style=style), visualization_preset, atoms)
             context = resolve_render_context(atoms, state)
             fig = render_2d(atoms, context)
-            out_name = os.path.basename(out_path)
-            export_figure(
-                fig,
-                visualization_preset.style.export.format,
-                context.config,
-                out_path,
-                overwrite=overwrite,
-            )
+            export_figure(fig, style.export.format, context.config, out_path, overwrite=overwrite)
             plt.close(fig)
-            print(f"  [{i}/{len(files)}] ✅ {basename} → {out_name}")
             results.append(out_path)
-        except Exception as e:
-            print(f"  [{i}/{len(files)}] ❌ {basename} — {e}")
+            print(t("batch.file_done", index=index, total=len(files), source=basename,
+                    target=os.path.basename(out_path)))
+        except Exception as exc:  # 单个文件失败不中断整批
             results.append(None)
-
+            print(t("batch.file_failed", index=index, total=len(files), source=basename, error=exc))
     print("-" * 50)
-    success = sum(1 for r in results if r is not None)
-    failed = len(results) - success
-    print(f"✅ 成功：{success}  ❌ 失败：{failed}")
+    failed = results.count(None)
+    print(t("batch.summary", success=len(results) - failed, failed=failed))
     return results
 
 
-def main():
-    """命令行入口。"""
-    parser = argparse.ArgumentParser(
-        description="批量原子构型可视化 — 从构型文件生成带化学键的 2D 投影图",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-示例：
-  python -m meia.batch ./structures -o ./output
-  python -m meia.batch ./structures -o ./output -f png --rotation 90x
-  python -m meia.batch ./structures -o ./output --no-bonds --cutoff 1.2
-        """,
-    )
-    parser.add_argument("input_dir", help="输入目录（包含构型文件）")
-    parser.add_argument("-o", "--output", required=True, help="输出目录")
-    parser.add_argument(
-        "-f", "--format", default=None, choices=["svg", "png", "pdf"],
-        help="输出格式（默认继承内置风格）",
-    )
-    parser.add_argument("--rotation", default=None, help="旋转角度（默认继承内置风格）")
-    parser.add_argument("--no-bonds", action="store_true", help="不绘制化学键")
-    parser.add_argument("--cutoff", type=float, default=None, help="成键容差（默认继承内置风格）")
-    parser.add_argument("--radius-scale", type=float, default=None, help="全局原子半径倍率（默认继承内置风格）")
-    parser.add_argument("--bond-width", type=float, default=None, help="键宽比例（默认继承内置风格）")
-    parser.add_argument("--dpi", type=int, default=None, help="PNG 分辨率（默认继承内置风格）")
-    parser.add_argument("--no-transparent", action="store_true", help="不使用透明背景")
-    parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="明确允许覆盖已存在的同名导出文件",
-    )
-    parser.add_argument(
-        "--preset",
-        help=(
-            "通用风格预设 JSON；提供后其参数优先于其他渲染选项。"
-            "只接受 v7 StylePreset，不接受工作状态快照"
-        ),
-    )
+def _language(argv: Sequence[str]) -> str:
+    """返回原始语言标记：``--lang`` > ``MEIA_LANG`` > 系统语言。"""
+    for index, arg in enumerate(argv):
+        if arg.startswith("--lang="):
+            return arg.partition("=")[2]
+        if arg == "--lang" and index + 1 < len(argv):
+            return argv[index + 1]
+    try:
+        system = locale.getlocale()[0] or ""
+    except ValueError:
+        system = ""
+    return os.environ.get("MEIA_LANG") or system
 
+
+def _build_parser(t) -> argparse.ArgumentParser:
+    """``t`` 是当前语言的词条函数，帮助文案因此与 ``--lang`` 一致。"""
+    parser = argparse.ArgumentParser(
+        prog="python -m meia.batch",
+        description=t("batch.description"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=t("batch.epilog"),
+    )
+    add = parser.add_argument
+    add("input_dir", help=t("batch.opt.input_dir"))
+    add("-o", "--output", required=True, help=t("batch.opt.output"))
+    add("-f", "--format", default=None, choices=["svg", "png", "pdf"], help=t("batch.opt.format"))
+    add("--rotation", default=None, help=t("batch.opt.rotation"))
+    add("--no-bonds", action="store_true", help=t("batch.opt.no_bonds"))
+    add("--cutoff", type=float, default=None, help=t("batch.opt.cutoff"))
+    add("--radius-scale", type=float, default=None, help=t("batch.opt.radius_scale"))
+    add("--bond-width", type=float, default=None, help=t("batch.opt.bond_width"))
+    add("--dpi", type=int, default=None, help=t("batch.opt.dpi"))
+    add("--no-transparent", action="store_true", help=t("batch.opt.no_transparent"))
+    add("--overwrite", action="store_true", help=t("batch.opt.overwrite"))
+    add("--preset", help=t("batch.opt.preset"))
+    add("--lang", default=None, choices=["zh-CN", "en"], help=t("batch.opt.lang"))
+    return parser
+
+
+def main():
+    """命令行入口：全部成功退出 0，有文件失败退出 1，参数错误或未找到构型文件退出 2。"""
+    zh = _language(sys.argv[1:]).lower().startswith("zh")
+    i18n = I18n("zh-CN" if zh else "en")
+    parser = _build_parser(i18n.text)
     args = parser.parse_args()
 
-    from .presets import (
-        PresetError,
-        StylePreset,
-        WorkspaceSnapshot,
-        load_default_style,
-        parse_preset,
-    )
+    from .presets import PresetError, StylePreset, load_default_style, parse_preset
 
-    visualization_preset = None
     if args.preset:
+        conflicting = [
+            f"--{name.replace('_', '-')}"
+            for name in _RENDER_OPTIONS
+            if (value := vars(args)[name]) is not None and value is not False
+        ]
+        if conflicting:
+            parser.error(i18n.text("batch.preset_conflict", options=", ".join(conflicting)))
         try:
-            parsed = parse_preset(Path(args.preset).read_bytes())
-            if isinstance(parsed, WorkspaceSnapshot):
-                raise PresetError(
-                    "批处理不接受工作状态快照，请导出通用风格预设。",
-                    message_key="preset.batch_style_only",
-                )
-            if not isinstance(parsed, StylePreset):
-                raise PresetError(
-                    "批处理只接受 v7 StylePreset 通用风格预设",
-                    message_key="preset.batch_style_only",
-                )
-            visualization_preset = parsed
+            visualization_preset = parse_preset(Path(args.preset).read_bytes())
         except (OSError, PresetError) as exc:
-            parser.error(f"通用风格预设无法读取：{exc}")
+            parser.error(i18n.error_text(exc, "batch.preset_unreadable"))
+        if not isinstance(visualization_preset, StylePreset):
+            parser.error(i18n.text("preset.batch_style_only"))
     else:
         try:
             visualization_preset = _style_preset_with_overrides(
@@ -376,26 +293,22 @@ def main():
                 transparent=False if args.no_transparent else None,
             )
         except (PresetError, TypeError, ValueError) as exc:
-            parser.error(f"批处理参数无效：{exc}")
-
-    if isinstance(visualization_preset, StylePreset):
-        active_format = visualization_preset.style.export.format
-        active_draw_bonds = visualization_preset.style.bonds.draw_bonds
-    else:
-        active_format = args.format or "svg"
-        active_draw_bonds = not args.no_bonds
-
-    results = batch_process(
-        input_dir=args.input_dir,
-        output_dir=args.output,
-        draw_bonds=active_draw_bonds,
-        output_format=active_format,
-        visualization_preset=visualization_preset,
-        overwrite=args.overwrite,
-    )
-
-    # 退出码
-    if any(r is None for r in results):
+            parser.error(i18n.error_text(exc, "batch.invalid_args"))
+    try:
+        results = batch_process(
+            input_dir=args.input_dir,
+            output_dir=args.output,
+            visualization_preset=visualization_preset,
+            overwrite=args.overwrite,
+            lang=i18n.locale,
+        )
+    except LocalizedError as exc:
+        parser.error(i18n.error_text(exc, "batch.invalid_args"))
+    except (FileExistsError, ValueError) as exc:
+        parser.error(str(exc))
+    if not results:
+        sys.exit(2)
+    if any(result is None for result in results):
         sys.exit(1)
 
 

@@ -1,12 +1,11 @@
 """批量处理：目录扫描、预设优先、输出冲突保护与 CLI。"""
 
 from dataclasses import replace
+import locale
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -18,6 +17,7 @@ from ase.utils import rotate
 
 import meia.batch as batch_module
 from meia.batch import (
+    _language,
     _style_preset_with_overrides,
     batch_process,
     find_structure_files,
@@ -140,25 +140,10 @@ def test_batch_cli_without_preset_only_overrides_explicit_style_flags(
 
     def fake_batch_process(**kwargs):
         captured.update(kwargs)
-        return []
+        return ["exported.svg"]
 
     monkeypatch.setattr(batch_module, "batch_process", fake_batch_process)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "meia.batch",
-            str(tmp_path / "input"),
-            "-o",
-            str(tmp_path / "output"),
-            "--rotation",
-            "90x",
-            "--format",
-            "png",
-        ],
-    )
-
-    batch_main()
+    _run_cli(monkeypatch, None, str(tmp_path / "input"), "-o", str(tmp_path / "output"), "--rotation", "90x", "--format", "png")
 
     preset = captured["visualization_preset"]
     builtin = load_default_style()
@@ -280,73 +265,50 @@ def _svg_bond_groups(path):
     ]
 
 
-def test_batch_preset_is_authoritative_and_preserves_grouped_svg_contract():
+def test_batch_preset_is_authoritative_and_preserves_grouped_svg_contract(tmp_path):
     """批处理应逐构型应用同一预设规则，并仍输出单键六对象分组。"""
-    input_dir = tempfile.mkdtemp(prefix="meia_preset_input_")
-    output_dir = tempfile.mkdtemp(prefix="meia_preset_output_")
-    try:
-        from ase.io import write
+    input_dir, output_dir = tmp_path / "input", tmp_path / "output"
+    input_dir.mkdir()
+    write(input_dir / "disabled_ho.xyz", Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]))
+    write(input_dir / "enabled_co.xyz", Atoms("CO", positions=[[0, 0, 0], [1.2, 0, 0]]))
 
-        write(
-            os.path.join(input_dir, "disabled_ho.xyz"),
-            Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]),
-        )
-        write(
-            os.path.join(input_dir, "enabled_co.xyz"),
-            Atoms("CO", positions=[[0, 0, 0], [1.2, 0, 0]]),
-        )
+    results = batch_process(
+        str(input_dir),
+        str(output_dir),
+        output_format="png",
+        visualization_preset=_batch_visualization_preset(),
+    )
 
-        results = batch_process(
-            input_dir,
-            output_dir,
-            output_format="png",
-            visualization_preset=_batch_visualization_preset(),
-        )
-
-        assert [os.path.basename(path) for path in results] == [
-            "disabled_ho.svg",
-            "enabled_co.svg",
-        ]
-        assert len(_svg_bond_groups(results[0])) == 0
-        groups = _svg_bond_groups(results[1])
-        assert len(groups) == 1
-        assert [child.attrib["data-role"] for child in groups[0]] == [
-            "cap-a",
-            "cap-b",
-            "rect-a",
-            "rect-b",
-            "outline-1",
-            "outline-2",
-        ]
-    finally:
-        shutil.rmtree(input_dir, ignore_errors=True)
-        shutil.rmtree(output_dir, ignore_errors=True)
+    assert [Path(path).name for path in results] == [
+        "disabled_ho.svg",
+        "enabled_co.svg",
+    ]
+    assert len(_svg_bond_groups(results[0])) == 0
+    groups = _svg_bond_groups(results[1])
+    assert len(groups) == 1
+    assert [child.attrib["data-role"] for child in groups[0]] == [
+        "cap-a",
+        "cap-b",
+        "rect-a",
+        "rect-b",
+        "outline-1",
+        "outline-2",
+    ]
 
 
-def test_batch_cli_rejects_malformed_preset_before_processing(monkeypatch, tmp_path):
+def test_batch_cli_rejects_malformed_preset_before_processing(monkeypatch, capsys, tmp_path):
     """损坏的完整预设应在扫描和渲染文件前以非零状态退出。"""
     input_dir = tmp_path / "input"
     output_dir = tmp_path / "output"
     input_dir.mkdir()
     preset_path = tmp_path / "broken.json"
     preset_path.write_text("{not-json", encoding="utf-8")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "meia.batch",
-            str(input_dir),
-            "-o",
-            str(output_dir),
-            "--preset",
-            str(preset_path),
-        ],
+
+    code, _ = _run_cli(
+        monkeypatch, capsys, str(input_dir), "-o", str(output_dir), "--preset", str(preset_path)
     )
 
-    with pytest.raises(SystemExit) as exc_info:
-        batch_main()
-
-    assert exc_info.value.code != 0
+    assert code != 0
     assert not output_dir.exists()
 
 
@@ -373,16 +335,86 @@ def test_batch_rejects_workspace_snapshot_before_creating_output(tmp_path):
     assert not output_dir.exists()
 
 
-def test_batch_cli_help_runs_without_rendering_imports_or_warnings():
+def _help(*arguments):
     result = subprocess.run(
-        [sys.executable, "-W", "error", "-m", "meia.batch", "--help"],
+        [sys.executable, "-W", "error", "-m", "meia.batch", "--help", *arguments],
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-
     assert result.returncode == 0, result.stdout + result.stderr
+    return result
+
+
+def test_batch_cli_help_runs_without_rendering_imports_or_warnings():
+    result = _help()
+
     assert "usage:" in result.stdout.lower()
     assert "ScriptRunContext" not in result.stderr
     assert "RuntimeWarning" not in result.stderr
+
+
+def _run_cli(monkeypatch, capsys, *arguments):
+    """运行命令行入口并返回 (退出码, 合并输出)；``capsys=None`` 时只关心副作用。"""
+    monkeypatch.setattr(sys, "argv", ["meia.batch", *arguments])
+    if capsys is None:
+        batch_main()
+        return None, ""
+    with pytest.raises(SystemExit) as exc_info:
+        batch_main()
+    captured = capsys.readouterr()
+    return exc_info.value.code, captured.out + captured.err
+
+
+def test_batch_cli_empty_input_dir_exits_with_code_2(monkeypatch, capsys, tmp_path):
+    """目录里没有构型文件是输入错误：打印原因并以 2 退出，而不是静默成功。"""
+    output_dir = tmp_path / "out"
+
+    code, output = _run_cli(
+        monkeypatch, capsys, str(tmp_path), "-o", str(output_dir), "--lang", "zh-CN"
+    )
+
+    assert code == 2
+    assert "未找到支持的构型文件" in output
+    assert not output_dir.exists()
+
+
+def test_batch_cli_preset_conflicts_with_rendering_options(monkeypatch, capsys, tmp_path):
+    """--preset 会覆盖渲染选项，显式给出的冲突项必须列出而不是被静默忽略。"""
+    # 冲突检查先于读取预设文件，因此预设路径可以不存在。
+    code, output = _run_cli(
+        monkeypatch, capsys, str(tmp_path), "-o", "out", "--preset", "style.json",
+        "--no-bonds", "--rotation", "90x", "-f", "png",
+    )
+
+    assert code == 2
+    error_line = output.splitlines()[-1]  # usage 行会列出全部选项，只看错误行
+    for flag in ("--no-bonds", "--rotation", "--format"):
+        assert flag in error_line
+    assert "--dpi" not in error_line
+
+
+def test_batch_cli_reports_invalid_rotation_with_original_value(monkeypatch, capsys, tmp_path):
+    code, output = _run_cli(
+        monkeypatch, capsys, str(tmp_path), "-o", "out", "--rotation", "abc"
+    )
+
+    assert code == 2
+    assert "abc" in output
+    assert "substring not found" not in output
+
+
+def test_batch_help_language_follows_flag_environment_and_system(monkeypatch):
+    monkeypatch.setenv("MEIA_LANG", "zh_CN.UTF-8")
+    assert _language(["--lang=en"]) == _language(["--lang", "en"]) == "en"
+    assert _language([]) == "zh_CN.UTF-8"
+    monkeypatch.delenv("MEIA_LANG")
+    assert _language([]) == (locale.getlocale()[0] or "")
+
+
+def test_batch_cli_help_is_english_on_request():
+    stdout = _help("--lang", "en").stdout
+
+    assert "Batch atomic-structure visualization" in stdout
+    assert "批量" not in stdout
