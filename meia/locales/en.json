@@ -45,6 +45,7 @@
   "common.show": "Show",
   "common.hide": "Hide",
   "common.list_separator": ", ",
+  "common.number_fallback": "The input was empty or not a finite number, so the applied value {value} is kept.",
   "sidebar.parameters": "⚙️ Settings",
   "sidebar.atoms": "Atoms",
   "sidebar.bonds": "Bonds",

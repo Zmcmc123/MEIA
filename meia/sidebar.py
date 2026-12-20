@@ -49,6 +49,8 @@ from .style import (
     BondModuleSettings,
     ExportSettings,
     HydrogenBondSettings,
+    LIMITS,
+    NumericLimit,
     RadiusMode,
     SizeProfileSettings,
     apply_size_profile_edits,
@@ -223,26 +225,68 @@ def _synchronize_atom_cell_drafts(
     st.session_state[ATOM_CELL_DRAFT_TOKEN_KEY] = token
 
 
+def _finite(value: object) -> float | None:
+    """把控件值或已应用值转成有限 float；空值、布尔及非数值返回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _bounds_including_values(
-    preferred_minimum: float,
-    preferred_maximum: float,
+    limit: NumericLimit | None,
     *values: object,
 ) -> tuple[float, float]:
-    """保留常用编辑范围，并承接已应用值及当前控件草稿。"""
-    finite_values: list[float] = []
-    for value in values:
-        if isinstance(value, bool):
-            continue
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(numeric):
-            finite_values.append(numeric)
-    return (
-        min([preferred_minimum, *finite_values]),
-        max([preferred_maximum, *finite_values]),
+    """以 LIMITS 为常用编辑范围，并扩界承接已应用值及当前控件草稿。
+
+    整数边界保持整型：Streamlit 要求 min/max/value/step 类型一致。
+    """
+    if limit is None:
+        return None, None
+    numbers = [number for number in map(_finite, values) if number is not None]
+    minimum = min([limit.minimum, *numbers])
+    maximum = max([limit.maximum, *numbers])
+    if isinstance(limit.minimum, int) and isinstance(limit.maximum, int):
+        return int(math.floor(minimum)), int(math.ceil(maximum))
+    return float(minimum), float(maximum)
+
+
+def _slider(label: str, limit: NumericLimit, applied: float, *, key: str):
+    """滑块：边界来自 LIMITS 并扩界包含已应用值。"""
+    minimum, maximum = _bounds_including_values(limit, applied, st.session_state.get(key))
+    return st.slider(label, minimum, maximum, float(applied), limit.step, key=key)
+
+
+def _number_input(
+    label: str,
+    limit: NumericLimit | None,
+    applied: float | int,
+    *,
+    key: str,
+    i18n: I18n,
+    integer: bool = False,
+    format: str | None = None,
+    disabled: bool = False,
+) -> float | int:
+    """数值输入框：边界来自 LIMITS；清空或非有限时回退到已应用值并提示。"""
+    minimum, maximum = _bounds_including_values(limit, applied, st.session_state.get(key))
+    raw = st.number_input(
+        label,
+        min_value=minimum,
+        max_value=maximum,
+        value=applied,
+        step=limit.step if limit is not None else 1,
+        format=format,
+        key=key,
+        disabled=disabled,
     )
+    if _finite(raw) is None:
+        st.warning(i18n.text("common.number_fallback", value=applied))
+        raw = applied
+    return int(round(raw)) if integer else raw
 
 
 def render_atom_cell_form(
@@ -307,37 +351,22 @@ def render_atom_cell_form(
         scale_widget_key = (
             f"meia_atom_cell_{active_key_prefix}_global_scale"
         )
-        scale_minimum, scale_maximum = _bounds_including_values(
-            0.1,
-            1.5,
-            applied_global_scale,
-            st.session_state.get(scale_widget_key),
-        )
-        global_scale = st.slider(
+        global_scale = _slider(
             i18n.text("atom.global_radius_scale"),
-            scale_minimum,
-            scale_maximum,
+            LIMITS.GLOBAL_SCALE,
             applied_global_scale,
-            0.05,
             key=scale_widget_key,
         )
         uniform_reference = size_profiles.uniform.reference_radius_angstrom
         if draft_mode is RadiusMode.UNIFORM:
             uniform_widget_key = "meia_atom_cell_uniform_reference_radius"
-            uniform_minimum, uniform_maximum = _bounds_including_values(
-                0.1,
-                5.0,
-                uniform_reference,
-                st.session_state.get(uniform_widget_key),
-            )
-            uniform_reference = st.number_input(
+            uniform_reference = _number_input(
                 i18n.text("atom.uniform_base_radius"),
-                min_value=uniform_minimum,
-                max_value=uniform_maximum,
-                value=float(uniform_reference),
-                step=0.05,
-                format="%.2f",
+                LIMITS.UNIFORM_REFERENCE_RADIUS,
+                float(uniform_reference),
                 key=uniform_widget_key,
+                i18n=i18n,
+                format="%.2f",
             )
 
         active_defaults = radius_defaults(
@@ -352,31 +381,25 @@ def render_atom_cell_form(
             baseline_key = f"{widget_key}_baseline"
             applied_display_radius = float(active_defaults[symbol])
             previous_baseline = st.session_state.get(baseline_key)
+            draft_radius = _finite(st.session_state.get(widget_key))
             if (
-                widget_key in st.session_state
+                draft_radius is not None
                 and previous_baseline is not None
                 and math.isclose(
-                    float(st.session_state[widget_key]),
+                    draft_radius,
                     float(previous_baseline),
                     rel_tol=0.0,
                     abs_tol=1.0e-9,
                 )
             ):
                 st.session_state[widget_key] = applied_display_radius
-            radius_minimum, radius_maximum = _bounds_including_values(
-                0.01,
-                5.0,
-                applied_display_radius,
-                st.session_state.get(widget_key),
-            )
-            selected = st.number_input(
+            selected = _number_input(
                 i18n.text("atom.element_display_radius", symbol=symbol),
-                min_value=radius_minimum,
-                max_value=radius_maximum,
-                value=applied_display_radius,
-                step=0.01,
-                format="%.2f",
+                LIMITS.DISPLAY_RADIUS,
+                applied_display_radius,
                 key=widget_key,
+                i18n=i18n,
+                format="%.2f",
             )
             selected_value = float(selected)
             st.session_state[baseline_key] = applied_display_radius
@@ -387,12 +410,10 @@ def render_atom_cell_form(
             ):
                 edited_radii[symbol] = selected
 
-        outline_width = st.slider(
+        outline_width = _slider(
             i18n.text("atom.outline_width"),
-            0.0,
-            2.0,
-            float(current.outline_width),
-            0.1,
+            LIMITS.OUTLINE_WIDTH,
+            current.outline_width,
             key="meia_atom_cell_outline_width",
         )
         selected_colors = {
@@ -466,23 +487,27 @@ def render_cell_periodic_form(
         range_values: dict[str, tuple[int, int]] = {}
         for axis_index, (axis, axis_range) in enumerate(axes):
             periodic = bool(atoms.pbc[axis_index])
-            start = st.number_input(
+            start = _number_input(
                 i18n.text("periodic.axis_start", axis=axis),
-                value=int(axis_range.start if periodic else 0),
-                step=1,
-                format="%d",
-                disabled=not periodic,
+                None,
+                int(axis_range.start if periodic else 0),
                 key=f"meia_cell_periodic_{axis}_start",
-            )
-            end = st.number_input(
-                i18n.text("periodic.axis_end", axis=axis),
-                value=int(axis_range.end if periodic else 1),
-                step=1,
+                i18n=i18n,
+                integer=True,
                 format="%d",
                 disabled=not periodic,
-                key=f"meia_cell_periodic_{axis}_end",
             )
-            range_values[axis] = (int(start), int(end))
+            end = _number_input(
+                i18n.text("periodic.axis_end", axis=axis),
+                None,
+                int(axis_range.end if periodic else 1),
+                key=f"meia_cell_periodic_{axis}_end",
+                i18n=i18n,
+                integer=True,
+                format="%d",
+                disabled=not periodic,
+            )
+            range_values[axis] = (start, end)
             if not periodic:
                 st.caption(i18n.text("periodic.non_pbc", axis=axis))
 
@@ -555,13 +580,13 @@ def render_export_form(
             index=formats.index(current.format.upper()),
             key="meia_export_form_format",
         )
-        dpi = st.number_input(
+        dpi = _number_input(
             i18n.text("export.png_dpi"),
-            100,
-            1200,
+            LIMITS.EXPORT_DPI,
             int(current.dpi),
-            50,
             key="meia_export_form_dpi",
+            i18n=i18n,
+            integer=True,
         )
         transparent = st.checkbox(
             i18n.text("export.transparent"),
@@ -688,20 +713,16 @@ def render_bond_form(
             value=current.draw_bonds,
             key="meia_bond_form_draw_bonds",
         )
-        width_ratio = st.slider(
+        width_ratio = _slider(
             i18n.text("bonds.width_ratio"),
-            0.1,
-            1.0,
+            LIMITS.BOND_WIDTH_RATIO,
             resolve_active_bond_width(size_profiles),
-            0.05,
             key="meia_bond_form_width_ratio",
         )
-        stroke_width = st.slider(
+        stroke_width = _slider(
             i18n.text("bonds.stroke_width"),
-            0.0,
-            2.0,
+            LIMITS.BOND_STROKE_WIDTH,
             current.style.stroke_width,
-            0.05,
             key="meia_bond_form_stroke_width",
         )
         stroke_color = st.color_picker(
@@ -714,31 +735,30 @@ def render_bond_form(
         for pair, rule in rules_by_pair.items():
             label = f"{pair[0]}–{pair[1]}"
             st.markdown(f"**{label}**")
+            pair_key = f"meia_bond_form_{pair[0]}_{pair[1]}"
             enabled = st.checkbox(
                 i18n.text("bonds.show_pair", pair=label),
                 value=rule.enabled,
-                key=f"meia_bond_form_{pair[0]}_{pair[1]}_enabled",
+                key=f"{pair_key}_enabled",
             )
             participates = st.checkbox(
                 i18n.text("bonds.pair_periodic", pair=label),
                 value=rule.participates_in_periodic_unwrap,
-                key=f"meia_bond_form_{pair[0]}_{pair[1]}_periodic",
+                key=f"{pair_key}_periodic",
             )
-            minimum = st.number_input(
+            minimum = _number_input(
                 i18n.text("bonds.pair_minimum", pair=label),
-                0.0,
-                50.0,
+                LIMITS.PAIR_DISTANCE,
                 rule.min_distance,
-                0.05,
-                key=f"meia_bond_form_{pair[0]}_{pair[1]}_minimum",
+                key=f"{pair_key}_minimum",
+                i18n=i18n,
             )
-            maximum = st.number_input(
+            maximum = _number_input(
                 i18n.text("bonds.pair_maximum", pair=label),
-                0.0,
-                50.0,
+                LIMITS.PAIR_DISTANCE,
                 rule.max_distance,
-                0.05,
-                key=f"meia_bond_form_{pair[0]}_{pair[1]}_maximum",
+                key=f"{pair_key}_maximum",
+                i18n=i18n,
             )
             rule_values[pair] = (enabled, participates, minimum, maximum)
 
@@ -748,21 +768,19 @@ def render_bond_form(
             value=current.hydrogen_bonds.draw,
             key="meia_bond_form_hydrogen_draw",
         )
-        hydrogen_maximum = st.number_input(
+        hydrogen_maximum = _number_input(
             i18n.text("hydrogen.maximum"),
-            0.05,
-            50.0,
+            LIMITS.HYDROGEN_BOND_DISTANCE,
             current.hydrogen_bonds.max_hydrogen_oxygen_distance,
-            0.05,
             key="meia_bond_form_hydrogen_maximum",
+            i18n=i18n,
         )
-        hydrogen_angle = st.number_input(
+        hydrogen_angle = _number_input(
             i18n.text("hydrogen.minimum_angle"),
-            0.0,
-            180.0,
+            LIMITS.HYDROGEN_BOND_ANGLE,
             current.hydrogen_bonds.min_angle_degrees,
-            1.0,
             key="meia_bond_form_hydrogen_angle",
+            i18n=i18n,
         )
 
         elements = sorted(
@@ -936,15 +954,13 @@ def render_atom_selection_form(
             page_count = (len(atoms) + ATOM_SELECTION_PAGE_SIZE - 1) // (
                 ATOM_SELECTION_PAGE_SIZE
             )
-            page_number = int(
-                st.number_input(
-                    i18n.text("selection.page_number", count=page_count),
-                    min_value=1,
-                    max_value=page_count,
-                    value=1,
-                    step=1,
-                    key=draft_key("meia_atom_selection_page_number"),
-                )
+            page_number = _number_input(
+                i18n.text("selection.page_number", count=page_count),
+                NumericLimit(1, page_count, 1),
+                1,
+                key=draft_key("meia_atom_selection_page_number"),
+                i18n=i18n,
+                integer=True,
             )
             active_page = selection_page(len(atoms), page_number)
             page_selected = st.multiselect(
@@ -1215,14 +1231,14 @@ def render_surface_controls(active, state, i18n):
                                      key=_PREFIX+"ids")
             sigma, threshold, offset, length = current.sigma, current.threshold, current.offset, current.length
             if mode == "density" or group == "outer":
-                sigma = st.number_input(t("surface.sigma"), 1., 5., sigma, .1, key=_PREFIX+"sigma")
-                threshold = st.number_input(t("surface.threshold"), .001, .08, threshold, .001,
-                                            format="%.3f", key=_PREFIX+"threshold")
+                sigma = _number_input(t("surface.sigma"), LIMITS.SURFACE_SIGMA, sigma, key=_PREFIX+"sigma", i18n=i18n)
+                threshold = _number_input(t("surface.threshold"), LIMITS.SURFACE_THRESHOLD, threshold, key=_PREFIX+"threshold",
+                                          i18n=i18n, format="%.3f")
             if mode == "density":
-                offset = st.number_input(t("surface.offset"), -6., 6., offset, .1, key=_PREFIX+"offset")
+                offset = _number_input(t("surface.offset"), LIMITS.SURFACE_OFFSET, offset, key=_PREFIX+"offset", i18n=i18n)
             else:
-                length = st.number_input(t("surface.length"), .5, 8., length, .1, key=_PREFIX+"length")
-            opacity = st.slider(t("surface.opacity"), .05, 1., current.opacity, .01, key=_PREFIX+"opacity")
+                length = _number_input(t("surface.length"), LIMITS.SURFACE_LENGTH, length, key=_PREFIX+"length", i18n=i18n)
+            opacity = _slider(t("surface.opacity"), LIMITS.SURFACE_OPACITY, current.opacity, key=_PREFIX+"opacity")
             details = ("editable", "fine", "original")
             detail = st.selectbox(t("surface.svg_detail"), details, index=details.index(current.svg_detail),
                                   format_func=lambda value: t("surface.svg_" + value),

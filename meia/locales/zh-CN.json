@@ -45,6 +45,7 @@
   "common.show": "显示",
   "common.hide": "隐藏",
   "common.list_separator": "、",
+  "common.number_fallback": "输入为空或不是有限数值，已沿用当前生效的值 {value}。",
   "sidebar.parameters": "⚙️ 参数设置",
   "sidebar.atoms": "原子",
   "sidebar.bonds": "化学键",

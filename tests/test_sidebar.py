@@ -1,6 +1,7 @@
 """Streamlit 侧边栏表单、选择分页与界面曲面控件输入。"""
 
 from contextlib import nullcontext
+from dataclasses import replace
 
 import pytest
 from ase import Atoms
@@ -93,7 +94,7 @@ class FakeStreamlit:
         self.widget_labels.append(label)
         if value is None:
             value = args[2]
-        self.widget_kwargs[label] = dict(_kwargs)
+        self.widget_kwargs[label] = {**_kwargs, "value": value}
         return self._widget_value(label, value, _kwargs)
 
     def checkbox(self, label, value=False, **_kwargs):
@@ -146,8 +147,18 @@ class StrictBoundsFakeStreamlit(FakeStreamlit):
         if not minimum <= value <= maximum:
             raise ValueError(f"widget value {value} outside [{minimum}, {maximum}]")
 
+    @staticmethod
+    def _require_consistent_types(*args):
+        """Streamlit 要求 min/max/value/step 同为 int 或同为 float。"""
+        given = [arg for arg in args if arg is not None]
+        if any(isinstance(arg, float) for arg in given) and any(
+            isinstance(arg, int) for arg in given
+        ):
+            raise ValueError(f"mixed numeric argument types: {given}")
+
     def slider(self, label, minimum, maximum, value, step, **kwargs):
         self._require_value_in_bounds(value, minimum, maximum)
+        self._require_consistent_types(minimum, maximum, value, step)
         return super().slider(label, minimum, maximum, value, step, **kwargs)
 
     def number_input(self, label, *args, value=None, **kwargs):
@@ -160,6 +171,7 @@ class StrictBoundsFakeStreamlit(FakeStreamlit):
         if self.keyed_session and key in self.session_state:
             widget_value = self.session_state[key]
         self._require_value_in_bounds(widget_value, minimum, maximum)
+        self._require_consistent_types(minimum, maximum, widget_value, kwargs.get("step"))
         return super().number_input(label, *args, value=value, **kwargs)
 
 
@@ -263,6 +275,75 @@ def test_atom_form_safely_mounts_legal_imported_radii_outside_preferred_ui_range
         radius_kwargs["min_value"],
         radius_kwargs["max_value"],
     ) == pytest.approx(expected_radius_bound)
+
+
+@pytest.mark.parametrize(
+    ("form", "applied", "label"),
+    [
+        ("export", ExportSettings(dpi=2400), "PNG 分辨率 (DPI)"),
+        ("export", ExportSettings(dpi=50), "PNG 分辨率 (DPI)"),
+        (
+            "bond",
+            replace(
+                _bond_settings(),
+                hydrogen_bonds=HydrogenBondSettings(True, 0.01, 120.0),
+            ),
+            "H···O 最大距离 / Å",
+        ),
+        (
+            "bond",
+            replace(_bond_settings(), pair_rules=(BondPairRule("H", "O", 0.0, 60.0),)),
+            "H–O 最大距离 / Å",
+        ),
+    ],
+)
+def test_forms_mount_applied_values_outside_preferred_limits(
+    monkeypatch, form, applied, label
+):
+    """严格 schema 放行的已应用值超出常用编辑范围时，控件扩界承接而不是崩溃。"""
+    fake = StrictBoundsFakeStreamlit(keyed_session=True)
+    monkeypatch.setattr("meia.sidebar.st", fake)
+    if form == "export":
+        assert render_export_form(applied) is None
+    else:
+        assert (
+            render_bond_form(
+                applied,
+                _default_profiles(),
+                Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]]),
+            )
+            is None
+        )
+    kwargs = fake.widget_kwargs[label]
+    assert kwargs["min_value"] <= kwargs["value"] <= kwargs["max_value"]
+
+
+def test_cleared_number_inputs_fall_back_to_applied_values(monkeypatch):
+    """Streamlit 1.38 清空数值框时返回 None：回退到已应用值并提示，不抛异常。"""
+    atoms = Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]])
+    bonds = replace(
+        _bond_settings(), hydrogen_bonds=HydrogenBondSettings(True, 2.3, 135.0)
+    )
+    fake = FakeStreamlit(
+        submitted={"应用导出设置", "应用化学键设置", "应用晶胞与周期性设置"},
+        keyed_session=True,
+        session_state={
+            "meia_export_form_dpi": None,
+            "meia_bond_form_H_O_maximum": None,
+            "meia_bond_form_hydrogen_maximum": None,
+            "meia_cell_periodic_a_start": None,
+        },
+    )
+    monkeypatch.setattr("meia.sidebar.st", fake)
+
+    assert render_export_form(ExportSettings("png", 300, True)) == ExportSettings(
+        "png", 300, True
+    )
+    assert render_bond_form(bonds, _default_profiles(), atoms).bonds == bonds
+    assert render_cell_periodic_form(CellPeriodicSettings(), atoms) == (
+        CellPeriodicSettings()
+    )
+    assert len(fake.warnings) == 4
 
 
 def test_radius_draft_keys_preserve_profiles_across_mode_reruns(monkeypatch):
