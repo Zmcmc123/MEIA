@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import List, Sequence
 import numpy as np
 
-from .bond_rules import normalize_element_pair
 from .atom_styles import apply_color_strength
 from .periodic_display import BondDisplayInstance, LatticeShift
 from .projection import ProjectionResult
@@ -201,10 +200,8 @@ def compute_bond_geometries(
         depth_a = float(segment.start[2])
         depth_b = float(segment.end[2])
         group_depth = float(segment.midpoint[2])
-        element_pair = normalize_element_pair(
-            proj.symbols[atom_i_row],
-            proj.symbols[atom_j_row],
-        )
+        # 投影符号已校验过，这里只需规范化端点顺序。
+        element_pair = tuple(sorted((proj.symbols[atom_i_row], proj.symbols[atom_j_row])))
         periodic_offset = tuple(int(value) for value in bond.offset)
         atom_i_image_shift = tuple(
             int(value) for value in proj.image_shifts[atom_i_row]

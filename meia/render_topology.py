@@ -7,12 +7,11 @@ from hashlib import sha256
 
 import numpy as np
 from ase import Atoms
+from ase.data import chemical_symbols
 
 from .interface_surface import build_surface
 
 from .atom_styles import (
-    AtomHydrogenBondOverride,
-    HiddenAtom,
     atom_color_override_mapping,
     color_strength_mapping,
     validate_atom_selection_settings,
@@ -73,7 +72,11 @@ def _structure_digest(atoms: Atoms) -> str:
 
 @dataclass(frozen=True)
 class TopologyKey:
-    """Stable identity of every input that can alter rendered connectivity."""
+    """Stable identity of every input that can alter rendered connectivity.
+
+    Hidden atoms and hydrogen-bond overrides only filter instances when the
+    context is composed, so changing them reuses the cached topology.
+    """
 
     structure_id: str
     structure_digest: str
@@ -83,9 +86,7 @@ class TopologyKey:
     bond_overrides: tuple[AtomBondOverride, ...]
     periodic_ranges: tuple[PeriodicRange, PeriodicRange, PeriodicRange]
     unwrap_bonded_groups: bool
-    hidden_atoms: tuple[HiddenAtom, ...]
     hydrogen_bond_settings: HydrogenBondSettings
-    hydrogen_bond_overrides: tuple[AtomHydrogenBondOverride, ...]
 
 
 @dataclass(frozen=True)
@@ -132,19 +133,16 @@ def topology_key(
         raise ValueError("structure_id must be a non-empty string")
     normalized = normalize_periodic_settings(atoms, state.style.cell_periodic)
     bonds = state.style.bonds
-    selection = state.atom_selection
     return TopologyKey(
         structure_id=identity,
         structure_digest=digest,
         bond_defaults=bonds.defaults,
         draw_bonds=bonds.draw_bonds,
         pair_rules=tuple(bonds.pair_rules),
-        bond_overrides=tuple(selection.bond_overrides),
+        bond_overrides=tuple(state.atom_selection.bond_overrides),
         periodic_ranges=(normalized.a, normalized.b, normalized.c),
         unwrap_bonded_groups=normalized.unwrap_bonded_groups,
-        hidden_atoms=tuple(selection.hidden_atoms),
         hydrogen_bond_settings=bonds.hydrogen_bonds,
-        hydrogen_bond_overrides=tuple(selection.hydrogen_bond_overrides),
     )
 
 
@@ -154,7 +152,11 @@ def build_render_topology(
     *,
     structure_id: str | None = None,
 ) -> RenderTopology:
-    """Resolve expensive connectivity once without mutating the input structure."""
+    """Resolve expensive connectivity once without mutating the input structure.
+
+    Atom selection (hidden atoms, hydrogen-bond overrides, colors) is validated
+    and applied when the context is composed, not here.
+    """
     key = topology_key(atoms, state, structure_id=structure_id)
     cell_periodic = normalize_periodic_settings(atoms, state.style.cell_periodic)
     bonds, _unused_settings, bond_resolution = _resolve_context_bonds(
@@ -163,8 +165,6 @@ def build_render_topology(
         state.atom_selection.bond_overrides,
         resolve_active_bond_width(state.style.size_profiles),
     )
-    available_pairs = tuple(rule.pair for rule in bonds.pair_rules)
-    validate_atom_selection_settings(atoms, state.atom_selection, available_pairs)
     rules_by_pair = {rule.pair: rule for rule in bonds.pair_rules}
     periodic_topology_bonds = tuple(
         bond
@@ -213,14 +213,19 @@ def _render_config(
         state.atom_selection.color_strengths,
         state.atom_selection.default_color_strength,
     )
-    symbols = atoms.get_chemical_symbols()
-    display_radii = resolve_profile_display_radii(state.style.size_profiles, symbols)
-    element_radii: dict[str, float] = {}
-    for symbol, radius in zip(symbols, display_radii):
-        radius_value = float(radius)
-        previous = element_radii.setdefault(symbol, radius_value)
-        if previous != radius_value:
-            raise ValueError(f"inconsistent display radius resolved for {symbol}")
+    # Display radii are resolved once per element and shared by all atoms.
+    unique_numbers, first_use = np.unique(atoms.numbers, return_index=True)
+    unique_symbols = [
+        chemical_symbols[number] for number in unique_numbers[np.argsort(first_use)]
+    ]
+    element_radii = dict(
+        zip(
+            unique_symbols,
+            resolve_profile_display_radii(
+                state.style.size_profiles, unique_symbols
+            ).tolist(),
+        )
+    )
     active_profile = (
         state.style.size_profiles.covalent
         if state.style.size_profiles.active_mode is RadiusMode.COVALENT

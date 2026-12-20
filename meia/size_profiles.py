@@ -212,23 +212,24 @@ def resolve_display_radii(
     *,
     mode: RadiusMode | str | None = None,
 ) -> np.ndarray:
-    """解析指定档案的最终显示半径，单位 Å。"""
+    """解析指定档案的最终显示半径，单位 Å；按唯一元素解析后展开。"""
     selected_mode = settings.active_mode if mode is None else RadiusMode(mode)
     profile = _profile_for_mode(settings, selected_mode)
     symbol_list = tuple(symbols)
     if not symbol_list:
         return np.empty(0, dtype=float)
-    return np.asarray(
+    unique_symbols, inverse = np.unique(symbol_list, return_inverse=True)
+    reference_radii = np.asarray(
         [
             profile.reference_overrides_angstrom.get(
                 symbol,
                 _default_reference_radius(selected_mode, profile, symbol),
             )
-            * profile.global_scale
-            for symbol in symbol_list
+            for symbol in unique_symbols.tolist()
         ],
         dtype=float,
     )
+    return reference_radii[inverse] * profile.global_scale
 
 
 def resolve_active_bond_width(settings: SizeProfileSettings) -> float:
