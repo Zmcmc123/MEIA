@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
@@ -9,7 +10,9 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
+import unicodedata
 
 import numpy as np
 from ase import Atoms
@@ -54,6 +57,9 @@ from .interface_surface import SurfaceSettings
 
 
 SCHEMA_VERSION = 7
+SOURCE_NAME_MAX_LENGTH = 255
+# X.Y.Z 形式的应用版本号，不要求与运行版本一致。
+_MEIA_VERSION = re.compile(r"\d+\.\d+\.\d+\Z")
 
 
 class PresetError(LocalizedError):
@@ -234,23 +240,28 @@ class PresetMetadata:
             ) from exc
         name = _nonempty_string(self.name, "name")
         created_at = _nonempty_string(self.created_at, "created_at")
+        # Python 3.10 的 fromisoformat 不认末尾 Z，校验时先规范为 +00:00。
+        normalized = created_at[:-1] + "+00:00" if created_at.endswith("Z") else created_at
         try:
-            datetime.fromisoformat(created_at)
+            datetime.fromisoformat(normalized)
         except ValueError as exc:
             raise PresetError(
                 "创建时间必须是 ISO 8601 格式",
                 message_key="preset.created_at_iso",
                 message_params={"value": repr(created_at)},
             ) from exc
+        meia_version = _nonempty_string(self.meia_version, "meia_version")
+        if not _MEIA_VERSION.fullmatch(meia_version):
+            raise PresetError(
+                f"MEIA 版本必须是 X.Y.Z 形式：{meia_version!r}",
+                message_key="preset.invalid_meia_version",
+                message_params={"value": repr(meia_version)},
+            )
         object.__setattr__(self, "schema_version", version)
         object.__setattr__(self, "preset_kind", kind)
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "created_at", created_at)
-        object.__setattr__(
-            self,
-            "meia_version",
-            _nonempty_string(self.meia_version, "meia_version"),
-        )
+        object.__setattr__(self, "meia_version", meia_version)
 
 
 def _validate_complete_palette(style: PortableStyle) -> None:
@@ -286,6 +297,19 @@ class SnapshotStructure:
 
     def __post_init__(self) -> None:
         source_name = _nonempty_string(self.source_name, "structure.source_name")
+        if (
+            len(source_name) > SOURCE_NAME_MAX_LENGTH
+            or source_name == "."
+            or any(
+                unicodedata.category(char) == "Cc" or char in "/\\"
+                for char in source_name
+            )
+        ):
+            raise PresetError(
+                "structure.source_name 必须是不含路径分隔符和控制字符的文件名",
+                message_key="preset.invalid_source_name",
+                message_params={"value": repr(self.source_name)},
+            )
         if not isinstance(self.symbols, (tuple, list)):
             raise PresetError(
                 "structure.symbols 必须是元素符号数组",
@@ -1154,6 +1178,15 @@ def _parse_atom_selection(
                 f"原子 #{item.atom_index + 1} 的元素不匹配："
                 f"预设为 {item.atom_symbol}，当前为 {symbols[item.atom_index]}"
             )
+    counts = Counter(item.atom_index for item in strengths)
+    duplicated = sorted(index for index, count in counts.items() if count > 1)
+    if duplicated:
+        labels = ", ".join(f"#{index + 1}" for index in duplicated)
+        raise PresetError(
+            "atom_selection.color_strengths 包含重复原子：" + labels,
+            message_key="preset.duplicate_color_strength_index",
+            message_params={"indices": labels},
+        )
     bond_overrides = []
     for index, raw_item in enumerate(
         _array(selection["bond_overrides"], "atom_selection.bond_overrides")

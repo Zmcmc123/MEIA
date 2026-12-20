@@ -453,6 +453,86 @@ def test_invalid_and_duplicate_json_are_rejected():
         parse_preset(duplicate)
 
 
+@pytest.mark.parametrize("created_at", ["2026-12-20T15:04:05Z", "2026-12-20"])
+def test_created_at_accepts_utc_suffix_and_keeps_the_written_text(created_at):
+    data = json.loads(style_preset_to_json(_style_preset()))
+    data["created_at"] = created_at
+
+    parsed = parse_preset(json.dumps(data))
+
+    assert parsed.style == _style_preset().style
+    assert json.loads(style_preset_to_json(parsed))["created_at"] == created_at
+
+
+@pytest.mark.parametrize("created_at", ["2026-12-20T15:04:05+00:00Z", "yesterday"])
+def test_created_at_still_requires_iso_8601(created_at):
+    data = json.loads(style_preset_to_json(_style_preset()))
+    data["created_at"] = created_at
+
+    with pytest.raises(PresetError) as info:
+        parse_preset(json.dumps(data))
+
+    assert info.value.message_key == "preset.created_at_iso"
+
+
+@pytest.mark.parametrize(
+    "meia_version",
+    ["7", "0.11", "0.11.0rc1", "v0.11.0", "0.11.0-beta", "0.11.0.1"],
+)
+def test_meia_version_must_be_three_numeric_components(meia_version):
+    data = json.loads(style_preset_to_json(_style_preset()))
+    data["meia_version"] = meia_version
+
+    with pytest.raises(PresetError) as info:
+        parse_preset(json.dumps(data))
+
+    assert info.value.message_key == "preset.invalid_meia_version"
+
+
+def test_meia_version_need_not_match_the_running_version():
+    data = json.loads(style_preset_to_json(_style_preset()))
+    data["meia_version"] = "99.0.0"
+
+    assert parse_preset(json.dumps(data)).metadata.meia_version == "99.0.0"
+
+
+@pytest.mark.parametrize(
+    "source_name",
+    ["dir/CONTCAR", "dir\\CONTCAR", "CON\nTCAR", "CON\x00TCAR", "CON\u007fTCAR", "x" * 256, "."],
+)
+def test_source_name_must_be_a_bare_file_name(source_name):
+    data = json.loads(workspace_snapshot_to_json(_workspace_snapshot()))
+    data["structure"]["source_name"] = source_name
+
+    with pytest.raises(PresetError) as info:
+        parse_preset(json.dumps(data))
+
+    assert info.value.message_key == "preset.invalid_source_name"
+
+
+def test_longest_source_name_round_trips():
+    data = json.loads(workspace_snapshot_to_json(_workspace_snapshot()))
+    data["structure"]["source_name"] = "x" * 255
+
+    parsed = parse_preset(json.dumps(data))
+
+    assert parsed.structure.source_name == "x" * 255
+    assert json.loads(workspace_snapshot_to_json(parsed))["structure"]["source_name"] == "x" * 255
+
+
+def test_duplicate_color_strength_atom_is_rejected():
+    data = json.loads(workspace_snapshot_to_json(_workspace_snapshot()))
+    data["atom_selection"]["color_strengths"].append(
+        dict(data["atom_selection"]["color_strengths"][0], strength=0.7)
+    )
+
+    with pytest.raises(PresetError) as info:
+        parse_preset(json.dumps(data))
+
+    assert info.value.message_key == "preset.duplicate_color_strength_index"
+    assert info.value.message_params == {"indices": "#3"}
+
+
 def test_default_style_is_a_complete_generic_v7_preset():
     preset = load_default_style()
 
@@ -535,6 +615,31 @@ def test_new_upload_replaces_active_workspace_and_copies_atoms():
     assert new_token != token
     assert updated.source_name == "CONTCAR"
     assert updated.atoms.positions[0, 0] == 0
+
+
+def test_workspace_identity_is_derived_once_per_instance(monkeypatch):
+    calls = []
+    real_identity = structure_identity
+    monkeypatch.setattr(
+        meia.workspace,
+        "structure_identity",
+        lambda atoms: calls.append(1) or real_identity(atoms),
+    )
+    source = _atoms()
+    snapshot = build_workspace_snapshot(
+        _atoms(1.6), "CONTCAR", VisualizationState(load_default_style().style), "w", "0.11.0"
+    )
+
+    upload = ActiveWorkspace.from_upload(source, "POSCAR")
+    restored = ActiveWorkspace.from_snapshot(snapshot)
+
+    assert calls == [1, 1]
+    assert upload.structure_id == structure_identity(source)
+    assert restored.structure_id == structure_identity(_atoms(1.6))
+    assert (restored.origin, restored.source_name) == ("snapshot", "CONTCAR")
+    assert not hasattr(upload, "source_content")
+    with pytest.raises(TypeError):
+        ActiveWorkspace.from_upload(source, "POSCAR", b"payload")
 
 
 def test_snapshot_is_staged_without_mutating_workspace_until_confirmed():

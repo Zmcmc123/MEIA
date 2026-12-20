@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -63,50 +63,33 @@ class ActiveWorkspace:
 
     atoms: Atoms
     source_name: str
-    source_content: bytes
     origin: str
-    structure_id: str
+    # 由规范化后的副本推导，构造时只计算一次；不接受外部传入。
+    structure_id: str = field(init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.atoms, Atoms):
             raise TypeError("活动结构必须是 ASE Atoms")
         if not isinstance(self.source_name, str) or not self.source_name.strip():
             raise ValueError("结构来源名称不能为空")
-        if not isinstance(self.source_content, bytes):
-            raise TypeError("结构来源内容必须是 bytes")
         if self.origin not in {"upload", "snapshot"}:
             raise ValueError("活动结构来源只能是 upload 或 snapshot")
-        if self.structure_id != structure_identity(self.atoms):
-            raise ValueError("活动结构身份与坐标内容不一致")
         object.__setattr__(self, "atoms", self.atoms.copy())
         object.__setattr__(self, "source_name", self.source_name.strip())
+        object.__setattr__(self, "structure_id", structure_identity(self.atoms))
 
     @classmethod
-    def from_upload(
-        cls,
-        atoms: Atoms,
-        source_name: str,
-        source_content: bytes,
-    ) -> "ActiveWorkspace":
-        return cls(
-            atoms=atoms,
-            source_name=source_name,
-            source_content=source_content,
-            origin="upload",
-            structure_id=structure_identity(atoms),
-        )
+    def from_upload(cls, atoms: Atoms, source_name: str) -> "ActiveWorkspace":
+        return cls(atoms=atoms, source_name=source_name, origin="upload")
 
     @classmethod
     def from_snapshot(cls, snapshot: WorkspaceSnapshot) -> "ActiveWorkspace":
         if not isinstance(snapshot, WorkspaceSnapshot):
             raise TypeError("只能从 WorkspaceSnapshot 激活工作区")
-        atoms = snapshot.structure.to_atoms()
         return cls(
-            atoms=atoms,
+            atoms=snapshot.structure.to_atoms(),
             source_name=snapshot.structure.source_name,
-            source_content=canonical_structure_bytes(atoms),
             origin="snapshot",
-            structure_id=structure_identity(atoms),
         )
 
 
@@ -124,7 +107,7 @@ def activate_upload(
     if current is not None and upload_sha256 == last_seen_upload_sha256:
         return current, upload_sha256, False
     return (
-        ActiveWorkspace.from_upload(atoms, source_name, payload),
+        ActiveWorkspace.from_upload(atoms, source_name),
         upload_sha256,
         True,
     )

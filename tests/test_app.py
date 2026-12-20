@@ -54,7 +54,7 @@ def test_app_reuses_topology_for_color_only_state_and_invalidates_for_pbc(
         cell=[8.0, 8.0, 8.0],
         pbc=True,
     )
-    active = ActiveWorkspace.from_upload(atoms, "cache.xyz", b"cache")
+    active = ActiveWorkspace.from_upload(atoms, "cache.xyz")
     state = VisualizationState()
     calls = []
     real_builder = app_module.build_render_topology
@@ -124,7 +124,6 @@ def test_language_switch_preserves_visual_workspace_and_drafts():
     active = ActiveWorkspace.from_upload(
         Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]),
         "locale-fixture.xyz",
-        b"locale-fixture",
     )
     visual_state = VisualizationState(
         load_default_style().style,
@@ -177,7 +176,7 @@ def _portable_style_with_complete_palette(**changes):
 
 def test_snapshot_commit_preserves_old_session_values_when_validation_rejects():
     old_atoms = Atoms("H", positions=[[0, 0, 0]])
-    old_active = ActiveWorkspace.from_upload(old_atoms, "old.xyz", b"old")
+    old_active = ActiveWorkspace.from_upload(old_atoms, "old.xyz")
     old_state = VisualizationState(load_default_style().style)
     session_state = {
         ACTIVE_WORKSPACE_KEY: old_active,
@@ -342,7 +341,6 @@ def test_app_reset_clears_browser_rehydrated_selection_draft():
     active = ActiveWorkspace.from_upload(
         Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
         "fixture.xyz",
-        b"fixture",
     )
     app = _app_test(app_path)
     app.session_state[ACTIVE_WORKSPACE_KEY] = active
@@ -369,7 +367,8 @@ def test_app_reset_clears_browser_rehydrated_selection_draft():
 
 def test_english_interface_renders_without_chinese_text():
     active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "english.xyz", b"english",
+        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]),
+        "english.xyz",
     )
     app = _app_test(str(APP_PATH), locale=Locale.EN)
     app.session_state[ACTIVE_WORKSPACE_KEY] = active
@@ -390,7 +389,6 @@ def test_loaded_app_renders_3d_2d_preview_and_downloads():
     active = ActiveWorkspace.from_upload(
         Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]]),
         "water.xyz",
-        b"water",
     )
     app = _app_test(str(APP_PATH))
     app.session_state[ACTIVE_WORKSPACE_KEY] = active
@@ -435,7 +433,8 @@ def test_upload_reads_the_structure_and_skips_unchanged_payloads(monkeypatch, tm
 
 def test_style_import_updates_state_and_reset_baseline_only_when_applied(monkeypatch):
     active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "active.xyz", b"active"
+        Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]),
+        "active.xyz",
     )
     current = VisualizationState(_portable_style_with_complete_palette())
     incoming_style = replace(
@@ -471,7 +470,8 @@ def test_style_import_updates_state_and_reset_baseline_only_when_applied(monkeyp
 
 def test_snapshot_import_needs_confirmation_and_replaces_the_workspace(monkeypatch):
     old_active = ActiveWorkspace.from_upload(
-        Atoms("H", positions=[[0, 0, 0]]), "old.xyz", b"old"
+        Atoms("H", positions=[[0, 0, 0]]),
+        "old.xyz",
     )
     state = VisualizationState(load_default_style().style)
     snapshot = build_workspace_snapshot(
@@ -522,7 +522,8 @@ class _DownloadStreamlit:
 
 def test_export_downloads_need_a_current_image_but_always_offer_json(monkeypatch):
     active = ActiveWorkspace.from_upload(
-        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]), "fixture.xyz", b"fixture"
+        Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
+        "fixture.xyz",
     )
     state = VisualizationState(load_default_style().style)
     fake = _DownloadStreamlit()
