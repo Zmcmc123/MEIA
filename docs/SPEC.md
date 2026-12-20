@@ -2,7 +2,7 @@
 
 > 文档版本：1.8
 > 创建日期：2026-08-20
-> 状态：v0.11.0 功能基线已实现；大体系优化分支待真实体系稳定性验收
+> 状态：v0.12.0 精简重构已完成，模块结构见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，变更见 [`CHANGELOG.md`](../CHANGELOG.md)。本文保留历史需求与决策记录，个别条目按现行实现更新。
 
 ---
 
@@ -149,7 +149,7 @@ Python 包、导入路径和批处理入口统一为 `meia/`、`meia.*` 和 `pyt
 
 ### F4.1. O–H···O 氢键
 
-- 供体 O–H 必须来自当前已匹配的共价键结果；全局/逐键显示状态不改变氢键的几何候选集合。
+- 供体 O–H 由固定几何阈值判定（O–H ≤ 1.3 Å），与普通键规则及其显示状态无关；全局/逐键显示状态不改变氢键的几何候选集合。
 - 氢键有三个独立已应用设置：“显示 O–H···O 氢键”、`H···O` 最大距离和 `∠O–H···O` 最小夹角；默认分别为开启、`2.5 Å`、`120°`，在同一化学键表单提交后同步驱动 3D、2D 和导出。
 - 受体限定为另一个 O，默认使用 `H···O ≤ 2.5 Å` 与 `∠O–H···O ≥ 120°`，两个阈值均为包含边界。
 - 不使用 O···O 距离判据；同一源受体的不同物理周期像是不同候选，2.5 Å 为严格闭区间上限。
@@ -176,7 +176,7 @@ Python 包、导入路径和批处理入口统一为 `meia/`、`meia.*` 和 `pyt
 - 整根键的描边色使用两端原子中较低的色彩强度
 - 具体原子隐藏/恢复按源原子身份保存并作用于全部周期副本；周期副本共享源原子的选择身份，点击任一副本后高亮全部副本。
 - 当全部源原子隐藏时，3D 与 2D 仍可构造，页面提示“当前没有可见原子”；原子、共价键与氢键图层为空，但启用的主晶胞框与 SVG/PNG/PDF 导出继续有效。
-- `一键还原初始配置` 位于侧栏最底部，只恢复原子、化学键、晶胞与周期性、原子选择模块；保留当前相机/视角、导出设置、活动结构和快照会话。
+- `还原到最近应用的风格`（v0.12 前为“一键还原初始配置”）位于侧栏最底部，只恢复原子、化学键、晶胞与周期性、原子选择模块；基准是最近应用的通用风格预设或工作状态快照，否则为内置默认风格；保留当前相机/视角、导出设置、活动结构和快照会话。
 - 还原基准为当前会话最近一次成功应用的通用风格；若从未成功应用，则使用内置默认风格。仅上传未应用、无效风格和工作状态快照均不更新基准。
 - 还原同时清除上述模块尚未提交的控件草稿；原子选择表单在还原后换用新的控件身份，避免浏览器把已作废的序号、隐藏或化学键操作重新写回。
 
@@ -239,7 +239,7 @@ Python 包、导入路径和批处理入口统一为 `meia/`、`meia.*` 和 `pyt
 │  ▸ 原子 / 化学键              │  （可拖拽旋转/缩放）     │
 │  ▸ 晶胞与周期性 / 原子选择   │  下半：Matplotlib 2D    │
 │  ▸ 导出（含全部下载）        │  （扁平化最终输出）      │
-│  一键还原初始配置（最底部）   │                           │
+│  还原到最近应用的风格（最底部） │                           │
 └─────────────────────────────────────────────┘
 ```
 
@@ -396,22 +396,22 @@ meia.io.read_structure → ase.io.read → atoms
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| `radius.mode` | 原子半径方案 | `covalent` |
-| `radius.global_scale` | 两套半径档案的共用倍率 | 0.6 |
-| `radius.uniform_reference_radius_angstrom` | 相等半径基础参考值 | 0.35 Å |
+| `size_profiles.active_mode` | 原子半径方案 | `covalent` |
+| `size_profiles.covalent.global_scale` / `size_profiles.uniform.global_scale` | 两套半径档案各自的倍率 | 0.6 / 1.0 |
+| `size_profiles.uniform.reference_radius_angstrom` | 相等半径基础参考值 | 0.35 Å |
 | `outline_width` | 原子轮廓粗细 | 0.5 |
-| `bond_cutoff` | 成键容差因子 | 1.0 |
+| `bonds.pair_rule_defaults.bond_cutoff` | 成键容差因子 | 1.0 |
 | `long_distance_threshold_angstrom` | 默认生成元素对的显示/周期整理分类边界（包含） | 2.0 Å |
-| `hydrogen_bonds.enabled` | 显示 O–H···O 氢键 | True |
-| `hydrogen_bonds.max_h_o_distance` | H···O 最大距离（包含） | 2.5 Å |
-| `hydrogen_bonds.min_angle_degrees` | O–H···O 最小夹角（包含） | 120° |
+| `bonds.hydrogen_bonds.draw` | 显示 O–H···O 氢键 | True |
+| `bonds.hydrogen_bonds.max_hydrogen_oxygen_distance_angstrom` | H···O 最大距离（包含） | 2.5 Å |
+| `bonds.hydrogen_bonds.min_angle_degrees` | O–H···O 最小夹角（包含） | 120° |
 | `rotation` | 初次导入的 2D/3D 共同默认方向 | -90x |
 | `bond_width_ratio` | 键宽 / 平均原子显示半径 | 0.45 |
 | `ellipse_rx_ratio` | 椭圆 rx = bond_width × ratio | 0.5 |
 | `ellipse_ry_ratio` | 椭圆 ry = bond_width × ratio | 0.30 |
 | `ellipse_scale` | 椭圆帽缩放规则 | 只随键宽按固定比例缩放 |
 | `stroke_color` | 描边颜色 | #231815 |
-| `bond_stroke_width` | 键帽与两条平行线的统一描边线宽 | 0.25 |
+| `bonds.style.stroke_width` | 键帽与两条平行线的统一描边线宽 | 0.25 |
 | `transparent` | 透明背景 | True |
 | `dpi` | 位图分辨率 | 600 |
 

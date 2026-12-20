@@ -8,7 +8,7 @@ Streamlit 等依赖；具体功能请从对应的 ``meia.<module>`` 导入，例
     from meia.renderer import render_2d
 """
 
-MEIA_VERSION = "0.11.0"
+MEIA_VERSION = "0.12.0"
 __version__ = MEIA_VERSION
 
 PRODUCT_NAME = "MEIA"

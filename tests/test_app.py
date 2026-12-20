@@ -687,7 +687,7 @@ def test_cancelled_snapshot_offers_feedback_and_retry(monkeypatch):
     """取消后重选同一文件：明确反馈 + 重试按钮，重试才重新暂存。"""
     state = VisualizationState(load_default_style().style)
     payload = workspace_snapshot_to_json(
-        build_workspace_snapshot(Atoms("H", positions=[[0, 0, 0]]), "snapshot.xyz", state, "s", "0.11.0")
+        build_workspace_snapshot(Atoms("H", positions=[[0, 0, 0]]), "snapshot.xyz", state, "s", meia_version)
     ).encode("utf-8")
     session_state = {}
     fake = _ImportBoundaryStreamlit(session_state, set())

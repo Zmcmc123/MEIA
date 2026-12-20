@@ -99,7 +99,7 @@ A practical adjustment order is:
 
 If you first edit absolute element radii and then change the global scale, MEIA preserves their current proportions and scales them together. The reference workspace uses Covalent Radii with a global scale of `0.60` and an atom outline width of `0.50`. The Uniform Radii profile is stored in the same snapshot with a base radius of `0.35 Å` and a global scale of `1.00`.
 
-“Restore Default Element Colors” changes only the element colors. “Restore Initial Settings,” located at the bottom of the sidebar, restores the atom, bond, unit-cell, and periodicity settings and clears the current atom selection. Its baseline is the most recently applied General Style Preset; if no preset has been imported, the built-in default style is used. The current camera and export settings are outside this reset scope.
+“Restore Default Element Colors” changes only the element colors. “Restore the Most Recently Applied Style,” located at the bottom of the sidebar, restores the atom, bond, unit-cell, and periodicity settings and clears the current atom selection. Its baseline is the most recently applied style (a General Style Preset or a workspace snapshot); if none has been applied, the built-in default style is used. The current camera and export settings are outside this reset scope.
 
 ## 6. Configure Regular Bonds and Hydrogen Bonds
 
@@ -126,10 +126,11 @@ When MEIA automatically creates a rule for an element pair, it checks the shorte
 
 The common regular-bond style controls bond width, outline width, and outline color. The reference workspace uses a bond-width ratio of `0.45`, an outline color of `#231815`, and an outline width of `0.25`.
 
-Hydrogen bonds are configured separately in the same section. The current rule recognizes only O–H···O geometries satisfying both conditions:
+Hydrogen bonds are configured separately in the same section. The current rule recognizes only O–H···O geometries satisfying all of the following conditions:
 
 - H···O distance no greater than `2.5 Å`;
 - O–H···O angle no smaller than `120°`;
+- the donor O–H pair is recognized by a fixed distance (no greater than `1.3 Å`), independent of the regular-bond rules and their visibility;
 - no O···O-distance proxy or other element-pair substitute is used.
 
 Qualifying hydrogen bonds are drawn as dashed lines. The reference workspace contains 21 detected hydrogen bonds. Hydrogen bonds are not subject to the `2.0 Å` default classification and can be displayed or configured independently.

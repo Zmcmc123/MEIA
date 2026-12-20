@@ -1,6 +1,6 @@
 # MEIA Third-Party Notices
 
-This file records third-party software used by or distributed with MEIA 0.11.0. The [PolyForm Noncommercial License 1.0.0](LICENSE) applies only to copyrightable MEIA material owned by Xiaomei_974. It does not replace, narrow, or relicense any third-party component.
+This file records third-party software used by or distributed with MEIA 0.12.0. The [PolyForm Noncommercial License 1.0.0](LICENSE) applies only to copyrightable MEIA material owned by Xiaomei_974. It does not replace, narrow, or relicense any third-party component.
 
 ## Python environment dependencies
 
@@ -13,6 +13,7 @@ The GitHub source archive declares these packages in `requirements.txt`; users n
 | NumPy | 1.26.4 | BSD-3-Clause plus bundled-component notices | [NumPy license](https://github.com/numpy/numpy/blob/v1.26.4/LICENSE.txt) |
 | pandas | 2.3.3 | BSD-3-Clause plus bundled-component notices | [pandas license](https://github.com/pandas-dev/pandas/blob/v2.3.3/LICENSE) |
 | Plotly.py | 5.24.1 | MIT | [Plotly.py license](https://github.com/plotly/plotly.py/blob/v5.24.1/LICENSE.txt) |
+| SciPy | 1.15.3 | BSD-3-Clause plus bundled-component notices | [SciPy license](https://github.com/scipy/scipy/blob/v1.15.3/LICENSE.txt) |
 | Streamlit | 1.38.0 | Apache-2.0 plus bundled-component notices | [Streamlit license](https://github.com/streamlit/streamlit/blob/1.38.0/LICENSE) |
 | pytest | 8.3.5 | MIT | [pytest license](https://github.com/pytest-dev/pytest/blob/8.3.5/LICENSE) |
 

@@ -84,6 +84,8 @@ Batch-rendering options:
 python -m meia.batch --help
 ```
 
+The input may be a directory or a single structure file. `--preset` cannot be combined with the rendering options, and `--lang` (or the `MEIA_LANG` environment variable) selects Chinese or English help. Exit codes: `0` all files rendered, `1` at least one file failed, `2` invalid arguments or no structure files found.
+
 ## Optional: develop the 3D frontend
 
 After changing the interactive 3D component, run:
@@ -102,7 +104,7 @@ python -m compileall -q app.py meia tests
 python -m pytest -W error::FutureWarning --strict-markers -q
 ```
 
-See [`docs/SPEC.md`](docs/SPEC.md) for requirements and [`docs/PROGRESS.md`](docs/PROGRESS.md) for development status.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the code layout, [`CHANGELOG.md`](CHANGELOG.md) for changes, and [`docs/SPEC.md`](docs/SPEC.md) for the historical requirements and decisions.
 
 ## License and commercial use
 

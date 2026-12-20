@@ -83,6 +83,8 @@ Streamlit 通常会自动打开浏览器；也可访问 [http://localhost:8501](
 python -m meia.batch --help
 ```
 
+输入可以是目录或单个构型文件；`--preset` 与渲染选项互斥；`--lang`（或环境变量 `MEIA_LANG`）切换中英文帮助。退出码：`0` 全部成功，`1` 有文件失败，`2` 参数错误或没有找到构型文件。
+
 ## 可选：开发三维前端
 
 修改三维交互组件后运行：
@@ -101,7 +103,7 @@ python -m compileall -q app.py meia tests
 python -m pytest -W error::FutureWarning --strict-markers -q
 ```
 
-详细需求和开发进展见 [`docs/SPEC.md`](docs/SPEC.md) 和 [`docs/PROGRESS.md`](docs/PROGRESS.md)。
+代码结构见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，变更记录见 [`CHANGELOG.md`](CHANGELOG.md)，历史需求与决策见 [`docs/SPEC.md`](docs/SPEC.md)。
 
 ## 许可与商业使用
 
