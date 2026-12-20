@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-import meia.locale_state as locale_state
+import meia.i18n as locale_state
 from meia.i18n import Locale
-from meia.locale_state import (
+from meia.i18n import (
     APP_LOCALE_KEY,
     APP_LOCALE_SOURCE_KEY,
     load_locale,

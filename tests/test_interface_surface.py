@@ -11,9 +11,9 @@ from meia.export import export_figure
 from meia.i18n import I18n, LocalizedError
 from meia.interface_surface import SurfaceSettings, _grid_mesh, _simplified_mesh, build_surface
 from meia.presets import PresetError, load_default_style, parse_preset, workspace_snapshot_to_json
-from meia.preview_state import PreviewKey
-from meia.surface_controls import parse_indices
-from meia.view import render_2d
+from meia.preview import PreviewKey
+from meia.sidebar import parse_indices
+from meia.renderer import render_2d
 from meia.viewer import create_3d_figure
 from meia.visual_state import VisualizationState, resolve_render_context
 from meia.workspace import build_workspace_snapshot

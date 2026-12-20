@@ -16,7 +16,7 @@ from meia.presets import (
     workspace_snapshot_to_json,
     load_default_style,
 )
-from meia.locale_state import (
+from meia.i18n import (
     APP_LOCALE_KEY,
     APP_LOCALE_SOURCE_KEY,
     APP_LOCALE_WIDGET_KEY,

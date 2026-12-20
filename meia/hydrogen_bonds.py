@@ -16,7 +16,7 @@ from .atom_styles import (
     normalize_color_strength,
 )
 from .bond_rules import OverrideVisibility, ResolvedBond
-from .bond_segments import clip_bond_to_spheres
+from .geometry import clip_bond_to_spheres
 from .periodic_display import AtomInstanceKey, LatticeShift, PeriodicDisplay
 from .projection import ProjectionResult
 from .i18n import LocalizedError

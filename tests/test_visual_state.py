@@ -11,7 +11,7 @@ from matplotlib.patches import Circle
 
 import meia.periodic_display as periodic_display_module
 import meia.render_topology as render_topology_module
-import meia.view as view_module
+import meia.renderer as view_module
 import meia.visual_state as visual_state_module
 
 from meia.atom_styles import (
@@ -29,7 +29,7 @@ from meia.bond_rules import (
     OverrideVisibility,
 )
 from meia.projection import project_periodic_display
-from meia.view import render_2d
+from meia.renderer import render_2d
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicRange,

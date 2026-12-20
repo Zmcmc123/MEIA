@@ -12,8 +12,8 @@ from meia.export import export_figure
 from meia.i18n import I18n, Locale
 from meia.periodic_display import CellPeriodicSettings, PeriodicRange
 import meia.projection as projection_module
-from meia.view import render_2d
-import meia.view as view_module
+from meia.renderer import render_2d
+import meia.renderer as view_module
 import meia.viewer as viewer_module
 from meia.viewer import create_3d_figure as _create_3d_figure
 from meia.visual_state import (

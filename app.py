@@ -15,29 +15,31 @@ import streamlit as st
 import streamlit.components.v1 as components
 from ase import Atoms
 
-from meia import __version__
-from meia.atom_styles import replace_selected_indices
-from meia.brand import (
+from meia import (
     DEFAULT_EXPORT_STEM,
     LOCALE_STORAGE_KEY,
     PRODUCT_FULL_NAME,
     PRODUCT_NAME,
     STYLE_JSON_SUFFIX,
     WORKSPACE_JSON_SUFFIX,
+    __version__,
 )
+from meia.atom_styles import replace_selected_indices
 from meia.bond_rules import normalize_element_pair
 from meia.display_complexity import measure_display_complexity
 from meia.export import export_figure
-from meia.i18n import I18n, Locale, LocalizedError
-from meia.io import StructureReadError, is_supported_structure_filename, read_structure
-from meia.locale_state import (
+from meia.i18n import (
     APP_LOCALE_SOURCE_KEY,
     APP_LOCALE_WIDGET_KEY,
+    I18n,
+    Locale,
+    LocalizedError,
     initialize_locale,
     load_locale,
     locale_cookie_markup,
     set_manual_locale,
 )
+from meia.io import StructureReadError, is_supported_structure_filename, read_structure
 from meia.presets import (
     PresetError,
     StylePreset,
@@ -51,14 +53,12 @@ from meia.presets import (
 from meia.preview import (
     PREVIEW_CSS_HEIGHT,
     PREVIEW_CSS_WIDTH,
-    preview_image_html,
-    render_preview_png,
-)
-from meia.preview_state import (
     PreviewArtifact,
     PreviewKey,
     PreviewStatus,
+    preview_image_html,
     preview_status,
+    render_preview_png,
     should_render_preview,
 )
 from meia.render_topology import (
@@ -78,11 +78,12 @@ from meia.sidebar import (
     render_bond_form,
     render_cell_periodic_form,
     render_export_form,
+    render_surface_controls,
+    session_surface,
     store_visual_state,
 )
-from meia.view import render_2d
+from meia.renderer import render_2d
 from meia.viewer import atom_viewer, create_3d_figure
-from meia.surface_controls import render_surface_controls, session_surface
 from meia.view_state import (
     AppliedViewState,
     ViewerEventError,

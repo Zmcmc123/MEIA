@@ -54,7 +54,7 @@ from meia.export import export_figure
 from meia.geometry import compute_bond_geometries
 from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.i18n import I18n, Locale
-from meia.locale_state import (
+from meia.i18n import (
     APP_LOCALE_KEY,
     APP_LOCALE_SOURCE_KEY,
     APP_LOCALE_WIDGET_KEY,
@@ -66,7 +66,7 @@ from meia.presets import (
     style_preset_to_json,
     workspace_snapshot_to_json,
 )
-from meia.preview_state import PreviewArtifact, PreviewKey
+from meia.preview import PreviewArtifact, PreviewKey
 from meia.sidebar import AtomFormSubmission, VISUAL_STATE_KEY
 from meia.size_profiles import (
     CovalentSizeProfile,
@@ -74,13 +74,13 @@ from meia.size_profiles import (
     SizeProfileSettings,
     UniformSizeProfile,
 )
-from meia.view import camera_to_rotation_matrix, render_2d
+from meia.renderer import render_2d
 from meia.periodic_display import (
     CellPeriodicSettings,
     PeriodicDisplayDiagnostic,
     PeriodicRange,
 )
-from meia.view_state import AppliedViewState, CameraState
+from meia.view_state import AppliedViewState, CameraState, camera_to_rotation_matrix
 from meia.viewer import create_3d_figure as _create_3d_figure
 from meia.projection import project_atoms
 from meia.visual_state import (

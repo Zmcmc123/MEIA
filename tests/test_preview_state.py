@@ -7,7 +7,7 @@ import numpy as np
 from meia.atom_styles import AtomColorStrength, AtomSelectionSettings
 from meia.display_complexity import DisplayComplexity
 from meia.presets import visual_state_fingerprint
-from meia.preview_state import (
+from meia.preview import (
     PreviewArtifact,
     PreviewKey,
     PreviewStatus,

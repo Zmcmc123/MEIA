@@ -10,7 +10,7 @@ import pytest
 
 from ase import Atoms
 
-from meia import HydrogenBondSettings
+from meia.hydrogen_bonds import HydrogenBondSettings
 from meia.atom_styles import (
     AtomColorStrength,
     AtomHydrogenBondOverride,
@@ -29,7 +29,7 @@ from meia.periodic_display import (
     build_periodic_display,
 )
 from meia.size_profiles import CovalentSizeProfile, SizeProfileSettings
-from meia.view import render_2d
+from meia.renderer import render_2d
 from meia.viewer import create_3d_figure as _create_3d_figure
 from meia.visual_state import (
     AtomCellSettings,

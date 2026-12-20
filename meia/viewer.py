@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 from matplotlib.colors import to_rgb
 
 from .atom_styles import AtomSelectionSettings, apply_color_strength
-from .bond_segments import clip_bond_to_spheres
+from .geometry import clip_bond_to_spheres
 from .bond_rules import (
     BondSettings,
     initialize_bond_settings,

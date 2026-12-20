@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from types import MappingProxyType
 
-from meia.bond_segments import clip_bond_to_spheres
+from meia.geometry import clip_bond_to_spheres
 from meia.bond_rules import ResolvedBond
 from meia.config import RenderConfig
 from meia.geometry import compute_bond_geometries

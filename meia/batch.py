@@ -13,6 +13,9 @@
 
     # 不绘制化学键
     python -m meia.batch /path/to/structures -o /path/to/output --no-bonds
+
+渲染依赖（NumPy、ASE、Matplotlib 及 meia 的预设/渲染模块）只在参数解析
+之后导入，因此 ``--help`` 与参数错误可以即时返回。
 """
 
 from __future__ import annotations
@@ -23,39 +26,13 @@ import os
 import sys
 import unicodedata
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import TYPE_CHECKING, List, Optional, Sequence
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-from ase import Atoms
-from ase.utils import rotate
-
-from .config import RenderConfig
-from .export import export_figure
 from .i18n import LocalizedError
-from .io import (
-    SUPPORTED_STRUCTURE_EXTENSIONS,
-    is_supported_structure_filename,
-    read_structure,
-)
-from .presets import (
-    PresetError,
-    StylePreset,
-    WorkspaceSnapshot,
-    apply_style_preset,
-    load_default_style,
-    parse_preset,
-)
-from .view import render_2d
-from .view_state import rotation_matrix_to_camera
-from .size_profiles import RadiusMode, replace_active_bond_width
-from .visual_state import VisualizationState, resolve_render_context
 
-
-# 支持的构型文件扩展名
-SUPPORTED_EXTENSIONS = SUPPORTED_STRUCTURE_EXTENSIONS
+if TYPE_CHECKING:
+    from .config import RenderConfig
+    from .presets import StylePreset
 
 
 class OutputCollisionError(LocalizedError):
@@ -117,6 +94,12 @@ def _style_preset_with_overrides(
     transparent: bool | None = None,
 ) -> StylePreset:
     """只覆盖显式给出的命令行参数，其余继承内置 v7 风格。"""
+    import numpy as np
+    from ase.utils import rotate
+
+    from .size_profiles import RadiusMode, replace_active_bond_width
+    from .view_state import rotation_matrix_to_camera
+
     style = preset.style
     view = style.view
     size_profiles = style.size_profiles
@@ -179,6 +162,8 @@ def _style_preset_with_overrides(
 
 def find_structure_files(input_dir: str) -> List[str]:
     """扫描目录，返回所有支持的构型文件路径。"""
+    from .io import is_supported_structure_filename
+
     input_path = Path(input_dir)
     if not input_path.is_dir():
         raise ValueError(f"输入路径不是目录：{input_dir}")
@@ -220,6 +205,25 @@ def batch_process(
     List[Optional[str]]
         成功导出的文件路径列表；失败项为 None
     """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from ase import Atoms
+
+    from .config import RenderConfig
+    from .export import export_figure
+    from .io import SUPPORTED_STRUCTURE_EXTENSIONS, read_structure
+    from .presets import (
+        PresetError,
+        StylePreset,
+        WorkspaceSnapshot,
+        apply_style_preset,
+        load_default_style,
+    )
+    from .renderer import render_2d
+    from .visual_state import VisualizationState, resolve_render_context
+
     if isinstance(visualization_preset, WorkspaceSnapshot):
         raise PresetError(
             "批处理只接受通用风格预设；工作状态快照包含单一具体结构，"
@@ -250,7 +254,7 @@ def batch_process(
     files = find_structure_files(input_dir)
     if not files:
         print(f"⚠️  在 {input_dir} 中未找到支持的构型文件")
-        print(f"   支持的格式：{', '.join(sorted(SUPPORTED_EXTENSIONS))}")
+        print(f"   支持的格式：{', '.join(sorted(SUPPORTED_STRUCTURE_EXTENSIONS))}")
         return []
 
     output_paths = plan_output_paths(
@@ -354,6 +358,14 @@ def main():
     )
 
     args = parser.parse_args()
+
+    from .presets import (
+        PresetError,
+        StylePreset,
+        WorkspaceSnapshot,
+        load_default_style,
+        parse_preset,
+    )
 
     config = None
     visualization_preset = None

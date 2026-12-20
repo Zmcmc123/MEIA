@@ -17,7 +17,7 @@ from meia.preview import (
     preview_image_html,
     render_preview_png,
 )
-from meia.view import render_2d
+from meia.renderer import render_2d
 
 
 def test_preview_is_exactly_two_device_pixels_per_css_pixel(sample_atoms):
