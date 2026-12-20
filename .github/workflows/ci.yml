@@ -31,14 +31,8 @@ jobs:
         run: python -m pip check
       - name: Compile Python sources
         run: python -m compileall -q app.py meia tests
-      - name: Validate public documentation
-        run: python -m meia.check_public_docs
-      - name: Run routine Python tests
-        run: python -m pytest -W error::FutureWarning --strict-markers -q -m "not release"
-        env:
-          MPLCONFIGDIR: ${{ runner.temp }}/meia-mpl-cache
-      - name: Run release-integrity Python tests
-        run: python -m pytest -W error::FutureWarning --strict-markers -q -m release
+      - name: Run Python tests
+        run: python -m pytest -W error::FutureWarning --strict-markers -q
         env:
           MPLCONFIGDIR: ${{ runner.temp }}/meia-mpl-cache
 

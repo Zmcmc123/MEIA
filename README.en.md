@@ -76,7 +76,7 @@ Complete walkthroughs from importing the example `CONTCAR` to exporting SVG and 
 - [English Tutorial](docs/TUTORIAL.en.md)
 - [中文教程](docs/TUTORIAL.zh-CN.md)
 
-Tutorial images use repository-relative paths and are checked automatically. If GitHub shows only image placeholders, the current network is usually unable to reach GitHub's raw-image domain; download the ZIP and open the files under `docs/images/` locally.
+If GitHub shows only image placeholders, the current network is usually unable to reach GitHub's raw-image domain; download the ZIP and open the files under `docs/images/` locally.
 
 Batch-rendering options:
 
@@ -96,15 +96,6 @@ npm run build
 ```
 
 ## Verification
-
-For routine changes, start with the fast checks:
-
-```bash
-python -m pytest -W error::FutureWarning --strict-markers -q -m "not release"
-```
-
-Before a release, run the complete checks, including reference-artifact
-regeneration and repository-integrity tests:
 
 ```bash
 python -m compileall -q app.py meia tests

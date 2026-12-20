@@ -75,15 +75,13 @@ Streamlit 通常会自动打开浏览器；也可访问 [http://localhost:8501](
 - [中文教程](docs/TUTORIAL.zh-CN.md)
 - [English Tutorial](docs/TUTORIAL.en.md)
 
-教程图片使用仓库相对路径并由自动检查校验。如果 GitHub 页面只显示图片占位符，通常是当前网络无法访问 GitHub 的原始图片域名；可下载 ZIP 后直接查看 `docs/images/` 中的图片。
+如果 GitHub 页面只显示图片占位符，通常是当前网络无法访问 GitHub 的原始图片域名；可下载 ZIP 后直接查看 `docs/images/` 中的图片。
 
 查看批处理参数：
 
 ```bash
 python -m meia.batch --help
 ```
-
-开发者可使用 `python -m meia.benchmark_large_system --help` 在本地生成固定随机种子的 slab + 水体系并运行性能基准。仓库不再附带大体积结构或快照。
 
 ## 可选：开发三维前端
 
@@ -97,14 +95,6 @@ npm run build
 ```
 
 ## 验证
-
-日常修改可先运行快速检查：
-
-```bash
-python -m pytest -W error::FutureWarning --strict-markers -q -m "not release"
-```
-
-发布前运行完整检查（包含参考产物再生与仓库一致性检查）：
 
 ```bash
 python -m compileall -q app.py meia tests
