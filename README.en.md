@@ -4,7 +4,7 @@
 
 **Molecular and Extended-system Illustration Assistant**
 
-Xiaomei_974 & codex
+Xiaomei_974 & codex & GLM 5.4
 
 MEIA is an atomistic-structure visualization application for interactive inspection and publication-oriented 2D illustration. It uses ASE for structure I/O and Streamlit, Plotly, and Matplotlib for interaction, rendering, and export.
 
