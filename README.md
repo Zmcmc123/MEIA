@@ -4,7 +4,7 @@
 
 **Molecular and Extended-system Illustration Assistant**
 
-Xiaomei_974 & codex
+Xiaomei_974 & codex & GLM 5.4
 
 MEIA 是用于原子构型交互检查和出版级二维示意图制作的可视化应用。软件使用 ASE 读取构型，通过 Streamlit、Plotly 和 Matplotlib 完成交互、渲染与导出。
 
