@@ -145,9 +145,10 @@ Configure bond element pairs before adjusting periodic display:
 
 1. Choose a unit-cell display mode: “Hidden,” “Edges Only,” or “Edges with Foreground Layering.”
 2. Keep “Unwrap Cross-Boundary Atoms by Bonding” enabled so that connected Si–O and H–O groups are placed together where possible, instead of splitting a water molecule into OH and an isolated H.
-3. Enter start and end values for a, b, and c. Each range is left-closed and right-open, `[start, end)`. The default `0` to `1` displays one period.
-4. Check “Current periods” and “Estimated displayed atom instances” to ensure you have not created too many replicas unintentionally.
-5. Click “Apply Unit Cell & Periodicity Settings.”
+3. “Show a/b/c Lattice Directions” is on by default: the lower-left corner of the 3D view and of the exported 2D figure shows the on-screen directions of the lattice vectors a, b, and c for the current view, and an axis pointing along the view direction is drawn as a circled dot. Clear it to hide the indicator.
+4. Enter start and end values for a, b, and c. Each range is left-closed and right-open, `[start, end)`. The default `0` to `1` displays one period.
+5. Check “Current periods” and “Estimated displayed atom instances” to ensure you have not created too many replicas unintentionally.
+6. Click “Apply Unit Cell & Periodicity Settings.”
 
 For example, setting the a range from `-1` to `2` displays three periods along a. When multiple periods are displayed, only the primary `0–1` interval draws the unit cell; replicated periods do not repeat the cell edges.
 

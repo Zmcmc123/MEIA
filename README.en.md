@@ -17,6 +17,7 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 - Read POSCAR/CONTCAR, CIF, XYZ, LAMMPS data, and other formats supported by ASE.
 - Rotate, pan, zoom, and select atoms in 3D, then hide or show certain atoms or chemical bonds.
 - Use covalent- or uniform-radius profiles and configure colours, bonds, hydrogen bonds, the unit cell, and periodic replicas.
+- An a/b/c lattice-direction indicator in the lower-left corner follows the view and is included in the 2D export; turn it off under Unit Cell & Periodicity.
 - Generate large-system 2D previews on demand, with paged atom selection and interaction-only layer simplification.
 - Import and export style presets and workspace snapshots, or batch-render multiple structures.
 - Export SVG, PNG, and PDF; SVG preserves editable groups.
@@ -84,7 +85,7 @@ Batch-rendering options:
 python -m meia.batch --help
 ```
 
-The input may be a directory or a single structure file. `--preset` cannot be combined with the rendering options, and `--lang` (or the `MEIA_LANG` environment variable) selects Chinese or English help. Exit codes: `0` all files rendered, `1` at least one file failed, `2` invalid arguments or no structure files found.
+The input may be a directory or a single structure file. `--preset` cannot be combined with the rendering options, and `--lang` (or the `MEIA_LANG` environment variable) selects Chinese or English help. Exit codes: `0` all files rendered, `1` at least one file failed, `2` invalid arguments or no structure files found. Without `-o`, images are written next to the structure files; `--no-axes` omits the lattice-direction indicator.
 
 ## Optional: develop the 3D frontend
 

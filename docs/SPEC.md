@@ -2,7 +2,7 @@
 
 > 文档版本：1.8
 > 创建日期：2026-08-20
-> 状态：v0.12.0 精简重构已完成，模块结构见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，变更见 [`CHANGELOG.md`](../CHANGELOG.md)。本文保留历史需求与决策记录，个别条目按现行实现更新。
+> 状态：v0.13.0 新增 a/b/c 晶轴方向指示并调整批处理默认输出目录；v0.12.0 精简重构已完成，模块结构见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，变更见 [`CHANGELOG.md`](../CHANGELOG.md)。本文保留历史需求与决策记录，个别条目按现行实现更新。
 
 ---
 
@@ -412,6 +412,7 @@ meia.io.read_structure → ase.io.read → atoms
 | `ellipse_scale` | 椭圆帽缩放规则 | 只随键宽按固定比例缩放 |
 | `stroke_color` | 描边颜色 | #231815 |
 | `bonds.style.stroke_width` | 键帽与两条平行线的统一描边线宽 | 0.25 |
+| `cell_periodic.show_axes` | 左下角的 a/b/c 晶轴方向指示（v0.13 起的可选键；缺省为不显示，内置默认风格开启） | true |
 | `transparent` | 透明背景 | True |
 | `dpi` | 位图分辨率 | 600 |
 
