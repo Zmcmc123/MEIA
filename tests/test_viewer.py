@@ -370,6 +370,52 @@ def test_applied_view_session_adapter_uses_fixed_keys():
     assert actual.event_id is None
 
 
+# 与前端 src/axis-indicator.test.mjs 共用：期望值由 CameraState(...).rotation_matrix() 计算后写入。
+_AXIS_DIRECTIONS = json.loads((Path(__file__).parent / "fixtures" / "axis_directions.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", _AXIS_DIRECTIONS["cases"], ids=lambda case: case["id"])
+def test_axis_direction_fixture_is_reproduced_by_the_camera_rotation(case):
+    """共享 fixture 的 R@v、kind 与方向都能由 Python 侧重算（容差 1e-12）。"""
+    tolerance = _AXIS_DIRECTIONS["tolerance"]
+    camera = CameraState(
+        eye=case["camera"]["eye"],
+        up=case["camera"]["up"],
+        center=case["camera"]["center"],
+    )
+    rotation = camera.rotation_matrix()
+
+    assert np.allclose(rotation, case["rotation_matrix"], rtol=0, atol=tolerance)
+    assert len(case["expected"]) == 3
+    for label, vector, expected in zip("abc", case["vectors"], case["expected"], strict=True):
+        # 行向量约定：positions @ matrix，与 CameraState.rotation_matrix 的文档一致。
+        projected = np.asarray(vector, dtype=float) @ rotation
+        assert np.allclose(projected, expected["projected"], rtol=0, atol=tolerance)
+
+        # kind 与 direction 由同一投影按统一规则导出，fixture 不得与规则脱节。
+        screen_length = float(np.hypot(projected[0], projected[1]))
+        normal = screen_length < _AXIS_DIRECTIONS["normal_marker_fraction"] * float(np.linalg.norm(projected))
+        assert (expected["label"], expected["kind"]) == (label, "normal" if normal else "arrow")
+        direction = (
+            [0.0, 0.0]
+            if normal
+            else [float(projected[0] / screen_length), float(projected[1] / screen_length)]
+        )
+        assert np.allclose(direction, expected["direction"], rtol=0, atol=tolerance)
+
+
+def test_axis_direction_fixture_covers_both_marker_kinds():
+    """语料必须同时包含箭头和“指向观察者”标记，否则两端一致性测试形同虚设。"""
+    kinds = {
+        expected["kind"]
+        for case in _AXIS_DIRECTIONS["cases"]
+        for expected in case["expected"]
+    }
+
+    assert kinds == {"arrow", "normal"}
+    assert 4 <= len(_AXIS_DIRECTIONS["cases"]) <= 6
+
+
 def _viewer_call(**overrides):
     """返回传给组件适配器的最小完整参数集。"""
     figure = Mock()

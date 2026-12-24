@@ -124,6 +124,20 @@ function cameraOrientation(value) {
 }
 
 
+// 与 Python 的 CameraState.rotation_matrix 布局相同：列依次为 right、
+// correctedUp、-view，行向量按 v @ matrix 投影，得到
+// (屏幕 x 向右, 屏幕 y 向上, 朝向观察者的深度)。
+export function cameraToRotationMatrix(camera) {
+  const [vx, vy, vz, rx, ry, rz, ux, uy, uz] = cameraOrientation(normalizeCamera(camera))
+  const upNorm = Math.hypot(ux, uy, uz)
+  return [
+    [rx, ux / upNorm, -vx],
+    [ry, uy / upNorm, -vy],
+    [rz, uz / upNorm, -vz],
+  ]
+}
+
+
 export function camerasEqual(a, b, tolerance = 1e-9) {
   const left = normalizeCamera(a)
   const right = normalizeCamera(b)
