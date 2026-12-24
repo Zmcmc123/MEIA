@@ -418,3 +418,34 @@ def test_batch_cli_help_is_english_on_request():
 
     assert "Batch atomic-structure visualization" in stdout
     assert "批量" not in stdout
+
+
+def test_batch_defaults_output_next_to_each_structure_and_honors_explicit_output(tmp_path, sample_atoms):
+    """未给输出目录：单文件输出到其所在目录，目录输出到自身；显式输出目录仍然有效。"""
+    write(tmp_path / "POSCAR", sample_atoms, format="vasp")
+
+    single = batch_process(str(tmp_path / "POSCAR"))
+
+    assert Path(single[0]) == (tmp_path / "POSCAR.svg").resolve()
+    assert batch_process(str(tmp_path), overwrite=True) == single
+    assert batch_process(str(tmp_path / "POSCAR"), output_dir=str(tmp_path / "out"), overwrite=True) == [
+        str(tmp_path / "out" / "POSCAR.svg")
+    ]
+    assert (tmp_path / "out" / "POSCAR.svg").exists()
+
+
+def test_batch_cli_output_is_optional_and_no_axes_switches_the_indicator_off(monkeypatch, capsys, tmp_path):
+    """省略 -o 时由 batch_process 解析缺省目录；--no-axes 关闭晶轴指示并与 --preset 互斥。"""
+    captured = {}
+    monkeypatch.setattr(batch_module, "batch_process", lambda **kwargs: captured.update(kwargs) or ["x.svg"])
+    builtin = load_default_style().style.cell_periodic.show_axes
+
+    _run_cli(monkeypatch, None, str(tmp_path / "POSCAR"))
+
+    assert captured["output_dir"] is None
+    assert captured["visualization_preset"].style.cell_periodic.show_axes is builtin
+    _run_cli(monkeypatch, None, str(tmp_path / "POSCAR"), "--no-axes", "-o", str(tmp_path / "out"))
+    assert captured["output_dir"] == str(tmp_path / "out")
+    assert captured["visualization_preset"].style.cell_periodic.show_axes is False
+    code, output = _run_cli(monkeypatch, capsys, str(tmp_path), "--preset", "style.json", "--no-axes")
+    assert code == 2 and "--no-axes" in output.splitlines()[-1]

@@ -23,8 +23,14 @@ if TYPE_CHECKING:
 
 # 与 ``--preset`` 互斥的渲染选项（argparse 目标名）。
 _RENDER_OPTIONS = (
-    "format rotation no_bonds cutoff radius_scale bond_width dpi no_transparent"
+    "format rotation no_bonds no_axes cutoff radius_scale bond_width dpi no_transparent"
 ).split()
+
+
+def default_output_dir(input_dir: str) -> str:
+    """未给出 ``-o`` 时的输出目录：单个构型文件取其所在目录，目录则取自身。"""
+    source = Path(input_dir).resolve()
+    return str(source.parent if source.is_file() else source)
 
 
 class OutputCollisionError(LocalizedError):
@@ -73,6 +79,7 @@ def _style_preset_with_overrides(
     output_format: str | None = None,
     rotation: str | None = None,
     draw_bonds: bool | None = None,
+    show_axes: bool | None = None,
     bond_cutoff: float | None = None,
     radius_scale: float | None = None,
     bond_width_ratio: float | None = None,
@@ -87,8 +94,8 @@ def _style_preset_with_overrides(
     from .view_state import rotation_matrix_to_camera
 
     style = preset.style
-    view, size_profiles, bonds, export = (
-        style.view, style.size_profiles, style.bonds, style.export
+    view, size_profiles, bonds, export, cell_periodic = (
+        style.view, style.size_profiles, style.bonds, style.export, style.cell_periodic
     )
     if rotation is not None:
         try:
@@ -110,6 +117,8 @@ def _style_preset_with_overrides(
         )
     if draw_bonds is not None:
         bonds = replace(bonds, draw_bonds=draw_bonds)
+    if show_axes is not None:
+        cell_periodic = replace(cell_periodic, show_axes=show_axes)
     if bond_cutoff is not None:
         bonds = replace(bonds, defaults=replace(bonds.defaults, bond_cutoff=bond_cutoff))
     if bond_width_ratio is not None:
@@ -120,7 +129,12 @@ def _style_preset_with_overrides(
     return replace(
         preset,
         style=replace(
-            style, view=view, size_profiles=size_profiles, bonds=bonds, export=export
+            style,
+            view=view,
+            size_profiles=size_profiles,
+            bonds=bonds,
+            export=export,
+            cell_periodic=cell_periodic,
         ),
     )
 
@@ -143,18 +157,20 @@ def find_structure_files(input_dir: str) -> List[str]:
 
 def batch_process(
     input_dir: str,
-    output_dir: str,
+    output_dir: str | None = None,
     draw_bonds: bool = True,
     output_format: str = "svg",
     visualization_preset: Optional[StylePreset] = None,
     *,
     overwrite: bool = False,
     lang: str = "zh-CN",
+    show_axes: bool = True,
 ) -> List[Optional[str]]:
     """批量处理目录（或单个文件）中的构型，与网页走同一条“风格 → 状态 → 渲染上下文”路径。
 
-    ``draw_bonds`` 与 ``output_format`` 仅在未提供预设时生效；返回每个输入对应的
-    导出路径，失败项为 None；没有可处理的构型文件时打印原因并返回空列表。
+    ``draw_bonds``、``show_axes`` 与 ``output_format`` 仅在未提供预设时生效；返回每个输入
+    对应的导出路径，失败项为 None；没有可处理的构型文件时打印原因并返回空列表。
+    ``output_dir`` 缺省为结构文件所在目录（输入为目录时即该目录本身），不会覆盖输入。
     """
     import matplotlib
 
@@ -170,7 +186,10 @@ def batch_process(
     t = I18n(lang).text
     if visualization_preset is None:
         visualization_preset = _style_preset_with_overrides(
-            load_default_style(), output_format=output_format, draw_bonds=draw_bonds
+            load_default_style(),
+            output_format=output_format,
+            draw_bonds=draw_bonds,
+            show_axes=show_axes,
         )
     elif not isinstance(visualization_preset, StylePreset):
         # 工作状态快照绑定单一具体结构，不能应用到输入目录。
@@ -185,6 +204,8 @@ def batch_process(
         formats = ", ".join(sorted(SUPPORTED_STRUCTURE_EXTENSIONS))
         print(t("batch.supported_formats", formats=formats))
         return []
+    # 输出目录缺省跟随输入：单个文件写到它所在的目录，目录则写到自身。
+    output_dir = default_output_dir(input_dir) if output_dir is None else output_dir
     output_paths = plan_output_paths(files, output_dir, style.export.format, overwrite=overwrite)
     os.makedirs(output_dir, exist_ok=True)
     yes_no = (t("common.no"), t("common.yes"))
@@ -241,10 +262,11 @@ def _build_parser(t) -> argparse.ArgumentParser:
     )
     add = parser.add_argument
     add("input_dir", help=t("batch.opt.input_dir"))
-    add("-o", "--output", required=True, help=t("batch.opt.output"))
+    add("-o", "--output", default=None, help=t("batch.opt.output"))
     add("-f", "--format", default=None, choices=["svg", "png", "pdf"], help=t("batch.opt.format"))
     add("--rotation", default=None, help=t("batch.opt.rotation"))
     add("--no-bonds", action="store_true", help=t("batch.opt.no_bonds"))
+    add("--no-axes", action="store_true", help=t("batch.opt.no_axes"))
     add("--cutoff", type=float, default=None, help=t("batch.opt.cutoff"))
     add("--radius-scale", type=float, default=None, help=t("batch.opt.radius_scale"))
     add("--bond-width", type=float, default=None, help=t("batch.opt.bond_width"))
@@ -286,6 +308,7 @@ def main():
                 output_format=args.format,
                 rotation=args.rotation,
                 draw_bonds=False if args.no_bonds else None,
+                show_axes=False if args.no_axes else None,
                 bond_cutoff=args.cutoff,
                 radius_scale=args.radius_scale,
                 bond_width_ratio=args.bond_width,
