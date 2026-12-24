@@ -29,7 +29,7 @@ from meia.i18n import (
     snapshot_locale_drafts,
 )
 from meia.io import StructureReadError, is_supported_structure_filename, read_structure
-from meia.periodic_display import periodic_diagnostic_notice
+from meia.periodic_display import lattice_axis_vectors, periodic_diagnostic_notice
 from meia.presets import PresetError, StylePreset, WorkspaceSnapshot, apply_style_preset, load_default_style, parse_preset
 from meia.preview import measure_display_complexity, render_2d_section, render_export_downloads
 from meia.render_topology import TopologyCacheEntry, build_render_topology, compose_render_context, topology_key
@@ -589,6 +589,7 @@ def main() -> None:
         st.caption(i18n.text(
             "viewer.large_system_notice", source=complexity.source_atom_count, instances=complexity.atom_instance_count
         ))
+    lattice_vectors = lattice_axis_vectors(atoms)
     raw_event = atom_viewer(
         figure=create_3d_figure(
             atoms,
@@ -606,6 +607,8 @@ def main() -> None:
         axis_cameras={axis: camera_for_lattice_axis(atoms.cell.array, axis) for axis in ("a", "b", "c")},
         selected_atom_indices=selected_indices,
         extreme_3d_interaction=complexity.extreme_3d_interaction,
+        axis_vectors=None if lattice_vectors is None else lattice_vectors.tolist(),
+        show_axes=visual_state.style.cell_periodic.show_axes,
         key="meia_3d_viewer",
     )
     _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n)

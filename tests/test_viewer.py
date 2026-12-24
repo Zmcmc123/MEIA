@@ -424,6 +424,82 @@ def test_component_adapter_crosses_the_json_boundary(monkeypatch):
         render_atom_viewer(**_viewer_call(extreme_3d_interaction="yes"))
 
 
+@pytest.mark.parametrize(
+    ("axis_vectors", "expected"),
+    [
+        pytest.param(None, None, id="none"),
+        pytest.param(
+            np.diag([2.5, 2.5, 2.5]),
+            [[2.5, 0.0, 0.0], [0.0, 2.5, 0.0], [0.0, 0.0, 2.5]],
+            id="numpy-array",
+        ),
+        pytest.param(
+            [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0, 1.0, 5.0]],
+            [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0, 1.0, 5.0]],
+            id="non-orthogonal-list",
+        ),
+    ],
+)
+def test_component_adapter_passes_axis_vectors_as_json_scalars(monkeypatch, axis_vectors, expected):
+    """晶格矢量以标准 JSON 标量（3×3，每行一个）跨过组件边界，``None`` 原样保留。"""
+    component = Mock(return_value=None)
+    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+
+    render_atom_viewer(**_viewer_call(axis_vectors=axis_vectors, show_axes=True))
+
+    kwargs = component.call_args.kwargs
+    assert kwargs["axis_vectors"] == expected
+    assert kwargs["show_axes"] is True
+    # Components v1 用 stdlib json.dumps，因此不能残留 NumPy 标量或数组。
+    assert json.loads(json.dumps(kwargs["axis_vectors"])) == expected
+
+
+def test_component_adapter_defaults_to_no_axis_indicator(monkeypatch):
+    """未提供晶格矢量或开关时，前端收到 ``None`` 与 ``False``。"""
+    component = Mock(return_value=None)
+    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+
+    render_atom_viewer(**_viewer_call(axis_vectors=np.eye(3)))
+
+    kwargs = component.call_args.kwargs
+    assert kwargs["axis_vectors"] == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    assert kwargs["show_axes"] is False
+
+
+@pytest.mark.parametrize(
+    ("axis_vectors", "error"),
+    [
+        pytest.param([["a", 0, 0], [0, 1, 0], [0, 0, 1]], TypeError, id="text"),
+        pytest.param([[object(), 0, 0], [0, 1, 0], [0, 0, 1]], TypeError, id="object"),
+        pytest.param(np.eye(4), ValueError, id="4x4"),
+        pytest.param([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], ValueError, id="2x3"),
+        pytest.param([[np.nan, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ValueError, id="nan"),
+        pytest.param([[1.0, 0.0, 0.0], [0.0, np.inf, 0.0], [0.0, 0.0, 1.0]], ValueError, id="inf"),
+    ],
+)
+def test_component_adapter_rejects_invalid_axis_vectors(monkeypatch, axis_vectors, error):
+    """非数值、形状不是 3×3 或含非有限数的晶格矢量在 Python 侧拒绝。"""
+    component = Mock(return_value=None)
+    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+
+    with pytest.raises(error, match="axis_vectors"):
+        render_atom_viewer(**_viewer_call(axis_vectors=axis_vectors, show_axes=True))
+
+    component.assert_not_called()
+
+
+@pytest.mark.parametrize("show_axes", ["yes", 1, None])
+def test_component_adapter_rejects_non_boolean_axis_switch(monkeypatch, show_axes):
+    """轴开关 ``show_axes`` 只接受布尔值。"""
+    component = Mock(return_value=None)
+    monkeypatch.setattr("meia.components.atom_viewer._component", component)
+
+    with pytest.raises(TypeError, match="show_axes"):
+        render_atom_viewer(**_viewer_call(show_axes=show_axes))
+
+    component.assert_not_called()
+
+
 def test_component_adapter_reports_missing_frontend_messages(monkeypatch):
     """缺少前端必需词条时在 Python 侧列出缺失键，而不是让 iframe 报技术错误。"""
     component = Mock(return_value=None)

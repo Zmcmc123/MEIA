@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+import numpy as np
 import streamlit.components.v1 as components
 
 from ...i18n import Locale
@@ -76,6 +77,19 @@ def _validated_messages(messages: Mapping[str, str]) -> dict[str, str]:
     return {key: messages[key] for key in sorted(REQUIRED_MESSAGE_KEYS)}
 
 
+def _validated_axis_vectors(axis_vectors: Any) -> list[list[float]] | None:
+    """把晶格矢量 a、b、c 归一化为标准 JSON 标量；``None`` 表示没有晶格矢量。"""
+    if axis_vectors is None:
+        return None
+    try:
+        vectors = np.asarray(axis_vectors, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise TypeError("axis_vectors must be a finite 3x3 array") from exc
+    if vectors.shape != (3, 3) or not np.isfinite(vectors).all():
+        raise ValueError("axis_vectors must be a finite 3x3 array")
+    return [[float(value) for value in row] for row in vectors]
+
+
 def render_atom_viewer(
     *,
     figure: Any,
@@ -88,14 +102,20 @@ def render_atom_viewer(
     key: str,
     selected_atom_indices: Sequence[int] | None = None,
     extreme_3d_interaction: bool = False,
+    axis_vectors: Any = None,
+    show_axes: bool = False,
 ) -> Any:
     """渲染 3D 组件并返回其最新用户确认事件。
 
     ``axis_cameras`` 提供 a/b/c 三个晶格轴的预设相机，必须由调用方按当前晶胞构造。
     ``messages`` 需包含前端要求的全部词条（见 ``REQUIRED_MESSAGE_KEYS``），组件只接收这些键。
+    ``axis_vectors`` 是晶格矢量 a、b、c 的笛卡尔分量（3×3，每行一个，Å），
+    ``None`` 或 ``show_axes`` 为假时前端不绘制晶轴方向指示。
     """
     if not isinstance(extreme_3d_interaction, bool):
         raise TypeError("extreme_3d_interaction must be a boolean")
+    if not isinstance(show_axes, bool):
+        raise TypeError("show_axes must be a boolean")
     # Components v1 使用 stdlib json.dumps；Plotly 的 to_plotly_json 可能
     # 保留 NumPy 数组，因此先通过 Plotly 自身编码器跨越 JSON 边界。
     figure_payload = json.loads(figure.to_json())
@@ -110,6 +130,8 @@ def render_atom_viewer(
         },
         selected_atom_indices=list(selected_atom_indices or ()),
         extreme_3d_interaction=extreme_3d_interaction,
+        axis_vectors=_validated_axis_vectors(axis_vectors),
+        show_axes=show_axes,
         locale=Locale(locale).value,
         messages=_validated_messages(messages),
         key=key,
