@@ -251,13 +251,6 @@ def lattice_axes_for(atoms: Atoms, cell_periodic: CellPeriodicSettings) -> np.nd
     return lattice_axis_vectors(atoms)
 
 
-def with_lattice_axes(
-    context: RenderContext, atoms: Atoms, cell_periodic: CellPeriodicSettings
-) -> RenderContext:
-    """为未经 ``resolve_render_context`` 组装的上下文补上晶格矢量缓存。"""
-    return replace(context, lattice_axes=lattice_axes_for(atoms, cell_periodic))
-
-
 # 元素对规则合并与上下文解析
 
 
@@ -419,10 +412,7 @@ def resolve_render_context(
     from .render_topology import build_render_topology, compose_render_context
 
     topology = build_render_topology(atoms, state)
-    context = compose_render_context(atoms, state, topology)
-    return replace(
-        context, lattice_axes=lattice_axes_for(atoms, state.style.cell_periodic)
-    )
+    return compose_render_context(atoms, state, topology)
 
 
 # 状态操作

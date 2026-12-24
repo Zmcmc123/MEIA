@@ -49,6 +49,7 @@ from .state import (
     RenderContext,
     VisualizationState,
     _resolve_context_bonds,
+    lattice_axes_for,
 )
 
 
@@ -307,4 +308,5 @@ def compose_render_context(
         hidden_atom_indices=frozenset(
             item.atom_index for item in state.atom_selection.hidden_atoms
         ),
+        lattice_axes=lattice_axes_for(atoms, state.style.cell_periodic),
     )

@@ -21,7 +21,7 @@ from .export import export_figure
 from .i18n import I18n
 from .presets import visual_state_fingerprint
 from .renderer import place_lattice_axes, render_2d
-from .state import VisualizationState, with_lattice_axes
+from .state import VisualizationState
 from .workspace import ActiveWorkspace, cached_download_bytes
 
 if TYPE_CHECKING:
@@ -345,8 +345,6 @@ def render_2d_section(
     """渲染“2D 扁平化输出”区块，返回与当前预览一致的图像导出记录（可能是失败记录）。"""
     session_state = st.session_state
     st.subheader(i18n.text("preview.title"))
-    # app.py 直接组装渲染上下文；晶轴指示所需的晶格矢量在这里按当前状态补齐。
-    output_context = with_lattice_axes(output_context, atoms, state.style.cell_periodic)
     preview_key = PreviewKey.build(structure_id, state, output_context.config.rotation_matrix)
     status = preview_status(cached_preview(session_state, structure_id), preview_key)
     refresh_requested = False
