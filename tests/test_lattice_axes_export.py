@@ -1,0 +1,102 @@
+"""晶轴指示在三种导出格式中的位置属性：不遮挡、落在图内、位于左下角、关闭时不改变输出。"""
+
+import io
+import re
+from xml.etree import ElementTree as ET
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from matplotlib import rcParams
+from PIL import Image
+from ase import Atoms
+
+from meia.export import export_figure
+from meia.periodic_display import CellPeriodicSettings
+from meia.renderer import LATTICE_EXPORT_GAP_PT, LATTICE_RESERVE_PT, render_2d
+from meia.state import RenderConfig, VisualizationState, resolve_render_context
+from meia.style import PortableStyle
+
+
+PAD_IN = rcParams["savefig.pad_inches"]
+DPI = 96
+CELL = [5.43] * 3
+
+
+def _render(show_axes, cell=CELL):
+    atoms = Atoms("Si2", positions=[[0, 0, 0], [1.36, 1.36, 1.36]], cell=cell, pbc=True)
+    state = VisualizationState(style=PortableStyle(cell_periodic=CellPeriodicSettings(show_axes=show_axes)))
+    return render_2d(atoms, resolve_render_context(atoms, state))
+
+
+def _stable(data):
+    """去掉 SVG 导出时间戳后的字节。"""
+    return re.sub(rb"<dc:date>.*?</dc:date>", b"", data, flags=re.S)
+
+
+def _geometry(fig):
+    """返回 (导出裁剪框, 结构内容, 指示墨迹) 的英寸包围盒 (x0, y0, w, h)。"""
+    renderer = fig.canvas.get_renderer()
+    fig.canvas.draw()
+    overlay = fig._meia_lattice_axes
+    return (
+        fig.get_tightbbox(renderer).padded(PAD_IN).bounds,
+        overlay.content_bbox.bounds,
+        overlay.artist.get_tightbbox(renderer).transformed(fig.dpi_scale_trans.inverted()).bounds,
+    )
+
+
+def _exported_size_pt(fmt, data):
+    if fmt == "svg":
+        root = ET.fromstring(data)
+        return float(root.get("width")[:-2]), float(root.get("height")[:-2])
+    if fmt == "pdf":
+        box = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", data)
+        return float(box.group(1)), float(box.group(2))
+    with Image.open(io.BytesIO(data)) as image:
+        return image.size[0] * 72 / DPI, image.size[1] * 72 / DPI
+
+
+@pytest.mark.parametrize("fmt", ["svg", "png", "pdf"])
+def test_export_keeps_lattice_axes_in_the_bottom_left_without_covering_the_structure(fmt):
+    """P1–P3：指示与结构内容至少间隔 2 pt，完整落在图内并紧贴左下角的边距。"""
+    fig = _render(True)
+    try:
+        crop, content, ink = _geometry(fig)
+        data = export_figure(fig, fmt, RenderConfig(dpi=DPI))
+        # 图像就是“结构内容 + 指示”的紧凑裁剪框：宽度不被指示撑开，高度只向下延伸。
+        assert crop[0] <= content[0] and content[0] + content[2] <= crop[0] + crop[2]
+        assert crop[1] <= ink[1] and ink[1] + ink[3] <= content[1]
+        assert _exported_size_pt(fmt, data) == pytest.approx((crop[2] * 72, crop[3] * 72), abs=72 / DPI + 0.1)
+        assert (content[1] - ink[1] - ink[3]) * 72 >= LATTICE_EXPORT_GAP_PT - 1e-6  # P1
+        assert ink[0] - crop[0] >= PAD_IN and ink[1] - crop[1] == pytest.approx(PAD_IN, abs=1e-6)  # P2
+        assert ink[0] + ink[2] <= crop[0] + PAD_IN + LATTICE_RESERVE_PT / 72  # P3：左下角方形内
+        left, bottom = ink[0] - crop[0], ink[1] - crop[1]
+        assert bottom == pytest.approx(PAD_IN, abs=1e-6)
+        if fmt == "svg":
+            group = next(n for n in ET.fromstring(data).iter() if n.attrib.get("id") == "meia-lattice-axes")
+            points = np.array([float(v) for d in (n.get("d") for n in group) for v in re.findall(r"[-\d.]+", d)]).reshape(-1, 2)
+            assert points[:, 0].min() >= left * 72 - 0.05 and points[:, 1].max() <= (crop[3] - bottom) * 72 + 0.05
+        elif fmt == "png":
+            with Image.open(io.BytesIO(data)) as image:
+                alpha = np.asarray(image.convert("RGBA"))[:, :, 3]
+            band = alpha[int(np.ceil((crop[3] - content[1] + crop[1]) * DPI)) + 1:]  # 结构以下的窄带
+            assert band.any()
+            assert np.nonzero(band.any(axis=0))[0].max() <= (left + ink[2]) * DPI + 1
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("fmt", ["svg", "png", "pdf"])
+def test_export_is_unchanged_when_lattice_axes_are_switched_off(fmt):
+    """P4：开关关闭或晶胞为零时不添加任何 figure 级图元；零晶胞下开关两种取值逐字节一致。"""
+    zero = [0.0, 0.0, 0.0]
+    figs = [_render(False), _render(True, cell=zero), _render(False, cell=zero)]
+    try:
+        assert all(not fig.artists for fig in figs)
+        off, on_zero, off_zero = [_stable(export_figure(fig, fmt, RenderConfig(dpi=DPI))) for fig in figs]
+        assert on_zero == off_zero
+        assert b"meia-lattice-axes" not in off
+    finally:
+        for fig in figs:
+            plt.close(fig)

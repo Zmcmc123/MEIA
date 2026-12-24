@@ -346,3 +346,21 @@ def test_all_hidden_atoms_keep_empty_layers_and_valid_exports(figure3d):
     assert export_figure(figure_2d, "png", context.config).startswith(b"\x89PNG\r\n\x1a\n")
     assert export_figure(figure_2d, "pdf", context.config).startswith(b"%PDF")
     plt.close(figure_2d)
+
+
+def test_svg_keeps_lattice_axes_as_one_editable_group(context_for):
+    """晶轴指示的箭头、标记与标签在 postprocess 之后仍是一个 gid 分组。"""
+    atoms = Atoms("Si", positions=[[0, 0, 0]], cell=[4.0] * 3, pbc=True)
+    context = context_for(atoms, cell_periodic=CellPeriodicSettings(show_axes=True))
+    fig = render_2d(atoms, context)
+    try:
+        svg = export_figure(fig, "svg", context.config)
+    finally:
+        plt.close(fig)
+    groups = [
+        node for node in ET.fromstring(svg).iter()
+        if node.attrib.get("id") == "meia-lattice-axes"
+    ]
+    assert len(groups) == 1
+    assert len(groups[0]) >= 3
+    assert all(child.tag.endswith("}path") for child in groups[0])

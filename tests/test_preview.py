@@ -215,3 +215,20 @@ def test_measure_display_complexity_counts_real_visible_context_without_mutation
     assert measured.hydrogen_bond_instance_count == 0
     assert measured.estimated_2d_artist_count == 15
     assert np.array_equal(atoms.positions, snapshot)
+
+
+def test_preview_places_lattice_axes_in_the_canvas_corner(sample_atoms, context_for):
+    """预览是固定 4:3 画布：指示放在左下角边距处，且不与结构坐标区重叠。"""
+    from meia.renderer import LATTICE_PREVIEW_MARGIN_PT, LATTICE_RESERVE_PT, place_lattice_axes
+
+    fig = render_2d(sample_atoms, context_for(sample_atoms, cell_periodic=CellPeriodicSettings(show_axes=True)))
+    try:
+        place_lattice_axes(fig, "preview")
+        ink = fig._meia_lattice_axes.artist.get_tightbbox(fig.canvas.get_renderer())
+        ink = ink.transformed(fig.dpi_scale_trans.inverted())
+        low, high = LATTICE_PREVIEW_MARGIN_PT / 72, (LATTICE_PREVIEW_MARGIN_PT + LATTICE_RESERVE_PT) / 72
+        assert low <= ink.x0 and low <= ink.y0 and ink.x1 <= high and ink.y1 <= high
+        fig.axes[0].apply_aspect()
+        assert not ink.overlaps(fig.axes[0].get_tightbbox().transformed(fig.dpi_scale_trans.inverted()))
+    finally:
+        plt.close(fig)

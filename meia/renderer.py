@@ -22,18 +22,22 @@ Z-order 策略（v8）：
 化学键、周期显示与氢键一律由 ``meia.state.resolve_render_context`` 解析。
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, List, Optional, Sequence
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.collections import PathCollection
+from matplotlib.font_manager import FontProperties
 from matplotlib.patches import Circle, Polygon, Ellipse
 from matplotlib.lines import Line2D
 from matplotlib.collections import PolyCollection
 from matplotlib.path import Path
 from matplotlib.patches import PathPatch
+from matplotlib.textpath import TextPath
+from matplotlib.transforms import Affine2D, Bbox
 
 from ase import Atoms
 
@@ -46,6 +50,203 @@ if TYPE_CHECKING:
     from .state import RenderContext
 
 _DEPTH_SCALE = 100000
+
+# ── 晶轴方向指示（与 3D 叠加层共用同一套定义）──────────────────────
+# 方向：d = v @ R（与原子坐标同一旋转），屏幕方向取 (d_x, d_y) 归一化，
+# x 向右、y 向上；三个箭头等长，共用原点；某轴几乎沿视线方向时改画
+# “指向观察者”的圆圈点标记。全部尺寸以 pt 计，与 |v| 和缩放无关。
+LATTICE_AXES_GID = "meia-lattice-axes"
+LATTICE_AXIS_LABELS = ("a", "b", "c")
+AXIS_END_ON_RATIO = 0.12
+"""投影长度低于旋转后三维长度的该比例时，视为沿视线方向。"""
+LATTICE_ARROW_LENGTH_PT = 16.0
+LATTICE_RESERVE_PT = 54.0
+"""导出时围绕指示原点预留的方形边长；窄带高度 = 边长 + 间隙。"""
+LATTICE_EXPORT_GAP_PT = 2.0
+"""预留方形与结构内容之间的最小间隙。"""
+LATTICE_PREVIEW_MARGIN_PT = 8.0
+"""预览画布中指示方形与画布左下角的边距。"""
+_LATTICE_LABEL_PT = 8.0
+_LATTICE_LABEL_GAP_PT = 2.0
+_LATTICE_SHAFT_HALF_WIDTH_PT = 0.45
+_LATTICE_HEAD_LENGTH_PT = 4.0
+_LATTICE_HEAD_HALF_WIDTH_PT = 1.5
+_LATTICE_ORIGIN_RADIUS_PT = 0.9
+_LATTICE_END_ON_RADII_PT = (2.6, 1.9, 0.6)  # 圆圈外径、内径、圆点半径
+_LATTICE_END_ON_LABEL_DEGREES = (45.0, 135.0, -45.0)  # 退化轴标签的斜向位置
+
+
+@dataclass(frozen=True)
+class LatticeAxesOverlay:
+    """挂在 figure 上的晶轴指示记录；坐标单位为英寸，原点在画布左下角。"""
+
+    artist: PathCollection
+    content_bbox: Bbox
+    """不含指示的结构内容范围（紧凑裁剪的基准）。"""
+    export_origin: tuple[float, float]
+    """导出布局下的指示原点：结构左下角下方的预留方形中心。"""
+
+
+def lattice_axis_directions(
+    lattice_axes: np.ndarray, rotation_matrix: np.ndarray
+) -> list[tuple[float, float] | None]:
+    """晶格矢量 a、b、c 在屏幕上的单位方向；几乎沿视线方向的轴返回 ``None``。"""
+    rotated = np.asarray(lattice_axes, dtype=float) @ np.asarray(
+        rotation_matrix, dtype=float
+    )
+    directions: list[tuple[float, float] | None] = []
+    for dx, dy, dz in rotated:
+        length_3d = float(np.sqrt(dx * dx + dy * dy + dz * dz))
+        length_2d = float(np.hypot(dx, dy))
+        if length_3d > 0 and length_2d >= AXIS_END_ON_RATIO * length_3d:
+            directions.append((dx / length_2d, dy / length_2d))
+        else:
+            directions.append(None)
+    return directions
+
+
+def _glyph_path(label: str) -> Path:
+    """斜体字母轮廓，以墨迹包围盒中心为原点（pt）。"""
+    path = TextPath(
+        (0, 0), label, size=_LATTICE_LABEL_PT, prop=FontProperties(style="italic")
+    )
+    center = path.get_extents().get_points().mean(axis=0)
+    return Path(path.vertices - center, path.codes)
+
+
+def _label_center(
+    unit: tuple[float, float], reach: float, glyph: Path
+) -> tuple[float, float]:
+    """箭头尖端（或标记外缘）之外、沿方向留出间隙的标签中心。"""
+    ux, uy = unit
+    width, height = glyph.get_extents().size
+    support = abs(ux) * width / 2 + abs(uy) * height / 2
+    distance = reach + _LATTICE_LABEL_GAP_PT + support
+    return ux * distance, uy * distance
+
+
+def _arrow_path(unit: tuple[float, float]) -> Path:
+    """从原点指向 ``unit`` 的等长箭头：细长矩形箭杆 + 三角箭头。"""
+    ux, uy = unit
+    nx, ny = -uy, ux
+    base = (LATTICE_ARROW_LENGTH_PT - _LATTICE_HEAD_LENGTH_PT) * np.array([ux, uy])
+    tip = LATTICE_ARROW_LENGTH_PT * np.array([ux, uy])
+    normal = np.array([nx, ny])
+    shaft = _LATTICE_SHAFT_HALF_WIDTH_PT * normal
+    head = _LATTICE_HEAD_HALF_WIDTH_PT * normal
+    vertices = np.array(
+        [shaft, base + shaft, base - shaft, -shaft, base + head, tip, base - head]
+    )
+    codes = np.array(
+        [Path.MOVETO, Path.LINETO, Path.LINETO, Path.CLOSEPOLY,
+         Path.MOVETO, Path.LINETO, Path.CLOSEPOLY]
+    )
+    return Path(vertices, codes)
+
+
+def _ring_path(outer: float, inner: float, segments: int = 36) -> Path:
+    """nonzero 填充的圆环：外圈逆时针、内圈顺时针。"""
+    angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
+    unit = np.column_stack([np.cos(angles), np.sin(angles)])
+    vertices = np.vstack(
+        [outer * unit, [0.0, 0.0], inner * unit[::-1], [0.0, 0.0]]
+    )
+    codes = np.array(
+        [Path.MOVETO]
+        + [Path.LINETO] * (segments - 1)
+        + [Path.CLOSEPOLY]
+        + [Path.MOVETO]
+        + [Path.LINETO] * (segments - 1)
+        + [Path.CLOSEPOLY]
+    )
+    return Path(vertices, codes)
+
+
+def _append_label(
+    paths: list[Path], index: int, unit: tuple[float, float], reach: float
+) -> None:
+    glyph = _glyph_path(LATTICE_AXIS_LABELS[index])
+    center = _label_center(unit, reach, glyph)
+    paths.append(Path(glyph.vertices + center, glyph.codes))
+
+
+def lattice_axes_paths(directions: Sequence[tuple[float, float] | None]) -> list[Path]:
+    """按屏幕方向生成指示的全部图元（相对原点，pt）：箭头、标记与斜体标签。"""
+    paths: list[Path] = []
+    end_on = [index for index, unit in enumerate(directions) if unit is None]
+    if end_on:
+        paths.append(_ring_path(*_LATTICE_END_ON_RADII_PT[:2]))
+        paths.append(Path.circle((0, 0), _LATTICE_END_ON_RADII_PT[2]))
+    else:
+        paths.append(Path.circle((0, 0), _LATTICE_ORIGIN_RADIUS_PT))
+    for slot, index in enumerate(end_on):
+        angle = np.deg2rad(_LATTICE_END_ON_LABEL_DEGREES[slot % 3])
+        _append_label(paths, index, (float(np.cos(angle)), float(np.sin(angle))), _LATTICE_END_ON_RADII_PT[0])
+    for index, unit in enumerate(directions):
+        if unit is not None:
+            paths.append(_arrow_path(unit))
+            _append_label(paths, index, unit, LATTICE_ARROW_LENGTH_PT)
+    return paths
+
+
+class _LatticeAxesArtist(PathCollection):
+    """Figure 级集合：图元以 pt 相对原点定义，范围供紧凑裁剪纳入预留带。"""
+
+    def get_window_extent(self, renderer=None):
+        transform = self.get_transform()
+        return Bbox.union([path.get_extents(transform) for path in self.get_paths()])
+
+
+def place_lattice_axes(fig: plt.Figure, layout: str) -> None:
+    """放置晶轴指示：``"export"`` 用结构下方的预留方形，``"preview"`` 用画布左下角。"""
+    overlay: LatticeAxesOverlay | None = getattr(fig, "_meia_lattice_axes", None)
+    if overlay is None:
+        return
+    if layout == "export":
+        origin = overlay.export_origin
+    elif layout == "preview":
+        margin = (LATTICE_PREVIEW_MARGIN_PT + LATTICE_RESERVE_PT / 2) / 72.0
+        origin = (margin, margin)
+    else:
+        raise ValueError(f"unknown lattice-axes layout: {layout!r}")
+    width, height = fig.get_size_inches()
+    # 经 fig.transFigure 定位：紧凑裁剪只平移 transFigure，指示因此与结构同步移动。
+    overlay.artist.set_transform(
+        Affine2D()
+        .scale(1.0 / 72.0)
+        .translate(*origin)
+        .scale(1.0 / width, 1.0 / height)
+        + fig.transFigure
+    )
+
+
+def _draw_lattice_axes(
+    fig: plt.Figure,
+    ax: Axes,
+    lattice_axes: np.ndarray,
+    rotation_matrix: np.ndarray,
+    stroke_color: str,
+) -> None:
+    """在结构内容左下方预留方形中绘制晶轴指示；一个集合对应 SVG 的一个可编辑分组。"""
+    ax.apply_aspect()
+    content = ax.get_tightbbox().transformed(fig.dpi_scale_trans.inverted())
+    half = LATTICE_RESERVE_PT / 72.0 / 2
+    gap = LATTICE_EXPORT_GAP_PT / 72.0
+    artist = _LatticeAxesArtist(
+        lattice_axes_paths(lattice_axis_directions(lattice_axes, rotation_matrix)),
+        facecolors=stroke_color,
+        edgecolors="none",
+        linewidths=0,
+    )
+    artist.set_gid(LATTICE_AXES_GID)
+    artist.set_clip_on(False)
+    fig.add_artist(artist)
+    fig._meia_lattice_axes = LatticeAxesOverlay(
+        artist,
+        content,
+        export_origin=(content.x0 + half, content.y0 - gap - half),
+    )
+    place_lattice_axes(fig, "export")
 
 
 class _ProjectionAxes(Axes):
@@ -455,4 +656,12 @@ def render_2d(
         surface=surface,
         surface_settings=settings,
     )
+    if render_context.lattice_axes is not None:
+        _draw_lattice_axes(
+            fig,
+            fig.axes[0],
+            render_context.lattice_axes,
+            proj.rotation_matrix,
+            effective_config.stroke_color,
+        )
     return fig

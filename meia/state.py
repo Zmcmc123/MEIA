@@ -34,6 +34,7 @@ from .interface_surface import InterfaceSurface, SurfaceSettings
 from .periodic_display import (
     CellPeriodicSettings,
     PeriodicDisplay,
+    lattice_axis_vectors,
     normalize_periodic_settings,
 )
 from .style import (
@@ -238,6 +239,23 @@ class RenderContext:
     hidden_atom_indices: frozenset[int]
     surface_settings: SurfaceSettings = field(default_factory=SurfaceSettings)
     surface: InterfaceSurface | None = None
+    # 新增字段只追加到末尾；为 None 表示不绘制晶轴方向指示。
+    lattice_axes: np.ndarray | None = None
+    """``cell_periodic.show_axes`` 打开且晶胞非零时的晶格矢量 a、b、c（Å，3×3，每行一个）。"""
+
+
+def lattice_axes_for(atoms: Atoms, cell_periodic: CellPeriodicSettings) -> np.ndarray | None:
+    """晶轴指示的数据源：开关关闭或晶胞为零时返回 ``None``，否则返回晶格矢量。"""
+    if not cell_periodic.show_axes:
+        return None
+    return lattice_axis_vectors(atoms)
+
+
+def with_lattice_axes(
+    context: RenderContext, atoms: Atoms, cell_periodic: CellPeriodicSettings
+) -> RenderContext:
+    """为未经 ``resolve_render_context`` 组装的上下文补上晶格矢量缓存。"""
+    return replace(context, lattice_axes=lattice_axes_for(atoms, cell_periodic))
 
 
 # 元素对规则合并与上下文解析
@@ -401,7 +419,10 @@ def resolve_render_context(
     from .render_topology import build_render_topology, compose_render_context
 
     topology = build_render_topology(atoms, state)
-    return compose_render_context(atoms, state, topology)
+    context = compose_render_context(atoms, state, topology)
+    return replace(
+        context, lattice_axes=lattice_axes_for(atoms, state.style.cell_periodic)
+    )
 
 
 # 状态操作

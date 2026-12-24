@@ -20,8 +20,8 @@ from . import DEFAULT_EXPORT_STEM, STYLE_JSON_SUFFIX, WORKSPACE_JSON_SUFFIX, __v
 from .export import export_figure
 from .i18n import I18n
 from .presets import visual_state_fingerprint
-from .renderer import render_2d
-from .state import VisualizationState
+from .renderer import place_lattice_axes, render_2d
+from .state import VisualizationState, with_lattice_axes
 from .workspace import ActiveWorkspace, cached_download_bytes
 
 if TYPE_CHECKING:
@@ -306,11 +306,14 @@ def _generate_2d_outputs(
         with st.spinner(i18n.text("preview.rendering")):
             figure_2d = render_2d(atoms, output_context)
         if preview_needed:
+            # 预览是固定 4:3 整幅画布：晶轴指示放在画布左下角，而不是导出用的预留带。
+            place_lattice_axes(figure_2d, "preview")
             preview_png = render_preview_png(figure_2d, transparent=output_context.config.transparent)
             if not preview_png:
                 raise ValueError("preview image data was not generated")
             session_state[PREVIEW_ARTIFACT_KEY] = PreviewArtifact(preview_key, preview_png)
         if export_needed:
+            place_lattice_axes(figure_2d, "export")
             with st.spinner(i18n.text("export.preparing_image", format=export_format.upper())):
                 export_bytes = export_figure(figure_2d, export_format, output_context.config)
             if not export_bytes:
@@ -342,6 +345,8 @@ def render_2d_section(
     """渲染“2D 扁平化输出”区块，返回与当前预览一致的图像导出记录（可能是失败记录）。"""
     session_state = st.session_state
     st.subheader(i18n.text("preview.title"))
+    # app.py 直接组装渲染上下文；晶轴指示所需的晶格矢量在这里按当前状态补齐。
+    output_context = with_lattice_axes(output_context, atoms, state.style.cell_periodic)
     preview_key = PreviewKey.build(structure_id, state, output_context.config.rotation_matrix)
     status = preview_status(cached_preview(session_state, structure_id), preview_key)
     refresh_requested = False
