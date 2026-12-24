@@ -1,6 +1,12 @@
 import Plotly from "plotly.js-dist-min"
 import { Streamlit } from "streamlit-component-lib"
 
+import { axisDirections } from "./axis-indicator.mjs"
+import {
+  OVERLAY_SIZE,
+  axisOverlayPrimitives,
+  writeAxisOverlay,
+} from "./axis-overlay.mjs"
 import {
   cameraApplyButtonState,
   cloneCameraForPlotly,
@@ -8,6 +14,7 @@ import {
   makeApplyCameraEvent,
   mergeRelayoutCamera,
   normalizeCamera,
+  cameraToRotationMatrix,
 } from "./camera-state.mjs"
 import {
   cameraFromAxisPreset,
@@ -80,6 +87,7 @@ const clearSelectionButton = document.querySelector("#clear-selection")
 const confirmSelectionButton = document.querySelector("#confirm-selection")
 const selectionOverlay = document.querySelector("#selection-overlay")
 const selectionBox = document.querySelector("#selection-box")
+const axisOverlay = document.querySelector("#axis-overlay")
 
 const CLICK_HIT_RADIUS = 18
 const DRAG_THRESHOLD = 5
@@ -104,6 +112,9 @@ let draftAspectRatio = null
 let waitingForPython = false
 let lastUserInteractionAt = Number.NEGATIVE_INFINITY
 let axisCameras = null
+// 晶轴方向叠加层的数据来源：晶格矢量 a、b、c（3×3）与显示开关。
+let axisVectors = null
+let showAxes = false
 let selectionModeActive = false
 let pythonSelectedIndices = []
 let draftSelectedIndices = []
@@ -326,6 +337,32 @@ const scheduleInteractionLayerRestore = createIdleTask({
   onError: reportError,
 })
 
+// 晶轴方向叠加层：方向只取决于相机（缩放不改变方向），跟随用户尚未应用
+// 的实时旋转。没有晶格矢量、开关关闭或方向数组为空时整块隐藏。
+function updateAxisOverlay(directions) {
+  const primitives = axisOverlayPrimitives(directions, OVERLAY_SIZE)
+  // SVG 元素未必反射 hidden 属性，用属性操作配合样式表里的 [hidden] 规则。
+  axisOverlay.toggleAttribute("hidden", primitives.length === 0)
+  if (primitives.length === 0) {
+    axisOverlay.replaceChildren()
+  } else {
+    writeAxisOverlay(axisOverlay, primitives)
+  }
+}
+
+
+function refreshAxisOverlay() {
+  updateAxisOverlay(
+    showAxes && axisVectors !== null
+      ? axisDirections(cameraToRotationMatrix(draftCamera), axisVectors)
+      : [],
+  )
+}
+const scheduleAxisOverlayRefresh = createLatestFrameTask(
+  requestViewerFrame,
+  reportError,
+)
+
 
 function scheduleTraceStyleSync() {
   scheduleViewerTraceStyleSync(syncViewerTraceStyles)
@@ -476,6 +513,7 @@ installSelectionTouchGuard(viewerWrap, () => selectionModeActive)
 
 async function showDraftCamera(nextCamera) {
   draftCamera = normalizeCamera(nextCamera)
+  scheduleAxisOverlayRefresh(refreshAxisOverlay)
   await Plotly.relayout(graph, {
     "scene.camera": cloneCameraForPlotly(draftCamera),
   })
@@ -594,6 +632,8 @@ async function onRender(event) {
       pythonSelectedIndices,
     )
     extreme3dInteraction = args.extreme_3d_interaction === true
+    axisVectors = args.axis_vectors ?? null
+    showAxes = args.show_axes === true
     if (
       (restoredState === null && (structureChanged || revisionChanged))
       || pythonSelectionChanged
@@ -646,6 +686,7 @@ async function onRender(event) {
         )
         draftCamera = mergeRelayoutCamera(draftCamera, update)
         draftAspectRatio = nextAspectRatio
+        scheduleAxisOverlayRefresh(refreshAxisOverlay)
         setDirtyState()
         if (zoomChanged) {
           scheduleTraceStyleSync()
@@ -659,12 +700,15 @@ async function onRender(event) {
     setDirtyState()
     setToolControlsEnabled(true)
     updateSelectionControls()
+    scheduleAxisOverlayRefresh(refreshAxisOverlay)
     scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
   } catch (error) {
     void layerQueue.run(restoreInteractionLayers).catch(reportError)
     reportError(error, "error.load")
     button.disabled = true
     selectionModeActive = false
+    // 画面没有加载成功，旧的方向指示不再可信。
+    updateAxisOverlay([])
     updateSelectionControls()
     setToolControlsEnabled(false)
   } finally {
