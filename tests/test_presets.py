@@ -594,6 +594,36 @@ def test_default_style_is_a_complete_generic_v7_preset():
     assert "structure" not in json.loads(style_preset_to_json(preset))
 
 
+def test_lattice_axis_switch_is_an_optional_key_that_is_omitted_at_its_default():
+    """旧文件没有 cell_periodic.show_axes：读入为不显示，再序列化时不写出，字节不变。"""
+    original = style_preset_to_json(_style_preset())
+
+    assert "show_axes" not in original
+    assert parse_preset(original).style.cell_periodic.show_axes is False
+    assert style_preset_to_json(parse_preset(original)) == original
+    assert load_default_style().style.cell_periodic.show_axes is True  # 内置默认风格打开
+
+
+def test_lattice_axis_switch_round_trips_when_enabled():
+    preset = _style_preset()
+    cell_periodic = replace(preset.style.cell_periodic, show_axes=True)
+    text = style_preset_to_json(replace(preset, style=replace(preset.style, cell_periodic=cell_periodic)))
+
+    assert json.loads(text)["cell_periodic"]["show_axes"] is True
+    assert text.index('"show_axes"') < text.index('"ranges"')  # 声明顺序：位于 ranges 之前
+    assert parse_preset(text).style.cell_periodic == cell_periodic
+
+
+def test_lattice_axis_switch_must_be_boolean():
+    document = json.loads(style_preset_to_json(_style_preset()))
+    document["cell_periodic"]["show_axes"] = "yes"
+
+    with pytest.raises(PresetError) as caught:
+        parse_preset(json.dumps(document))
+    assert caught.value.message_key == "preset.boolean_required"
+    assert caught.value.message_params["field"] == "cell_periodic.show_axes"
+
+
 def test_committed_example_snapshot_stays_a_loadable_v7_workspace():
     parsed = parse_preset(
         (PROJECT_ROOT / "examples" / "meia-visual-state.workspace.meia.json").read_bytes()

@@ -118,11 +118,11 @@ def _positive_number_mapping(value: object, label: str) -> dict[str, float]:
     return {key: _positive_number(item, f"{label}.{key}") for key, item in value.items()}
 
 
-def _object(value: object, label: str, required: set[str]) -> Mapping[str, Any]:
-    """严格对象：``required`` 之外的键一律视为未知字段。"""
+def _object(value: object, label: str, required: set[str], allowed: set[str] | None = None) -> Mapping[str, Any]:
+    """严格对象：``required`` 之外的键一律视为未知字段；``allowed`` 列出可省略的可选键。"""
     if not isinstance(value, Mapping):
         _fail(f"{label} 必须是 JSON 对象", "preset.object_required", field=label)
-    missing, unknown = sorted(required - set(value)), sorted(set(value) - required)
+    missing, unknown = sorted(required - set(value)), sorted(set(value) - (required if allowed is None else allowed))
     if missing:
         _fail(f"{label} 缺少字段：{', '.join(missing)}", "preset.missing_fields", field=label, fields=", ".join(missing))
     if unknown:
@@ -183,6 +183,8 @@ class _Spec:
     attr: str = ""
     flat: bool = False
     stage: int | None = None
+    optional: bool = False  # 可选键：缺省时取 ``default``，等于 ``default`` 时不写出
+    default: Any = None
 
     def at(self, inherited: int) -> int:
         return inherited if self.stage is None else self.stage
@@ -207,8 +209,9 @@ class _Leaf(_Spec):
     """标量：``read(value, label)`` 校验并转换，``write`` 编码（默认原样）。"""
 
     def __init__(self, label: str, read: Callable[[object, str], Any], write: Callable[[Any], Any] | None = None,
-                 attr: str = "", stage: int | None = None):
+                 attr: str = "", stage: int | None = None, optional: bool = False, default: Any = None):
         self.label, self.read, self.write, self.attr, self.stage = label, read, write or (lambda value: value), attr, stage
+        self.optional, self.default = optional, default
 
     def parse(self, value: object) -> object:
         return self.read(value, self.label)
@@ -235,7 +238,7 @@ class _Obj(_Spec):
     def container_shape(self, value: object) -> None:
         """只检查本节点自身的形状（类型、必需键、未知键），不下钻。"""
         if self.strict:
-            _object(value, self.label, set(self.fields))
+            _object(value, self.label, {key for key, spec in self.fields.items() if not spec.optional}, set(self.fields))
         elif not isinstance(value, Mapping):
             _fail(f"{self.label} 必须是 JSON 对象", "preset.object_required", field=self.label)
 
@@ -250,13 +253,16 @@ class _Obj(_Spec):
         elif self.reaches(stage, inherited):
             self.container_shape(value)
             for key, spec in self.fields.items():
-                spec.parse_stage(value[key], stage, own)
+                if key in value or not spec.optional:
+                    spec.parse_stage(value[key], stage, own)
 
     def parse(self, value: object) -> object:
         self.container_shape(value)
         if not self.fields:  # 自由对象：原样交给数据类校验
             return dict(value)
-        parsed = {key: self.fields[key].parse(value[key]) for key in self.order}
+        parsed = {key: self.fields[key].parse(value[key]) if key in value or not self.fields[key].optional
+                  else self.fields[key].default
+                  for key in self.order}
         if self.make is None:
             return parsed
         kwargs = {(spec.attr or key) if isinstance(spec, _Obj) else key: parsed[key]
@@ -277,7 +283,7 @@ class _Obj(_Spec):
         if self.write is not None:
             return self.write(value)
         return {key: spec.dump(value if spec.flat else getattr(value, spec.attr or key))
-                for key, spec in self.fields.items()}
+                for key, spec in self.fields.items() if not spec.optional or getattr(value, spec.attr or key) != spec.default}
 
 
 class _Arr(_Spec):
@@ -402,6 +408,8 @@ _STYLE = _Obj("preset", {
     "cell_periodic": _Obj("cell_periodic", {
         "show_unit_cell": _Leaf("cell_periodic.show_unit_cell", _integer),
         "unwrap_bonded_groups": _Leaf("cell_periodic.unwrap_bonded_groups", _boolean),
+        # 可选键：旧文件缺省为不显示；等于缺省值时不写出，旧文件的再序列化字节保持不变。
+        "show_axes": _Leaf("cell_periodic.show_axes", _boolean, optional=True, default=False),
         "ranges": _Obj("cell_periodic.ranges", {axis: _periodic_range(f"cell_periodic.ranges.{axis}") for axis in "abc"}, flat=True),
     }, make=CellPeriodicSettings),
     "export": _Obj("export", {

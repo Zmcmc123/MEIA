@@ -385,6 +385,7 @@ def render_cell_periodic_form(
             i18n.text("periodic.unwrap_bonded"), "meia_cell_periodic_unwrap_bonded_groups",
             current.unwrap_bonded_groups,
         )
+        show_axes = _checkbox(i18n.text("periodic.show_axes"), "meia_cell_periodic_show_axes", current.show_axes)
         ranges: dict[str, tuple[int, int]] = {}
         axes = (("a", current.a), ("b", current.b), ("c", current.c))
         for axis_index, (axis, axis_range) in enumerate(axes):
@@ -407,7 +408,7 @@ def render_cell_periodic_form(
             raw = CellPeriodicSettings(
                 show_unit_cell=int(show_unit_cell), unwrap_bonded_groups=unwrap_bonded_groups,
                 a=PeriodicRange(*ranges["a"]), b=PeriodicRange(*ranges["b"]),
-                c=PeriodicRange(*ranges["c"]),
+                c=PeriodicRange(*ranges["c"]), show_axes=show_axes,
             )
             estimate_periodic_atom_instances(atoms, raw)
             candidate = normalize_periodic_settings(atoms, raw)

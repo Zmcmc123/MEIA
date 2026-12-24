@@ -193,6 +193,7 @@
   "cell_periodic": {
     "show_unit_cell": 2,
     "unwrap_bonded_groups": true,
+    "show_axes": true,
     "ranges": {
       "a": {
         "start": 0,

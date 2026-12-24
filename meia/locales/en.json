@@ -184,6 +184,8 @@
   "periodic.cell.edges": "Edges Only",
   "periodic.cell.layered": "Edges with Foreground Layering",
   "periodic.unwrap_bonded": "Unwrap Cross-Boundary Atoms by Bonding",
+  "periodic.show_axes": "Show a/b/c Lattice Directions (Lower-Left Corner)",
+  "periodic.axes_boolean": "The lattice-direction switch must be true or false; received {value}.",
   "periodic.axis_start": "{axis} Start",
   "periodic.axis_end": "{axis} End",
   "periodic.non_pbc": "The {axis} direction is non-periodic; its range is fixed at [0, 1).",

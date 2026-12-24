@@ -184,6 +184,8 @@
   "periodic.cell.edges": "仅边框",
   "periodic.cell.layered": "边框与前景层次",
   "periodic.unwrap_bonded": "按成键关系整理跨边界原子",
+  "periodic.show_axes": "显示 a/b/c 晶轴方向（视图左下角）",
+  "periodic.axes_boolean": "晶轴方向显示开关必须是布尔值；收到 {value}。",
   "periodic.axis_start": "{axis} 起点",
   "periodic.axis_end": "{axis} 终点",
   "periodic.non_pbc": "{axis} 方向为非 PBC，范围固定为 [0, 1)。",

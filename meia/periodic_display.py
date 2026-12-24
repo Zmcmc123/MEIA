@@ -12,7 +12,13 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 from ase import Atoms
 
-from .bond_rules import ElementPair, ResolvedBond, degenerate_pbc_axes, normalize_element_pair
+from .bond_rules import (
+    DEGENERATE_CELL_LENGTH_ANGSTROM,
+    ElementPair,
+    ResolvedBond,
+    degenerate_pbc_axes,
+    normalize_element_pair,
+)
 from .i18n import I18n, LocalizedError
 
 
@@ -63,6 +69,7 @@ class CellPeriodicSettings:
     a: PeriodicRange = field(default_factory=PeriodicRange)
     b: PeriodicRange = field(default_factory=PeriodicRange)
     c: PeriodicRange = field(default_factory=PeriodicRange)
+    show_axes: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -81,10 +88,24 @@ class CellPeriodicSettings:
                 message_key="periodic.unwrap_boolean",
                 message_params={"value": repr(self.unwrap_bonded_groups)},
             )
+        if not isinstance(self.show_axes, bool):
+            raise LocalizedError(
+                "晶轴方向显示开关必须是布尔值",
+                message_key="periodic.axes_boolean",
+                message_params={"value": repr(self.show_axes)},
+            )
         if not all(
             isinstance(value, PeriodicRange) for value in (self.a, self.b, self.c)
         ):
             raise TypeError("周期范围必须是 PeriodicRange")
+
+
+def lattice_axis_vectors(atoms: Atoms) -> np.ndarray | None:
+    """晶格矢量 a、b、c 的笛卡尔分量（Å，3×3，每行一个）；晶胞全为零时返回 ``None``。"""
+    cell = np.asarray(atoms.cell.array, dtype=float)
+    if not np.isfinite(cell).all() or not (np.linalg.norm(cell, axis=1) > DEGENERATE_CELL_LENGTH_ANGSTROM).any():
+        return None
+    return cell
 
 
 @dataclass(frozen=True)
