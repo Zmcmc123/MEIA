@@ -112,9 +112,6 @@ MEIA is source-available software provided under the [MIT + NO CLAUDE License (M
 
 - Anyone may use, modify, distribute, and sell the software, including for commercial purposes, without a separate license; copies must keep the copyright and permission notices.
 - Anthropic, PBC, its affiliates, personnel acting on its behalf, and the models, products, and crawlers it operates (including Claude) are not granted any rights.
-- The license is not OSI-approved open source; GitHub displays it as Other.
-
-Commits and releases prior to 2026-12-27 remain available under the previous license, PolyForm Noncommercial 1.0.0.
 
 Third-party dependencies and bundled frontend code remain under their respective licenses; see [`license/THIRD_PARTY_NOTICES.md`](license/THIRD_PARTY_NOTICES.md).
 

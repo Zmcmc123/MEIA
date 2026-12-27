@@ -111,9 +111,6 @@ MEIA 是源码可用（source-available）软件，根据 [MIT + NO CLAUDE Licen
 
 - 任何人都可以自由使用、修改、分发和销售本软件，包括商业用途，无需单独授权；只需在副本中保留版权声明和许可声明。
 - Anthropic, PBC 及其关联方、代其行事的人员，以及其运营的模型、产品和爬虫（包括 Claude）不在授权范围内。
-- 该许可不是 OSI 认证的开源许可，GitHub 会将其显示为 Other。
-
-2026-12-27 之前的提交与版本仍按原许可 PolyForm Noncommercial 1.0.0 发布。
 
 第三方依赖和已打包前端代码仍遵循各自的许可，详见 [`license/THIRD_PARTY_NOTICES.md`](license/THIRD_PARTY_NOTICES.md)。
 
