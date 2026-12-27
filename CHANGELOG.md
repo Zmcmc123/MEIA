@@ -1,5 +1,10 @@
 # Changelog
 
+## 许可变更（2026-12-27）
+
+- 许可证由 PolyForm Noncommercial 1.0.0 改为 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE.md)（SPDX：`LicenseRef-MITNC-1.0`）：任何人都可以自由使用、修改、分发和销售，包括商业用途，无需单独授权；Anthropic, PBC 及其关联方、代其行事的人员与其运营的模型和爬虫（包括 Claude）不在授权范围内。
+- 删除商业授权说明（`license/COMMERCIAL.md`）与商业授权 Issue 模板。此前的提交与版本仍按原许可发布。
+
 ## 0.12.0（2026-12-20）
 
 以“通用的扁平化风格原子构型可视化软件”为目标做的一次精简重构：在保持 `.meia.json`（schema v7）契约与渲染输出不变的前提下减少代码与测试，并修复代码审查发现的问题。JSON 文件与导出图形无需迁移。

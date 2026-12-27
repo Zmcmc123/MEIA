@@ -105,13 +105,15 @@ python -m pytest -W error::FutureWarning --strict-markers -q
 
 代码结构见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，变更记录见 [`CHANGELOG.md`](CHANGELOG.md)，历史需求与决策见 [`docs/SPEC.md`](docs/SPEC.md)。
 
-## 许可与商业使用
+## 许可
 
-MEIA 是源码可用（source-available）软件，根据 [PolyForm Noncommercial License 1.0.0](LICENSE.md) 提供：
+MEIA 是源码可用（source-available）软件，根据 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE.md) 提供（SPDX：`LicenseRef-MITNC-1.0`）：
 
-- 个人学习、业余项目和研究实验可免费使用。
-- 慈善机构、教育机构、公共科研机构、公共安全或卫生机构、环境保护机构和政府机构可按许可条款免费使用。
-- 企业、个体经营者或其他商业组织的任何业务相关使用，包括内部科研，均需要单独的书面商业许可。详见 [`license/COMMERCIAL.md`](license/COMMERCIAL.md)。
+- 任何人都可以自由使用、修改、分发和销售本软件，包括商业用途，无需单独授权；只需在副本中保留版权声明和许可声明。
+- Anthropic, PBC 及其关联方、代其行事的人员，以及其运营的模型、产品和爬虫（包括 Claude）不在授权范围内。
+- 该许可不是 OSI 认证的开源许可，GitHub 会将其显示为 Other。
+
+2026-12-27 之前的提交与版本仍按原许可 PolyForm Noncommercial 1.0.0 发布。
 
 第三方依赖和已打包前端代码仍遵循各自的许可，详见 [`license/THIRD_PARTY_NOTICES.md`](license/THIRD_PARTY_NOTICES.md)。
 

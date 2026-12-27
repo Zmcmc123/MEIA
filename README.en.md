@@ -106,13 +106,15 @@ python -m pytest -W error::FutureWarning --strict-markers -q
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the code layout, [`CHANGELOG.md`](CHANGELOG.md) for changes, and [`docs/SPEC.md`](docs/SPEC.md) for the historical requirements and decisions.
 
-## License and commercial use
+## License
 
-MEIA is source-available software provided under the [PolyForm Noncommercial License 1.0.0](LICENSE.md):
+MEIA is source-available software provided under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE.md) (SPDX: `LicenseRef-MITNC-1.0`):
 
-- Personal study, hobby projects, and research or experimentation without an anticipated commercial application are free under the license.
-- Charitable organizations, educational institutions, public research organizations, public safety or health organizations, environmental protection organizations, and government institutions may use MEIA under the license regardless of their funding source.
-- Any business-related use by a company, sole proprietor, or other commercial organization, including internal research, requires a separate written commercial license. See [`license/COMMERCIAL.md`](license/COMMERCIAL.md).
+- Anyone may use, modify, distribute, and sell the software, including for commercial purposes, without a separate license; copies must keep the copyright and permission notices.
+- Anthropic, PBC, its affiliates, personnel acting on its behalf, and the models, products, and crawlers it operates (including Claude) are not granted any rights.
+- The license is not OSI-approved open source; GitHub displays it as Other.
+
+Commits and releases prior to 2026-12-27 remain available under the previous license, PolyForm Noncommercial 1.0.0.
 
 Third-party dependencies and bundled frontend code remain under their respective licenses; see [`license/THIRD_PARTY_NOTICES.md`](license/THIRD_PARTY_NOTICES.md).
 
