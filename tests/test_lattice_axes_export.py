@@ -13,7 +13,8 @@ from ase import Atoms
 
 from meia.export import export_figure
 from meia.periodic_display import CellPeriodicSettings
-from meia.renderer import LATTICE_EXPORT_GAP_PT, LATTICE_RESERVE_PT, render_2d
+from meia.renderer import LATTICE_EXPORT_GAP_PT, LATTICE_RESERVE_PT, place_lattice_axes, render_2d
+from meia.view_state import Viewport
 from meia.state import RenderConfig, VisualizationState, resolve_render_context
 from meia.style import AtomCellSettings, PortableStyle
 
@@ -23,9 +24,9 @@ DPI = 96
 CELL = [5.43] * 3
 
 
-def _render(show_axes, cell=CELL, *, legend=False):
+def _render(show_axes, cell=CELL, *, legend=False, viewport=None):
     atoms = Atoms("Si2", positions=[[0, 0, 0], [1.36, 1.36, 1.36]], cell=cell, pbc=True)
-    state = VisualizationState(style=PortableStyle(
+    state = VisualizationState(viewport=viewport, style=PortableStyle(
         atom_cell=AtomCellSettings(show_legend=legend),
         cell_periodic=CellPeriodicSettings(show_axes=show_axes),
     ))
@@ -120,5 +121,36 @@ def test_legend_shares_lattice_row_in_tight_exports(fmt):
         assert _exported_size_pt(fmt, data) == pytest.approx((crop[2]*72, crop[3]*72), abs=1)
         if fmt == "svg":
             assert b'meia-element-legend' in data and b'meia-lattice-axes' in data
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("width,height", [(32., 13.), (48., 10.), (7., 14.)])
+@pytest.mark.parametrize("axes,legend", [(True, True), (True, False), (False, True)])
+def test_zoomed_preview_key_follows_actual_viewport_and_preserves_export(width, height, axes, legend):
+    viewport = Viewport((1., 1., 1.), (.4, -.6), width, height)
+    fig = _render(axes, legend=legend, viewport=viewport)
+    try:
+        ax = fig.axes[0]
+        original = ax.get_position().frozen()
+        before = _stable(export_figure(fig, "svg", RenderConfig(dpi=DPI)))
+        place_lattice_axes(fig, "preview")
+        fig.canvas.draw()
+        bottom = ax.get_position().y0 * fig.get_figheight() * 72
+        assert ax.bbox.width / ax.bbox.height == pytest.approx(width / height)
+        height_pt = LATTICE_RESERVE_PT if axes else 18
+        center = bottom - LATTICE_EXPORT_GAP_PT - height_pt / 2
+        if legend:
+            box = fig.legends[0].get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+            assert (box.y0 + box.y1) * 36 == pytest.approx(center)
+            assert 0 < box.y0 * 72 < box.y1 * 72 < bottom
+        if axes:
+            artist = fig._meia_lattice_axes.artist
+            y = artist.get_transform().transform((0., 0.))[1] * 72 / fig.dpi
+            assert y == pytest.approx(center)
+            assert artist.get_tightbbox(fig.canvas.get_renderer()).y1 * 72 / fig.dpi < bottom
+        place_lattice_axes(fig, "export")
+        assert ax.get_position().bounds == pytest.approx(original.bounds)
+        assert _stable(export_figure(fig, "svg", RenderConfig(dpi=DPI))) == before
     finally:
         plt.close(fig)

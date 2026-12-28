@@ -119,6 +119,14 @@ export function orbitCamera(value, direction, angleDegrees) {
 }
 
 
+// Horizontal arrows describe motion of the structure on screen. The camera
+// orbits in the opposite direction, as it does during a horizontal drag.
+export function orbitFromArrow(camera, direction, angleDegrees) {
+  const orbit = direction === "left" ? "right" : direction === "right" ? "left" : direction
+  return orbitCamera(camera, orbit, angleDegrees)
+}
+
+
 export function cameraFromAxisPreset(presets, axis) {
   if (!presets || typeof presets !== "object" || !(axis in presets)) {
     throw new Error(`unknown axis preset: ${axis}`)

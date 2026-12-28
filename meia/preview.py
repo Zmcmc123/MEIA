@@ -312,7 +312,7 @@ def _generate_2d_outputs(
         with st.spinner(i18n.text("preview.rendering")):
             figure_2d = render_2d(atoms, output_context)
         if preview_needed:
-            # 预览是固定 4:3 整幅画布：晶轴指示放在画布左下角，而不是导出用的预留带。
+            # 特写的图例行紧跟取景框；全景仍用预览画布左下角。
             place_lattice_axes(figure_2d, "preview")
             preview_png = render_preview_png(figure_2d, transparent=output_context.config.transparent)
             if not preview_png:

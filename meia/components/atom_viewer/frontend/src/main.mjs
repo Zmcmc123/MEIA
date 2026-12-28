@@ -1,6 +1,6 @@
 import { Streamlit } from "streamlit-component-lib"
 import { cameraApplyButtonState, camerasEqual, makeApplyCameraEvent, normalizeCamera } from "./camera-state.mjs"
-import { cameraFromAxisPreset, normalizeAngleStep, orbitCamera } from "./camera-controls.mjs"
+import { cameraFromAxisPreset, normalizeAngleStep, orbitCamera, orbitFromArrow } from "./camera-controls.mjs"
 import { installSelectionTouchGuard, isPrimarySelectionPointer, shouldBlockViewerGesture } from "./selection-interactions.mjs"
 import { addAtomIndices, makeAtomSelectionBatchEvent, normalizeAtomIndices, toggleAtomIndex } from "./selection-state.mjs"
 import { SelectionSpatialIndex } from "./selection-spatial-index.mjs"
@@ -582,7 +582,7 @@ for (const control of orbitButtons) {
     try {
       highlightPreset(null)
       const step = normalizeAngleStep(angleStepInput.value)
-      await showDraftCamera(orbitCamera(draftCamera, control.dataset.orbit, step))
+      await showDraftCamera(orbitFromArrow(draftCamera, control.dataset.orbit, step))
     } catch (error) {
       status.textContent = text("error.adjust", {detail: error.message})
     }

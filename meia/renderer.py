@@ -228,35 +228,51 @@ def _draw_element_legend(fig, entries, has_axes):
 
 
 def place_lattice_axes(fig: plt.Figure, layout: str) -> None:
-    """放置晶轴指示：``"export"`` 用结构下方的预留方形，``"preview"`` 用画布左下角。"""
-    extra = 0
-    if hasattr(fig, "_meia_legend"):
-        legend, content, has_axes, rows, extra, original = fig._meia_legend
-        w, h = fig.get_size_inches() * 72
-        rect = original
-        if layout == "preview":
-            x, top = LATTICE_PREVIEW_MARGIN_PT, LATTICE_PREVIEW_MARGIN_PT + max(
-                18 * rows, LATTICE_RESERVE_PT if has_axes else 0)
-            bottom = max(original.y0, (top + 4) / h)
-            if bottom < original.y1:
-                rect = Bbox.from_extents(original.x0, bottom, original.x1, original.y1)
-        else:
-            x, top = 72 * content.x0 - extra, 72 * content.y0 - LATTICE_EXPORT_GAP_PT
-        if has_axes:
-            x += LATTICE_RESERVE_PT + 5
-        y = top - max(9 * rows, LATTICE_RESERVE_PT / 2 if has_axes else 0)
-        fig.axes[0].set_position(rect)
-        legend.set_bbox_to_anchor((x / w, y / h), transform=fig.transFigure)
+    """全景预览沿用左下角布局，特写预览和导出的图例行紧随实际取景框。"""
     overlay: LatticeAxesOverlay | None = getattr(fig, "_meia_lattice_axes", None)
-    if overlay is None:
+    legend_info = getattr(fig, "_meia_legend", None)
+    if not legend_info and overlay is None:
         return
-    if layout == "export":
-        origin = (overlay.export_origin[0] - extra / 72, overlay.export_origin[1])
-    elif layout == "preview":
-        margin = (LATTICE_PREVIEW_MARGIN_PT + LATTICE_RESERVE_PT / 2) / 72.0
-        origin = (margin, margin)
+    w, h = fig.get_size_inches() * 72
+    margin = LATTICE_PREVIEW_MARGIN_PT
+    extra = rows = 0
+    viewport_rect = getattr(fig, "_meia_viewport_rect", None)
+    if legend_info:
+        legend, content, has_axes, rows, extra, original = legend_info
+    band = max(18 * rows, LATTICE_RESERVE_PT if overlay is not None else 0)
+    if layout == "preview":
+        x, y = margin, margin + band / 2
+        if viewport_rect is not None:
+            # Equal aspect can leave a wide band below a landscape viewport.
+            # Center the viewport and its key together, using the actual axes
+            # after Matplotlib has fitted the data into the available space.
+            ax = fig.axes[0]
+            bottom = (margin + band + LATTICE_EXPORT_GAP_PT) / h
+            ax.set_position(Bbox.from_extents(
+                viewport_rect.x0, bottom, viewport_rect.x1, 1 - margin / h))
+            y = ax.get_position().y0 * h - LATTICE_EXPORT_GAP_PT - band / 2
+        elif legend_info:
+            bottom = max(original.y0, (margin + band + 4) / h)
+            if bottom < original.y1:
+                fig.axes[0].set_position(Bbox.from_extents(original.x0, bottom, original.x1, original.y1))
+        origin = ((margin + LATTICE_RESERVE_PT / 2) / 72, y / 72)
+    elif layout == "export":
+        if viewport_rect is not None:
+            fig.axes[0].set_position(viewport_rect)
+        elif legend_info:
+            fig.axes[0].set_position(original)
+        if legend_info:
+            x, y = 72 * content.x0 - extra, 72 * content.y0 - LATTICE_EXPORT_GAP_PT - band / 2
+        if overlay is not None:
+            origin = (overlay.export_origin[0] - extra / 72, overlay.export_origin[1])
     else:
         raise ValueError(f"unknown lattice-axes layout: {layout!r}")
+    if legend_info:
+        if has_axes:
+            x += LATTICE_RESERVE_PT + 5
+        legend.set_bbox_to_anchor((x / w, y / h), transform=fig.transFigure)
+    if overlay is None:
+        return
     width, height = fig.get_size_inches()
     # 经 fig.transFigure 定位：紧凑裁剪只平移 transFigure，指示因此与结构同步移动。
     overlay.artist.set_transform(
@@ -362,6 +378,7 @@ def render(
             g.pos_a, g.pos_b, max(g.ellipse_a_width, g.ellipse_b_width) / 2)]
         hydrogen_bond_geoms = [g for g in hydrogen_bond_geoms if intersects(g.start, g.end)]
         ax.set_position([.05, .10, .9, .86])
+        fig._meia_viewport_rect = ax.get_position(original=True).frozen()
 
     items = []
     for i in rows:

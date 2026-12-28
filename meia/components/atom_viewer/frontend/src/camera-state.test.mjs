@@ -3,6 +3,7 @@ import test from "node:test"
 
 import {
   camerasEqual,
+  cameraToRotationMatrix,
   cloneCameraForPlotly,
   isUserInitiatedRelayout,
   makeApplyCameraEvent,
@@ -212,7 +213,28 @@ test("angle step defaults to 90 degrees and rejects values outside 0.1-90", asyn
 })
 
 
-test("screen-local arrow controls orbit a camera by exactly 90 degrees", async () => {
+test("horizontal arrows move a foreground atom in the direction of the arrow", async () => {
+  const { orbitCamera, orbitFromArrow } = await loadCameraControls()
+  for (const camera of [normalizeCamera({}), normalizeCamera({
+    eye: {x: 0, y: 0, z: 2}, up: {x: 0, y: 1, z: 0},
+  })]) {
+    const front = cameraToRotationMatrix(camera).map(row => row[2])
+    for (const step of [5.5, 90]) {
+      const left = orbitFromArrow(camera, "left", step)
+      const right = orbitFromArrow(camera, "right", step)
+      const screenX = c => cameraToRotationMatrix(c).reduce((x, row, i) => x + front[i] * row[0], 0)
+      assert.ok(screenX(left) < 0)
+      assert.ok(screenX(right) > 0)
+      assert.ok(camerasEqual(orbitFromArrow(left, "right", step), camera))
+      for (const direction of ["up", "down"]) {
+        assert.deepEqual(orbitFromArrow(camera, direction, step), orbitCamera(camera, direction, step))
+      }
+    }
+  }
+})
+
+
+test("screen-local camera orbits turn by exactly 90 degrees", async () => {
   const { orbitCamera } = await loadCameraControls()
   const initial = normalizeCamera({
     eye: { x: 0, y: 0, z: 2 },
