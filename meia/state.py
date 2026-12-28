@@ -52,10 +52,11 @@ from .style import (
     SizeProfileSettings,
     ViewSettings,
     apply_color_strength,
+    illustrated_color,
     normalize_color_strength,
     validate_atom_selection_settings,
 )
-from .view_state import CameraState
+from .view_state import CameraState, Viewport
 
 if TYPE_CHECKING:
     from .hydrogen_bonds import DisplayHydrogenBond
@@ -107,6 +108,16 @@ class RenderConfig:
     # 新增字段只追加到末尾，保持旧位置参数的含义不变。
     resolved_element_radii_angstrom: Optional[Mapping[str, float]] = None
     atom_default_color_strength: float = 1.0
+    element_colors_3d: Mapping[str, str] = field(default_factory=dict)
+    brightness_3d: float = 0.97
+    depth_fade: float = 0.93
+    show_legend: bool = True
+    viewport: Viewport | None = None
+    fade_exempt_indices: frozenset[int] = frozenset()
+    selected_atom_indices: frozenset[int] = frozenset()
+
+    def protects_color(self, index: int, strength: float) -> bool:
+        return bool(strength < 1 or index in self.atom_color_overrides or index in self.fade_exempt_indices)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -139,6 +150,22 @@ class RenderConfig:
     def effective_bond_stroke_color(self):
         return self.bond_stroke_color or self.stroke_color
 
+    def element_legend(self, symbols, *, three_d=False):
+        """One entry per visible element. Selection edits never redefine its key."""
+        elements = sorted(set(symbols), key=atomic_numbers.__getitem__)
+        colors = self.custom_colors or RECOMMENDED_COLORS
+        entries = []
+        for symbol, radius in zip(elements, self.get_atom_radii(elements)):
+            if three_d:
+                color = self.element_colors_3d.get(symbol, illustrated_color(symbol))
+            elif symbol in colors:
+                color = colors[symbol]
+            else:
+                z = atomic_numbers[symbol]
+                color = to_hex(jmol_colors[z]) if z < len(jmol_colors) else "#999999"
+            entries.append(dict(symbol=symbol, radius=float(radius), color=color))
+        return entries
+
     def get_atom_colors(self, symbols) -> list:
         colors = self.custom_colors or RECOMMENDED_COLORS
         result = []
@@ -150,7 +177,8 @@ class RenderConfig:
             elif sym in colors:
                 base = colors[sym]
             else:
-                base = to_hex(jmol_colors[atomic_numbers[sym]])
+                z = atomic_numbers[sym]
+                base = to_hex(jmol_colors[z]) if z < len(jmol_colors) else "#999999"
             result.append(apply_color_strength(base, strengths[index]))
         return result
 
@@ -224,6 +252,7 @@ class VisualizationState:
     )
 
     surface: SurfaceSettings = field(default_factory=SurfaceSettings)
+    viewport: Viewport | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +271,7 @@ class RenderContext:
     # 新增字段只追加到末尾；为 None 表示不绘制晶轴方向指示。
     lattice_axes: np.ndarray | None = None
     """``cell_periodic.show_axes`` 打开且晶胞非零时的晶格矢量 a、b、c（Å，3×3，每行一个）。"""
+    water_oxygens: tuple[int, ...] = ()
 
 
 def lattice_axes_for(atoms: Atoms, cell_periodic: CellPeriodicSettings) -> np.ndarray | None:
@@ -502,17 +532,20 @@ def reset_visual_modules_from_style(
         view=current.style.view,
         export=current.style.export,
     )
-    return VisualizationState(style=candidate, atom_selection=AtomSelectionSettings())
+    return VisualizationState(style=candidate, atom_selection=AtomSelectionSettings(), viewport=current.viewport)
 
 
 def apply_camera_only(
     state: VisualizationState,
     camera: CameraState,
+    viewport: Viewport | None = None,
 ) -> VisualizationState:
-    """只替换已应用相机，不读取或提交任何其他模块。"""
+    """只替换已应用相机与取景窗口，不读取或提交任何其他模块。"""
     if not isinstance(camera, CameraState):
         raise TypeError("当前视角必须是 CameraState")
-    return replace_view(state, replace(state.style.view, camera=camera))
+    if viewport is not None and not isinstance(viewport, Viewport):
+        raise TypeError("取景窗口必须是 Viewport")
+    return replace(replace_view(state, replace(state.style.view, camera=camera)), viewport=viewport)
 
 
 def apply_portable_style(
@@ -535,7 +568,7 @@ def apply_portable_style(
         state.atom_selection,
         tuple(rule.pair for rule in merged.bonds.pair_rules),
     )
-    return replace(state, style=merged)
+    return replace(state, style=merged, viewport=None)
 
 
 # 具体原子选择操作
@@ -578,8 +611,11 @@ class AtomSelectionOperation:
     bond_visibility: Mapping[tuple[str, str], object | None] = MappingProxyType({})
     visibility_action: str = "unchanged"
     hydrogen_bond_visibility: OverrideVisibility | None = None
+    fade_exempt: bool | None = None
 
     def __post_init__(self) -> None:
+        if self.fade_exempt is not None and not isinstance(self.fade_exempt, bool):
+            raise ValueError("免远景淡化操作只能是布尔值或 None")
         if self.color_action not in {"unchanged", "set", "inherit"}:
             raise ValueError(f"非法颜色操作：{self.color_action!r}")
         if self.color_action == "set":
@@ -635,7 +671,7 @@ def apply_atom_selection_operation(
     operation: AtomSelectionOperation,
     available_pairs: Iterable[tuple[str, str]],
 ) -> AtomSelectionSettings:
-    """以原子方式对选区应用颜色、强度和成键可见性。"""
+    """对选区同时应用颜色、强度、远景淡化和可见性操作。"""
     if not isinstance(operation, AtomSelectionOperation):
         raise TypeError("原子操作必须是 AtomSelectionOperation")
     normalized_pairs = tuple(
@@ -652,6 +688,11 @@ def apply_atom_selection_operation(
     bonds = {
         (item.atom_index, item.pair): item for item in settings.bond_overrides
     }
+    fade_exempt = set(settings.fade_exempt_indices)
+    if operation.fade_exempt is True:
+        fade_exempt.update(settings.selected_atom_indices)
+    elif operation.fade_exempt is False:
+        fade_exempt.difference_update(settings.selected_atom_indices)
     hidden = {item.atom_index: item for item in settings.hidden_atoms}
     hydrogen_bonds = {
         item.atom_index: item for item in settings.hydrogen_bond_overrides
@@ -710,6 +751,7 @@ def apply_atom_selection_operation(
 
     candidate = AtomSelectionSettings(
         selected_atom_indices=settings.selected_atom_indices,
+        fade_exempt_indices=tuple(fade_exempt),
         color_overrides=tuple(colors.values()),
         color_strengths=tuple(strengths.values()),
         bond_overrides=tuple(bonds.values()),

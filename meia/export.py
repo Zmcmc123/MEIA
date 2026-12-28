@@ -5,7 +5,6 @@
 """
 
 import io
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Mapping, Optional
 from xml.etree import ElementTree as ET
@@ -13,6 +12,7 @@ import matplotlib.pyplot as plt
 from matplotlib import rc_context
 
 from .state import RenderConfig
+from .svg_clip import trim_viewport_paths
 from .i18n import LocalizedError
 
 
@@ -42,9 +42,10 @@ def postprocess_meia_svg(
     bond_manifest: Optional[Mapping[str, Mapping]] = None,
     atom_manifest: Optional[Mapping[str, Mapping]] = None,
     hydrogen_bond_manifest: Optional[Mapping[str, Mapping]] = None,
+    *, trim_viewport: bool = False,
 ) -> bytes:
     """合并共价键组，并注释已有的原子与氢键包装器。"""
-    if not bond_manifest and not atom_manifest and not hydrogen_bond_manifest:
+    if not trim_viewport and not bond_manifest and not atom_manifest and not hydrogen_bond_manifest:
         return svg_bytes
 
     try:
@@ -109,8 +110,13 @@ def postprocess_meia_svg(
                     ",".join(str(value) for value in metadata[key]),
                 )
 
-    if not bond_manifest:
+    def serialize():
+        if trim_viewport:
+            trim_viewport_paths(root, SVG_NAMESPACE)
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    if not bond_manifest:
+        return serialize()
 
     role_wrappers: dict[str, dict[str, tuple[ET.Element, ET.Element]]] = {}
     for parent in root.iter():
@@ -194,7 +200,7 @@ def postprocess_meia_svg(
                 rebuilt.append(groups.pop(bond_id))
         parent[:] = rebuilt
 
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return serialize()
 
 
 def _export_figure_unchecked(
@@ -234,25 +240,20 @@ def _export_figure_unchecked(
 
     if format == "svg":
         buf = io.BytesIO()
-        full_layers, svg_layers = getattr(fig, "_meia_svg_surface_layers", ((), ()))
-        with ExitStack() as restore:
-            for layers, visible in ((full_layers, False), (svg_layers, True)):
-                for layer in layers:
-                    restore.callback(layer.set_visible, layer.get_visible())
-                    layer.set_visible(visible)
-            # 固定 hashsalt：否则裁剪路径 id 跨进程随机，同一输入导出的字节不稳定。
-            with rc_context({"svg.hashsalt": SVG_HASH_SALT}):
-                fig.savefig(
-                    buf,
-                    format="svg",
-                    bbox_inches="tight",
-                    transparent=config.transparent,
-                )
+        # 固定 hashsalt：否则裁剪路径 id 跨进程随机，同一输入导出的字节不稳定。
+        with rc_context({"svg.hashsalt": SVG_HASH_SALT}):
+            fig.savefig(
+                buf,
+                format="svg",
+                bbox_inches="tight",
+                transparent=config.transparent,
+            )
         data = postprocess_meia_svg(
             buf.getvalue(),
             getattr(fig, "_meia_bond_manifest", None),
             getattr(fig, "_meia_atom_manifest", None),
             getattr(fig, "_meia_hydrogen_bond_manifest", None),
+            trim_viewport=getattr(fig, "_meia_viewport_rect", None) is not None,
         )
         if filepath:
             Path(filepath).write_bytes(data)

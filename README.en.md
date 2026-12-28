@@ -6,7 +6,7 @@
 
 Xiaomei_974 & codex & GLM 5.4
 
-MEIA is an atomistic-structure visualization application for interactive inspection and publication-oriented 2D illustration. It uses ASE for structure I/O and Streamlit, Plotly, and Matplotlib for interaction, rendering, and export.
+MEIA is an atomistic-structure visualization application for interactive inspection and publication-oriented 2D/3D illustration. It uses ASE for structure I/O and Streamlit, WebGL 2, and Matplotlib for interaction, rendering, and export.
 
 > MEIA is under active development. It does not replace professional atomistic modelling software or guarantee physical correctness.
 
@@ -17,12 +17,23 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 - Read POSCAR/CONTCAR, CIF, XYZ, LAMMPS data, and other formats supported by ASE.
 - Rotate, pan, zoom, and select atoms in 3D, then hide or show certain atoms or chemical bonds.
 - Use covalent- or uniform-radius profiles and configure colours, bonds, hydrogen bonds, the unit cell, and periodic replicas.
-- An a/b/c lattice-direction indicator in the lower-left corner follows the view and is included in the 2D export; turn it off under Unit Cell & Periodicity.
+- Drag to rotate the shaded ball-and-stick model, Shift-drag to pan and scroll to zoom. Apply the view to sync orientation, zoom and pan with the 2D preview and export. Apply the full view to restore automatic framing. Workspace snapshots save the applied viewport.
+- Edit 2D and 3D element colors side by side in the atom settings. Brightness affects 3D only. A single slider controls depth fade in both views. Set it to 0% to turn fading off. Per-atom color overrides and reduced strengths bypass depth fade on the atom and its half-bonds.
+- Confirm a selection in 3D or specify atoms in the sidebar. Choose “Exclude from depth fade” under “Depth fade for selected atoms (2D and 3D)” and click “Apply Atom Operations”. The exclusion covers periodic copies and half-bonds, survives clearing the selection and is saved in workspace snapshots. Re-select the atoms and apply “Remove exclusion” to undo it.
+- The 2D preview uses a white canvas in both themes. Exported images retain the chosen background transparency.
+- The element legend shares a row with the a/b/c lattice indicator. Toggle them separately in the atom and unit cell settings. Red, green and blue indicate a, b and c. For an axis seen end-on, ⊙ means the positive direction points toward the viewer and ⊗ means it points away.
+- Axis letters and element symbols use Arial Bold in 2D and 3D. If Arial is unavailable, the preferred fallbacks are Liberation Sans Bold and DejaVu Sans Bold.
 - Generate large-system 2D previews on demand, with paged atom selection and interaction-only layer simplification.
 - Import and export style presets and workspace snapshots, or batch-render multiple structures.
-- Export SVG, PNG, and PDF; SVG preserves editable groups.
+- Full view fits the structure. Gas–liquid and solid–liquid close-ups use estimated water and substrate heights along c in orthogonal cells. These controls only change framing.
+- Choose PNG, SVG or PDF and apply the export settings. **Download images** saves both views in a ZIP by default, or a single image if only one view is checked. Shortcuts below each view download individual files without changing the sidebar format.
+- 3D uses the live camera and 2D uses the applied camera. PNG and the WebGL image embedded in the 3D PDF use the chosen DPI. The long 3D edge is 8 inches. The 2D SVG and PDF keep vector graphics. In 3D SVG each atom groups its editable vector fill with transparent highlights, shadows and outlines. Bonds and surfaces are separate bitmap layers. Axes and legends remain editable. All bitmap layers use the chosen DPI. Choose PDF or PNG for the closest match to the displayed lighting. Zoomed SVGs remove offscreen geometry and trim paths crossing the viewport.
 
 The gas–liquid interface panel can render a number-density isosurface or interpolate through selected atoms. Both modes support 3D preview and projected figure export.
+
+The 2D and 3D views and all exports share the selected mesh detail. Choose Editable for fewer SVG paths in Illustrator, Fine for more detail or Original for the full mesh.
+
+In the atom selection panel, select elements to extend the current selection or check the replacement option to select just those elements. Apply the atom operations to update the selection. To use these atoms for the interface, choose custom atoms and copy the current 3D selection.
 
 ## Download the project without Git
 

@@ -9,7 +9,7 @@ import numpy as np
 from ase import Atoms
 from ase.data import chemical_symbols
 
-from .interface_surface import build_surface
+from .interface_surface import build_surface, slab_water_indices
 
 from .style import (
     BondModuleSettings,
@@ -99,6 +99,7 @@ class RenderTopology:
     periodic_topology_bonds: tuple[ResolvedBond, ...]
     periodic_display: PeriodicDisplay
     hydrogen_bond_candidates: tuple[HydrogenBondCandidate, ...]
+    water_oxygens: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -196,6 +197,7 @@ def build_render_topology(
         periodic_topology_bonds=periodic_topology_bonds,
         periodic_display=periodic_display,
         hydrogen_bond_candidates=hydrogen_bond_candidates,
+        water_oxygens=slab_water_indices(atoms),
     )
 
 
@@ -240,8 +242,15 @@ def _render_config(
         dpi=state.style.export.dpi,
         rotation=state.style.view.rotation,
         rotation_matrix=camera_to_rotation_matrix(state.style.view.camera),
+        viewport=state.viewport,
         show_unit_cell=cell_periodic.show_unit_cell,
         custom_colors=dict(state.style.atom_cell.element_colors),
+        element_colors_3d=state.style.atom_cell.element_colors_3d,
+        brightness_3d=state.style.atom_cell.brightness_3d,
+        depth_fade=state.style.atom_cell.depth_fade,
+        fade_exempt_indices=frozenset(state.atom_selection.fade_exempt_indices),
+        selected_atom_indices=frozenset(state.atom_selection.selected_atom_indices),
+        show_legend=state.style.atom_cell.show_legend,
         atom_color_strengths=color_strengths,
         atom_default_color_strength=state.atom_selection.default_color_strength,
         atom_color_overrides=atom_color_override_mapping(
@@ -298,6 +307,7 @@ def compose_render_context(
     )
     return RenderContext(
         surface_settings=state.surface,
+        water_oxygens=topology.water_oxygens,
         surface=surface_builder(atoms, state.surface),
         config=_render_config(atoms, state, bonds, cell_periodic),
         bond_settings=bond_settings,

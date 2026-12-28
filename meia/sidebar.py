@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import math
 import re
@@ -29,7 +30,7 @@ from .periodic_display import (CellPeriodicSettings, PeriodicRange, estimate_per
                                normalize_periodic_settings)
 from .style import (LIMITS, AtomCellSettings, AtomSelectionSettings, BondModuleSettings, ExportSettings,
                    HydrogenBondSettings, NumericLimit, RadiusMode, SizeProfileSettings,
-                   apply_size_profile_edits, replace_active_bond_width, resolve_active_bond_width,
+                   illustrated_color, apply_size_profile_edits, replace_active_bond_width, resolve_active_bond_width,
                    resolve_display_radii, validate_atom_selection_settings)
 
 VISUAL_STATE_KEY = "meia_visual_state"
@@ -145,11 +146,11 @@ def _slider(label: str, limit: NumericLimit, applied: float, *, key: str):
     return st.slider(label, minimum, maximum, float(applied), limit.step, key=key)
 
 
-def _number_input(label, limit, applied, *, key, i18n, integer=False, format=None, disabled=False):
+def _number_input(label, limit, applied, *, key, i18n, integer=False, format=None, disabled=False, initial=None):
     """数值输入框：边界来自 LIMITS；清空或非有限时回退到已应用值并提示。"""
-    minimum, maximum = _bounds_including_values(limit, applied, st.session_state.get(key))
+    minimum, maximum = _bounds_including_values(limit, applied, st.session_state.get(key), initial)
     raw = st.number_input(
-        label, min_value=minimum, max_value=maximum, value=applied,
+        label, min_value=minimum, max_value=maximum, value=applied if initial is None else initial,
         step=limit.step if limit is not None else 1,
         format=format, key=key, disabled=disabled,
     )
@@ -250,7 +251,9 @@ def _atom_cell_state_token(
                 getattr(profile, "reference_radius_angstrom", None), overrides)
 
     return (size_profiles.active_mode.value, items(size_profiles.covalent), items(size_profiles.uniform),
-            settings.outline_width, tuple(sorted(settings.element_colors.items())))
+            settings.outline_width, tuple(sorted(settings.element_colors.items())),
+            tuple(sorted(settings.element_colors_3d.items())), settings.brightness_3d,
+            settings.depth_fade, settings.show_legend)
 
 
 def _synchronize_atom_cell_drafts(
@@ -301,7 +304,7 @@ def render_atom_cell_form(
         return dict(zip(elements, resolve_display_radii(draft, elements)))
 
     with _Form("meia_atom_cell_form", "atom.apply", i18n, error_key="atom.apply_failed",
-               extra={"restore": "atom.restore_colors"}) as form:
+               extra={"restore": "atom.restore_colors", "restore_3d": "atom.restore_3d"}) as form:
         global_scale = _slider(
             i18n.text("atom.global_radius_scale"), LIMITS.GLOBAL_SCALE, profile.global_scale,
             key=f"meia_atom_cell_{prefix}_global_scale",
@@ -336,11 +339,34 @@ def render_atom_cell_form(
             i18n.text("atom.outline_width"), LIMITS.OUTLINE_WIDTH, current.outline_width,
             key="meia_atom_cell_outline_width",
         )
-        selected_colors = {
-            symbol: _color(i18n.text("atom.element_color", symbol=symbol), f"meia_atom_cell_color_{symbol}",
-                           current.element_colors[symbol])
-            for symbol in elements
-        }
+        show_legend = _checkbox(i18n.text("atom.legend"), "meia_atom_cell_legend", current.show_legend)
+        def percent(label, limits, value, key):
+            return st.slider(i18n.text(label), limits.minimum, limits.maximum, round(value * 100),
+                             limits.step, format="%d%%", key=key)
+
+        brightness = percent("atom.brightness", LIMITS.BRIGHTNESS_3D_PERCENT,
+                             current.brightness_3d, "meia_atom_cell_brightness")
+        fade = percent("atom.fade", LIMITS.DEPTH_FADE_PERCENT, current.depth_fade, "meia_atom_cell_fade")
+        st.caption(i18n.text("atom.fade_help"))
+        selected_colors = {}
+        colors_3d = dict(current.element_colors_3d)
+        for symbol in elements:
+            left, right = st.columns(2)
+            with left:
+                selected_colors[symbol] = _color(
+                    i18n.text("atom.element_color", symbol=symbol),
+                    f"meia_atom_cell_color_{symbol}", current.element_colors[symbol])
+            with right:
+                base = illustrated_color(symbol)
+                color = _color(i18n.text("atom.element_color_3d", symbol=symbol),
+                               f"meia_atom_cell_3d_color_{symbol}", colors_3d.get(symbol, base))
+                if color.upper() == base:
+                    colors_3d.pop(symbol, None)
+                else:
+                    colors_3d[symbol] = color
+
+    if "restore_3d" in form.clicked:
+        return AtomFormSubmission(replace(current, element_colors_3d={}, brightness_3d=.97), size_profiles)
 
     if "restore" in form.clicked:
         return AtomFormSubmission(
@@ -352,7 +378,9 @@ def render_atom_cell_form(
         colors = dict(current.element_colors)
         colors.update(selected_colors)
         return AtomFormSubmission(
-            atom_cell=replace(current, outline_width=outline_width, element_colors=colors),
+            atom_cell=replace(current, outline_width=outline_width, element_colors=colors,
+                              element_colors_3d=colors_3d, brightness_3d=brightness / 100,
+                              depth_fade=fade / 100, show_legend=show_legend),
             size_profiles=apply_size_profile_edits(
                 size_profiles, mode=draft_mode, global_scale=global_scale,
                 uniform_reference_radius_angstrom=uniform_reference,
@@ -386,6 +414,7 @@ def render_cell_periodic_form(
             current.unwrap_bonded_groups,
         )
         show_axes = _checkbox(i18n.text("periodic.show_axes"), "meia_cell_periodic_show_axes", current.show_axes)
+        st.caption(i18n.text("periodic.axes_key"))
         ranges: dict[str, tuple[int, int]] = {}
         axes = (("a", current.a), ("b", current.b), ("c", current.c))
         for axis_index, (axis, axis_range) in enumerate(axes):
@@ -435,21 +464,24 @@ def render_cell_periodic_form(
 def render_export_form(
     current: ExportSettings,
     i18n: I18n | None = None,
+    *,
+    initial: ExportSettings | None = None,
 ) -> ExportSettings | None:
     """缓冲导出格式、DPI 和背景，仅在提交后返回。"""
     i18n = _resolved_i18n(i18n)
+    initial = initial or current
     formats = ["SVG", "PNG", "PDF"]
     with _Form("meia_export_form", "export.apply", i18n, error_key="export.apply_failed") as form:
         export_format = _choice(
             i18n.text("export.format"), formats, "meia_export_form_format",
-            index=formats.index(current.format.upper()),
+            index=formats.index(initial.format.upper()),
         )
         dpi = _number_input(
             i18n.text("export.png_dpi"), LIMITS.EXPORT_DPI, int(current.dpi),
-            key="meia_export_form_dpi", i18n=i18n, integer=True,
+            key="meia_export_form_dpi", i18n=i18n, integer=True, initial=initial.dpi,
         )
         transparent = _checkbox(
-            i18n.text("export.transparent"), "meia_export_form_transparent", current.transparent
+            i18n.text("export.transparent"), "meia_export_form_transparent", initial.transparent
         )
     return form.result(lambda: ExportSettings(export_format.lower(), int(dpi), transparent))
 
@@ -603,7 +635,8 @@ def render_atom_selection_form(
     i18n = _resolved_i18n(i18n)
     symbols = atoms.get_chemical_symbols()
     atom_indices = list(range(len(atoms)))
-    elements = sorted(set(symbols), key=lambda symbol: atomic_numbers[symbol])
+    counts = Counter(symbols)
+    elements = sorted(counts, key=atomic_numbers.__getitem__)
     pairs = tuple(sorted(set(available_pairs)))
     hidden = {item.atom_index for item in current.hidden_atoms}
     raw_revision = st.session_state.get(ATOM_SELECTION_DRAFT_REVISION_KEY, 0)
@@ -649,8 +682,12 @@ def render_atom_selection_form(
             placeholder=i18n.text("selection.by_index_placeholder"), key=dk("meia_atom_selection_range"),
         )
         selected_elements = st.multiselect(
-            i18n.text("selection.by_element"), elements, key=dk("meia_atom_selection_elements")
+            i18n.text("selection.by_element"), elements, key=dk("meia_atom_selection_elements"),
+            format_func=lambda symbol: f"{symbol} ({counts[symbol]})",
+            help=i18n.text("selection.elements_help"),
         )
+        only_elements = _checkbox(
+            i18n.text("selection.only_elements"), dk("meia_atom_selection_only_elements"))
         invert_final = _checkbox(i18n.text("selection.invert"), dk("meia_atom_selection_invert"))
         clear_selection = _checkbox(i18n.text("selection.clear"), dk("meia_atom_selection_clear"))
 
@@ -669,6 +706,17 @@ def render_atom_selection_form(
             i18n.text("selection.target_strength"), 0, 100, 30, 5, format="%d%%",
             key=dk("meia_atom_selection_strength"),
         )
+        fade_choice = _choice(
+            i18n.text("selection.fade"), ("unchanged", "exempt", "restore"),
+            dk("meia_atom_selection_fade"), _option_text(i18n, "selection.fade"),
+        )
+        st.caption(i18n.text("selection.fade.help"))
+        if current.fade_exempt_indices:
+            summary = ", ".join(atom_label(index) for index in current.fade_exempt_indices[:12])
+            st.caption(i18n.text(
+                "selection.fade.summary", count=len(current.fade_exempt_indices),
+                atoms=summary + (" …" if len(current.fade_exempt_indices) > 12 else ""),
+            ))
         change_visibility = _checkbox(
             i18n.text("selection.change_visibility"), dk("meia_atom_selection_change_visibility"))
         visibility_choice = _choice(
@@ -687,24 +735,34 @@ def render_atom_selection_form(
             for pair in pairs
         }
 
-    def candidate() -> AtomSelectionSettings:
-        if active_page is None:
-            final = set(searchable)
-        else:
-            final = set(apply_page_selection(
-                current.selected_atom_indices, page_selected, page_action,
-                allowed_indices=active_page.indices,
-            ))
-        final.update(parse_atom_index_expression(index_expression, len(atoms)))
-        final.update(index for index, symbol in enumerate(symbols) if symbol in set(selected_elements))
-        if invert_final:
-            final = set(atom_indices) - final
+    def selected_indices() -> set[int]:
         if clear_selection:
-            final = set()
+            return set()
+        chosen = set()
+        if only_elements:
+            if not selected_elements:
+                raise LocalizedError("No elements selected", message_key="selection.elements_required")
+        else:
+            if active_page is None:
+                chosen.update(searchable)
+            else:
+                chosen.update(apply_page_selection(
+                    current.selected_atom_indices, page_selected, page_action,
+                    allowed_indices=active_page.indices,
+                ))
+            chosen.update(parse_atom_index_expression(index_expression, len(atoms)))
+        if selected_elements:
+            selected_symbols = set(selected_elements)
+            chosen.update(i for i, symbol in enumerate(symbols) if symbol in selected_symbols)
+        return set(atom_indices) - chosen if invert_final else chosen
+
+    def candidate() -> AtomSelectionSettings:
+        final = selected_indices()
         operation = AtomSelectionOperation(
             color_action=color_choice if change_color else "unchanged",
             color=color if change_color and color_choice == "set" else None,
             strength=strength_percent / 100.0 if change_strength else None,
+            fade_exempt={"unchanged": None, "exempt": True, "restore": False}[fade_choice],
             visibility_action=visibility_choice if change_visibility else "unchanged",
             hydrogen_bond_visibility=PAIR_VISIBILITY_VALUES[hydrogen_bond_choice],
             bond_visibility={pair: PAIR_VISIBILITY_VALUES[label] for pair, label in pair_choices.items()},
@@ -738,8 +796,7 @@ def parse_indices(text, count):
 def session_surface(active, settings):
     if not (settings.enabled or settings.mark):
         return None
-    # 每个会话只缓存一组几何（结构 + 形状参数）；相机、外观、透明度、标记与 SVG
-    # 细节都不改变几何。SVG 抽稀网格按细节级别惰性缓存，切换级别不重算密度或拟合。
+    # 每个会话仅缓存当前结构和形状参数下已使用的精度。相机、透明度和标记共用网格。
     geometry = replace(settings, enabled=True, mark=False, opacity=1.0, svg_detail="editable")
     key = (active.structure_id, geometry)
     cached = st.session_state.get(SURFACE_CACHE_KEY)

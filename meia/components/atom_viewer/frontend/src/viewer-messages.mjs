@@ -1,4 +1,12 @@
 const REQUIRED_VIEWER_MESSAGE_KEYS = Object.freeze([
+  "preset.full",
+  "preset.gas",
+  "preset.solid",
+  "preset.unavailable",
+  "download",
+  "download.svg_hint",
+  "error.webgl",
+  "error.export",
   "camera.apply",
   "camera.applied",
   "camera.waiting",

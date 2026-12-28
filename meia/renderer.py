@@ -23,14 +23,14 @@ Z-order 策略（v8）：
 """
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, List, Optional, Sequence
+from typing import TYPE_CHECKING, List, Literal, Optional, Sequence
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.patches import Circle, Polygon, Ellipse
 from matplotlib.lines import Line2D
 from matplotlib.collections import PolyCollection
@@ -40,6 +40,8 @@ from matplotlib.textpath import TextPath
 from matplotlib.transforms import Affine2D, Bbox
 
 from ase import Atoms
+
+from .depth_fade import SURFACE_RANGE
 
 from .projection import ProjectionResult, project_periodic_display
 from .geometry import BondGeometry, compute_bond_geometries
@@ -51,29 +53,27 @@ if TYPE_CHECKING:
 
 _DEPTH_SCALE = 100000
 
+# 图中晶轴与元素标签共用正体 Arial Bold。仅在运行环境缺字库时按顺序回退。
+_FIGURE_FONT = FontProperties(
+    family=next((name for name in ("Arial", "Liberation Sans") if name in fontManager.get_font_names()),
+                "DejaVu Sans"),
+    style="normal", weight="bold", size=9,
+)
+
 # ── 晶轴方向指示（与 3D 叠加层共用同一套定义）──────────────────────
-# 方向：d = v @ R（与原子坐标同一旋转），屏幕方向取 (d_x, d_y) 归一化，
-# x 向右、y 向上；三个箭头等长，共用原点；某轴几乎沿视线方向时改画
-# “指向观察者”的圆圈点标记。全部尺寸以 pt 计，与 |v| 和缩放无关。
 LATTICE_AXES_GID = "meia-lattice-axes"
 LATTICE_AXIS_LABELS = ("a", "b", "c")
 AXIS_END_ON_RATIO = 0.12
 """投影长度低于旋转后三维长度的该比例时，视为沿视线方向。"""
-LATTICE_ARROW_LENGTH_PT = 16.0
+LATTICE_ARROW_LENGTH_PT = 15.0
 LATTICE_RESERVE_PT = 54.0
 """导出时围绕指示原点预留的方形边长；窄带高度 = 边长 + 间隙。"""
 LATTICE_EXPORT_GAP_PT = 2.0
 """预留方形与结构内容之间的最小间隙。"""
 LATTICE_PREVIEW_MARGIN_PT = 8.0
 """预览画布中指示方形与画布左下角的边距。"""
-_LATTICE_LABEL_PT = 8.0
-_LATTICE_LABEL_GAP_PT = 2.0
-_LATTICE_SHAFT_HALF_WIDTH_PT = 0.45
-_LATTICE_HEAD_LENGTH_PT = 4.0
-_LATTICE_HEAD_HALF_WIDTH_PT = 1.5
-_LATTICE_ORIGIN_RADIUS_PT = 0.9
-_LATTICE_END_ON_RADII_PT = (2.6, 1.9, 0.6)  # 圆圈外径、内径、圆点半径
-_LATTICE_END_ON_LABEL_DEGREES = (45.0, 135.0, -45.0)  # 退化轴标签的斜向位置
+# 与前端 annotations.mjs 的 a、b、c 对应，依次为填色和深色描边／标签。
+_AXIS_COLORS = (("#E88678", "#A63D39"), ("#60B79E", "#186D5C"), ("#75A6E3", "#305E9E"))
 
 
 @dataclass(frozen=True)
@@ -87,105 +87,101 @@ class LatticeAxesOverlay:
     """导出布局下的指示原点：结构左下角下方的预留方形中心。"""
 
 
+AxisDirection = tuple[float, float] | Literal["toward", "away"] | None
+
+
 def lattice_axis_directions(
     lattice_axes: np.ndarray, rotation_matrix: np.ndarray
-) -> list[tuple[float, float] | None]:
-    """晶格矢量 a、b、c 在屏幕上的单位方向；几乎沿视线方向的轴返回 ``None``。"""
-    rotated = np.asarray(lattice_axes, dtype=float) @ np.asarray(
-        rotation_matrix, dtype=float
-    )
-    directions: list[tuple[float, float] | None] = []
+) -> list[AxisDirection]:
+    """和原子共用行向量投影。沿视线的正轴保留朝向，深度为正时指向观察者。"""
+    rotated = np.asarray(lattice_axes, dtype=float) @ np.asarray(rotation_matrix, dtype=float)
+    directions: list[AxisDirection] = []
     for dx, dy, dz in rotated:
-        length_3d = float(np.sqrt(dx * dx + dy * dy + dz * dz))
-        length_2d = float(np.hypot(dx, dy))
-        if length_3d > 0 and length_2d >= AXIS_END_ON_RATIO * length_3d:
-            directions.append((dx / length_2d, dy / length_2d))
+        length = np.hypot(dx, dy)
+        if length == 0 and dz == 0:
+            directions.append(None)  # 部分晶胞没有定义的晶轴无朝向
+        elif length < AXIS_END_ON_RATIO * np.hypot(length, dz):
+            directions.append("toward" if dz > 0 else "away")
         else:
-            directions.append(None)
+            directions.append((dx / length, dy / length))
     return directions
 
 
-def _glyph_path(label: str) -> Path:
-    """斜体字母轮廓，以墨迹包围盒中心为原点（pt）。"""
-    path = TextPath(
-        (0, 0), label, size=_LATTICE_LABEL_PT, prop=FontProperties(style="italic")
-    )
-    center = path.get_extents().get_points().mean(axis=0)
-    return Path(path.vertices - center, path.codes)
+def _glyph_path(label: str, center: np.ndarray) -> Path:
+    glyph = TextPath((0, 0), label, prop=_FIGURE_FONT)
+    return Path(glyph.vertices - glyph.get_extents().get_points().mean(axis=0) + center, glyph.codes)
 
 
-def _label_center(
-    unit: tuple[float, float], reach: float, glyph: Path
-) -> tuple[float, float]:
-    """箭头尖端（或标记外缘）之外、沿方向留出间隙的标签中心。"""
+def _arrow_path(unit: np.ndarray, inset: float) -> Path:
+    """实色箭杆和箭头连成单一路径，内外两层形成与球棍一致的细描边。"""
+    tip = LATTICE_ARROW_LENGTH_PT - 2 * inset
+    base = LATTICE_ARROW_LENGTH_PT - 5 + inset
+    shaft, wing = 1.25 - inset, 3.05 - 1.7 * inset
+    points = [(0, shaft), (base, shaft), (base, wing), (tip, 0),
+              (base, -wing), (base, -shaft), (0, -shaft), (0, shaft)]
     ux, uy = unit
-    width, height = glyph.get_extents().size
-    support = abs(ux) * width / 2 + abs(uy) * height / 2
-    distance = reach + _LATTICE_LABEL_GAP_PT + support
-    return ux * distance, uy * distance
+    return Path(np.asarray(points) @ [[ux, uy], [-uy, ux]], closed=True)
 
 
-def _arrow_path(unit: tuple[float, float]) -> Path:
-    """从原点指向 ``unit`` 的等长箭头：细长矩形箭杆 + 三角箭头。"""
-    ux, uy = unit
-    nx, ny = -uy, ux
-    base = (LATTICE_ARROW_LENGTH_PT - _LATTICE_HEAD_LENGTH_PT) * np.array([ux, uy])
-    tip = LATTICE_ARROW_LENGTH_PT * np.array([ux, uy])
-    normal = np.array([nx, ny])
-    shaft = _LATTICE_SHAFT_HALF_WIDTH_PT * normal
-    head = _LATTICE_HEAD_HALF_WIDTH_PT * normal
-    vertices = np.array(
-        [shaft, base + shaft, base - shaft, -shaft, base + head, tip, base - head]
-    )
-    codes = np.array(
-        [Path.MOVETO, Path.LINETO, Path.LINETO, Path.CLOSEPOLY,
-         Path.MOVETO, Path.LINETO, Path.CLOSEPOLY]
-    )
-    return Path(vertices, codes)
+def _cross_path(center: np.ndarray) -> Path:
+    # 两条对角线合成实心叉，SVG 中只占一个可编辑路径。
+    arm = np.array([[-2.75, -.65], [2.75, -.65], [2.75, .65], [-2.75, .65], [-2.75, -.65]])
+    return Path.make_compound_path(*(
+        Path(Affine2D().rotate_deg(angle).transform(arm) + center, closed=True) for angle in (45, -45)
+    ))
 
 
-def _ring_path(outer: float, inner: float, segments: int = 36) -> Path:
-    """nonzero 填充的圆环：外圈逆时针、内圈顺时针。"""
-    angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
-    unit = np.column_stack([np.cos(angles), np.sin(angles)])
-    vertices = np.vstack(
-        [outer * unit, [0.0, 0.0], inner * unit[::-1], [0.0, 0.0]]
-    )
-    codes = np.array(
-        [Path.MOVETO]
-        + [Path.LINETO] * (segments - 1)
-        + [Path.CLOSEPOLY]
-        + [Path.MOVETO]
-        + [Path.LINETO] * (segments - 1)
-        + [Path.CLOSEPOLY]
-    )
-    return Path(vertices, codes)
+def _normal_label_units(arrows: dict[int, np.ndarray], count: int):
+    """标签放在两个可见箭头之间更宽的空隙中。斜晶胞的多个端视标记分开绘制。"""
+    if not count:
+        return
+    ux, uy = next(iter(arrows.values()), (1, 0))
+    bisector = -sum(arrows.values(), start=np.zeros(2))
+    if count == 1 and np.linalg.norm(bisector) > 1e-8:
+        yield bisector / np.linalg.norm(bisector)
+        return
+    for slot in range(count):
+        angle = np.arctan2(uy, ux) + np.pi / 2 + slot * 2 * np.pi / count
+        yield np.array([np.cos(angle), np.sin(angle)])
 
 
-def _append_label(
-    paths: list[Path], index: int, unit: tuple[float, float], reach: float
-) -> None:
-    glyph = _glyph_path(LATTICE_AXIS_LABELS[index])
-    center = _label_center(unit, reach, glyph)
-    paths.append(Path(glyph.vertices + center, glyph.codes))
+def _arrow_label_center(index, arrows):
+    unit = arrows[index]
+    tangent = np.array([-unit[1], unit[0]])
+    center = 20.5 * unit
+    # 两个轴几乎投影到同一方向时，只错开字母，保留箭头的真实方向。
+    for other_index, other in arrows.items():
+        if other_index == index or unit @ other <= 0:
+            continue
+        separation = other @ tangent
+        side = np.sign(separation) if abs(separation) > 1e-8 else np.sign(other_index - index)
+        center -= tangent * side * max(0, 4.5 - 10.25 * abs(separation))
+    return center
 
 
-def lattice_axes_paths(directions: Sequence[tuple[float, float] | None]) -> list[Path]:
-    """按屏幕方向生成指示的全部图元（相对原点，pt）：箭头、标记与斜体标签。"""
-    paths: list[Path] = []
-    end_on = [index for index, unit in enumerate(directions) if unit is None]
-    if end_on:
-        paths.append(_ring_path(*_LATTICE_END_ON_RADII_PT[:2]))
-        paths.append(Path.circle((0, 0), _LATTICE_END_ON_RADII_PT[2]))
-    else:
-        paths.append(Path.circle((0, 0), _LATTICE_ORIGIN_RADIUS_PT))
-    for slot, index in enumerate(end_on):
-        angle = np.deg2rad(_LATTICE_END_ON_LABEL_DEGREES[slot % 3])
-        _append_label(paths, index, (float(np.cos(angle)), float(np.sin(angle))), _LATTICE_END_ON_RADII_PT[0])
-    for index, unit in enumerate(directions):
-        if unit is not None:
-            paths.append(_arrow_path(unit))
-            _append_label(paths, index, unit, LATTICE_ARROW_LENGTH_PT)
+def lattice_axes_paths(directions: Sequence[AxisDirection]) -> list[tuple[Path, str]]:
+    """按绘制顺序给出相对原点的矢量图元和填色。全部尺寸以 pt 计。"""
+    paths = []
+    arrows = {i: np.asarray(d) for i, d in enumerate(directions) if isinstance(d, tuple)}
+    end_on = [i for i, d in enumerate(directions) if isinstance(d, str)]
+    labels = {}
+    for i, unit in arrows.items():
+        fill, ink = _AXIS_COLORS[i]
+        paths.extend([(_arrow_path(unit, 0), ink), (_arrow_path(unit, .46), fill)])
+        labels[i] = _arrow_label_center(i, arrows)
+
+    if not end_on:
+        paths.extend([(Path.circle((0, 0), 2.9), "#344154"),
+                      (Path.circle((0, 0), 2.35), "#A7B8CB"),
+                      (Path.circle((-.8, .85), .8), "#FFFFFF")])
+    for i, unit in zip(end_on, _normal_label_units(arrows, len(end_on))):
+        ink = _AXIS_COLORS[i][1]
+        center = (6.2 if len(end_on) > 1 else 0) * unit
+        mark = Path.circle(center, 1.78) if directions[i] == "toward" else _cross_path(center)
+        paths.extend([(Path.circle(center, 5), ink), (Path.circle(center, 3.85), "#FFFFFF"), (mark, ink)])
+        labels[i] = center + 10.5 * unit
+    for i, center in labels.items():
+        paths.append((_glyph_path(LATTICE_AXIS_LABELS[i], center), _AXIS_COLORS[i][1]))
     return paths
 
 
@@ -197,18 +193,80 @@ class _LatticeAxesArtist(PathCollection):
         return Bbox.union([path.get_extents(transform) for path in self.get_paths()])
 
 
-def place_lattice_axes(fig: plt.Figure, layout: str) -> None:
-    """放置晶轴指示：``"export"`` 用结构下方的预留方形，``"preview"`` 用画布左下角。"""
-    overlay: LatticeAxesOverlay | None = getattr(fig, "_meia_lattice_axes", None)
-    if overlay is None:
+def _draw_element_legend(fig, entries, has_axes):
+    """A single editable legend group next to the lattice triad, outside the plot."""
+    if not entries:
         return
-    if layout == "export":
-        origin = overlay.export_origin
-    elif layout == "preview":
-        margin = (LATTICE_PREVIEW_MARGIN_PT + LATTICE_RESERVE_PT / 2) / 72.0
-        origin = (margin, margin)
+    ax = fig.axes[0]
+    ax.apply_aspect()
+    content = ax.get_tightbbox().transformed(fig.dpi_scale_trans.inverted())
+    largest = max(item["radius"] for item in entries)
+    columns = min(11, len(entries))
+    rows = (len(entries) + columns - 1) // columns
+    handles = [
+        Line2D([], [], linestyle="none", marker="o", markeredgewidth=.45,
+               markerfacecolor=e["color"], markeredgecolor="#333942",
+               markersize=13 * e["radius"] / largest, label=e["symbol"])
+        for e in entries
+    ]
+    legend = fig.legend(handles=handles, loc="center left", frameon=False, ncol=columns,
+                        prop=_FIGURE_FONT, columnspacing=1, handletextpad=.4, handlelength=1.5,
+                        borderpad=0, borderaxespad=0, labelspacing=.85)
+    legend.set_gid("meia-element-legend")
+    reserve = LATTICE_RESERVE_PT + 5 if has_axes else 0
+    legend_width = legend.get_window_extent().width * 72 / fig.dpi
+    # A tall slab can be narrower than the legend. Center the expanded footer.
+    extra = max(0, reserve + legend_width - content.width * 72) / 2
+    fig._meia_legend = (legend, content, has_axes, rows, extra, ax.get_position(original=True).frozen())
+    place_lattice_axes(fig, "export")
+
+
+def place_lattice_axes(fig: plt.Figure, layout: str) -> None:
+    """全景预览沿用左下角布局，特写预览和导出的图例行紧随实际取景框。"""
+    overlay: LatticeAxesOverlay | None = getattr(fig, "_meia_lattice_axes", None)
+    legend_info = getattr(fig, "_meia_legend", None)
+    if not legend_info and overlay is None:
+        return
+    w, h = fig.get_size_inches() * 72
+    margin = LATTICE_PREVIEW_MARGIN_PT
+    extra = rows = 0
+    viewport_rect = getattr(fig, "_meia_viewport_rect", None)
+    if legend_info:
+        legend, content, has_axes, rows, extra, original = legend_info
+    band = max(18 * rows, LATTICE_RESERVE_PT if overlay is not None else 0)
+    if layout == "preview":
+        x, y = margin, margin + band / 2
+        if viewport_rect is not None:
+            # Equal aspect can leave a wide band below a landscape viewport.
+            # Center the viewport and its key together, using the actual axes
+            # after Matplotlib has fitted the data into the available space.
+            ax = fig.axes[0]
+            bottom = (margin + band + LATTICE_EXPORT_GAP_PT) / h
+            ax.set_position(Bbox.from_extents(
+                viewport_rect.x0, bottom, viewport_rect.x1, 1 - margin / h))
+            y = ax.get_position().y0 * h - LATTICE_EXPORT_GAP_PT - band / 2
+        elif legend_info:
+            bottom = max(original.y0, (margin + band + 4) / h)
+            if bottom < original.y1:
+                fig.axes[0].set_position(Bbox.from_extents(original.x0, bottom, original.x1, original.y1))
+        origin = ((margin + LATTICE_RESERVE_PT / 2) / 72, y / 72)
+    elif layout == "export":
+        if viewport_rect is not None:
+            fig.axes[0].set_position(viewport_rect)
+        elif legend_info:
+            fig.axes[0].set_position(original)
+        if legend_info:
+            x, y = 72 * content.x0 - extra, 72 * content.y0 - LATTICE_EXPORT_GAP_PT - band / 2
+        if overlay is not None:
+            origin = (overlay.export_origin[0] - extra / 72, overlay.export_origin[1])
     else:
         raise ValueError(f"unknown lattice-axes layout: {layout!r}")
+    if legend_info:
+        if has_axes:
+            x += LATTICE_RESERVE_PT + 5
+        legend.set_bbox_to_anchor((x / w, y / h), transform=fig.transFigure)
+    if overlay is None:
+        return
     width, height = fig.get_size_inches()
     # 经 fig.transFigure 定位：紧凑裁剪只平移 transFigure，指示因此与结构同步移动。
     overlay.artist.set_transform(
@@ -225,16 +283,16 @@ def _draw_lattice_axes(
     ax: Axes,
     lattice_axes: np.ndarray,
     rotation_matrix: np.ndarray,
-    stroke_color: str,
 ) -> None:
     """在结构内容左下方预留方形中绘制晶轴指示；一个集合对应 SVG 的一个可编辑分组。"""
     ax.apply_aspect()
     content = ax.get_tightbbox().transformed(fig.dpi_scale_trans.inverted())
     half = LATTICE_RESERVE_PT / 72.0 / 2
     gap = LATTICE_EXPORT_GAP_PT / 72.0
+    paths, colors = zip(*lattice_axes_paths(lattice_axis_directions(lattice_axes, rotation_matrix)))
     artist = _LatticeAxesArtist(
-        lattice_axes_paths(lattice_axis_directions(lattice_axes, rotation_matrix)),
-        facecolors=stroke_color,
+        paths,
+        facecolors=colors,
         edgecolors="none",
         linewidths=0,
     )
@@ -301,8 +359,23 @@ def render(
     ax.set_aspect("equal")
     ax.set_axis_off()
 
+    rows = range(proj.natoms)
+    if config.viewport is not None:
+        # Keep complete editable groups for intersecting objects. Clip only at
+        # the viewport edge, without removing an offscreen endpoint needed by a bond.
+        def intersects(a, b, pad=0.):
+            return (max(a[0], b[0]) >= -pad and min(a[0], b[0]) <= proj.width + pad
+                    and max(a[1], b[1]) >= -pad and min(a[1], b[1]) <= proj.height + pad)
+
+        rows = [i for i, p in enumerate(proj.positions_2d) if intersects(p, p, 1.12 * proj.radii_2d[i])]
+        bond_geoms = [g for g in bond_geoms if intersects(
+            g.pos_a, g.pos_b, max(g.ellipse_a_width, g.ellipse_b_width) / 2)]
+        hydrogen_bond_geoms = [g for g in hydrogen_bond_geoms if intersects(g.start, g.end)]
+        ax.set_position([.05, .10, .9, .86])
+        fig._meia_viewport_rect = ax.get_position(original=True).frozen()
+
     items = []
-    for i in range(proj.natoms):
+    for i in rows:
         z = proj.depths[i] * _DEPTH_SCALE + 4
         items.append((z, "atom", i))
     for k, geom in enumerate(bond_geoms):
@@ -314,16 +387,11 @@ def render(
     if surface is not None:
         if surface_settings.enabled and len(surface.faces):
             depths = [z for z, _, _ in items]
-            layers = _draw_surface(ax, proj, surface, surface_settings.opacity, depths)
-            if surface.svg_mesh is not None:
-                svg_layers = _draw_surface(ax, proj, surface.svg_mesh, surface_settings.opacity, depths)
-                for layer in svg_layers:
-                    layer.set_visible(False)
-                fig._meia_svg_surface_layers = (layers, svg_layers)
+            _draw_surface(ax, proj, surface, surface_settings.opacity, depths)
         if surface_settings.mark:
             members = set(surface.indices)
-            for i, source in enumerate(proj.source_atom_indices):
-                if source in members:
+            for i in rows:
+                if proj.source_atom_indices[i] in members:
                     ring = Circle(proj.positions_2d[i], 1.12 * proj.radii_2d[i], fill=False,
                                   edgecolor="#B26917", linewidth=1.2,
                                   zorder=proj.depths[i] * _DEPTH_SCALE + 5)
@@ -347,7 +415,7 @@ def render(
     }
     fig._meia_atom_manifest = {
         _atom_instance_id(proj, index): _atom_metadata(proj, index)
-        for index in range(proj.natoms)
+        for index in rows
     }
     fig._meia_hydrogen_bond_manifest = {
         geom.hydrogen_bond.instance_id: _hydrogen_bond_metadata(geom)
@@ -355,27 +423,43 @@ def render(
     }
     ax.set_xlim(0, proj.width)
     ax.set_ylim(0, proj.height)
+    if config.viewport is not None:
+        # All structure layers share one clipping rectangle. Figure-level
+        # annotations are added later, outside the clipped data area.
+        for artist in (*ax.patches, *ax.lines, *ax.collections):
+            artist.set_clip_path(ax.patch)
+            artist.set_clip_on(True)
     return fig
 
 
 def _draw_surface(ax, proj, surface, opacity, layer_depths):
     vertices = surface.vertices @ proj.rotation_matrix * proj.scale - proj.offset
     triangles = vertices[surface.faces]
-    depth = triangles[:, :, 2].mean(axis=1) * _DEPTH_SCALE
+    xy = triangles[:, :, :2]
+    visible = ((xy.max(axis=1) >= 0) & (xy.min(axis=1) <= [proj.width, proj.height])).all(axis=1)
+    if not visible.any():
+        return
+    triangles = triangles[visible]
+    colors = surface.colors[visible]
+    z = triangles[:, :, 2].mean(axis=1)
+    if proj.depth_fade is not None and proj.depth_fade.amount:
+        # One color per editable triangle, sampled at its centroid.
+        fog = proj.depth_fade.fog(z / proj.scale, SURFACE_RANGE)
+        colors = colors + (np.array([.99, .99, 1.]) - colors) * (.49 * fog[:, None])
+        colors = np.column_stack((colors, opacity * (1 - .32 * fog)))
+        opacity = None
+    depth = z * _DEPTH_SCALE
     order = np.argsort(depth, kind="stable")
     # Keep faces with no intervening atom or bond in one editable SVG group.
     layers = np.searchsorted(layer_depths, depth[order])
     cuts = np.flatnonzero(np.diff(layers)) + 1
-    collections = []
     for group, indices in enumerate(np.split(order, cuts)):
         collection = PolyCollection(
-            triangles[indices, :, :2], facecolors=surface.colors[indices], edgecolors="none",
+            triangles[indices, :, :2], facecolors=colors[indices], edgecolors="none",
             alpha=opacity, antialiaseds=False, zorder=float(depth[indices[0]]),
         )
         collection.set_gid(f"meia-interface-surface-{group}")
         ax.add_collection(collection)
-        collections.append(collection)
-    return collections
 
 
 def _draw_atom(ax, proj, i, config, zorder):
@@ -662,6 +746,9 @@ def render_2d(
             fig.axes[0],
             render_context.lattice_axes,
             proj.rotation_matrix,
-            effective_config.stroke_color,
         )
+    if effective_config.show_legend:
+        symbols = atoms.get_chemical_symbols()
+        entries = effective_config.element_legend(symbols[i] for i in proj.source_atom_indices)
+        _draw_element_legend(fig, entries, render_context.lattice_axes is not None)
     return fig

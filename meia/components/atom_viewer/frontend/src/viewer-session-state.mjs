@@ -1,10 +1,9 @@
 import { normalizeCamera } from "./camera-state.mjs"
 import { normalizeAngleStep } from "./camera-controls.mjs"
 import { normalizeAtomIndices } from "./selection-state.mjs"
-import { normalizeAspectRatio } from "./viewport-zoom.mjs"
 
 
-const STORAGE_KEY = "meia.viewer.session.v1"
+const STORAGE_KEY = "meia.viewer.session.v2"
 
 
 function normalizeIdentity(value, name) {
@@ -15,14 +14,27 @@ function normalizeIdentity(value, name) {
 }
 
 
+function normalizeCrop(crop) {
+  const vector = (p, size) => Array.isArray(p) && p.length === size && p.every(Number.isFinite)
+  const positive = x => Number.isFinite(x) && x > 0
+  if (!positive(crop?.zoom) || !vector(crop.pan, 2) ||
+      !(crop.origin === null || vector(crop.origin, 3)) ||
+      !(crop.span === null || positive(crop.span))) {
+    throw new Error("invalid viewport crop")
+  }
+  const clean = {origin:crop.origin, span:crop.span, zoom:crop.zoom, pan:crop.pan}
+  if (["full", "gas", "solid"].includes(crop.preset)) clean.preset = crop.preset
+  return clean
+}
+
+
 function normalizeState(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("viewer session state must be an object")
   }
   return {
     draftCamera: normalizeCamera(value.draftCamera),
-    baseAspectRatio: normalizeAspectRatio(value.baseAspectRatio),
-    draftAspectRatio: normalizeAspectRatio(value.draftAspectRatio),
+    crop: normalizeCrop(value.crop),
     selectionModeActive: Boolean(value.selectionModeActive),
     pythonSelectedIndices: normalizeAtomIndices(value.pythonSelectedIndices),
     draftSelectedIndices: normalizeAtomIndices(value.draftSelectedIndices),
@@ -54,15 +66,19 @@ export function reconcileViewerSessionState(
 }
 
 
-export function loadViewerSessionState(storage, structureId, viewRevision) {
+export function loadViewerSessionState(storage, structureId, viewRevision, appliedEventId = null) {
   try {
     const payload = JSON.parse(storage.getItem(STORAGE_KEY))
     const expectedStructureId = normalizeIdentity(structureId, "structureId")
     const expectedViewRevision = normalizeIdentity(viewRevision, "viewRevision")
+    // A camera confirmation changes the revision but must keep its local crop,
+    // including when Streamlit has remounted the iframe between the two frames.
+    const acknowledged = typeof appliedEventId === "string" && appliedEventId.length > 0
+      && payload?.pendingCameraId === appliedEventId
     if (
-      payload?.version !== 1
+      payload?.version !== 2
       || payload.structureId !== expectedStructureId
-      || payload.viewRevision !== expectedViewRevision
+      || (!acknowledged && payload.viewRevision !== expectedViewRevision)
     ) {
       return null
     }
@@ -78,10 +94,12 @@ export function saveViewerSessionState(
   structureId,
   viewRevision,
   state,
+  pendingCameraId = null,
 ) {
   try {
     const payload = {
-      version: 1,
+      version: 2,
+      pendingCameraId,
       structureId: normalizeIdentity(structureId, "structureId"),
       viewRevision: normalizeIdentity(viewRevision, "viewRevision"),
       state: normalizeState(state),

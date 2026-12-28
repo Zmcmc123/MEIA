@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING
 from hashlib import sha256
 from html import escape
 import io
 import json
-import os
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -38,6 +37,8 @@ def preview_image_html(payload: bytes, *, alt_text: str) -> str:
     """把 2× PNG 嵌入固定 CSS 窗口，避免 Streamlit 二次降采样。"""
     if not isinstance(alt_text, str) or not alt_text.strip():
         raise ValueError("alt_text must be a non-empty string")
+    # Keep dark outlines, axis arrows and legend text on the same white paper
+    # as 3D, even when the PNG itself has alpha and the page uses a dark theme.
     encoded = base64.b64encode(payload).decode("ascii")
     return (
         '<img class="meia-2d-preview" '
@@ -45,7 +46,8 @@ def preview_image_html(payload: bytes, *, alt_text: str) -> str:
         f'alt="{escape(alt_text.strip(), quote=True)}" '
         f'width="{PREVIEW_CSS_WIDTH}" height="{PREVIEW_CSS_HEIGHT}" '
         f'style="display:block;width:{PREVIEW_CSS_WIDTH}px;'
-        f'height:{PREVIEW_CSS_HEIGHT}px;max-width:none;" />'
+        f'height:{PREVIEW_CSS_HEIGHT}px;max-width:none;'
+        'background-color:#fff;color:#31333f;color-scheme:light;border-radius:8px;" />'
     )
 
 
@@ -102,9 +104,12 @@ class PreviewKey:
             separators=(",", ":"),
             allow_nan=False,
         ).encode("utf-8")
+        # A lighting-only change must not invalidate an expensive 2D preview.
+        cell = replace(state.style.atom_cell, element_colors_3d={}, brightness_3d=.97)
+        state_2d = replace(state, style=replace(state.style, atom_cell=cell))
         return cls(
             structure_id=structure_id,
-            visual_state_sha256=visual_state_fingerprint(state),
+            visual_state_sha256=visual_state_fingerprint(state_2d),
             camera_sha256=sha256(camera_payload).hexdigest(),
         )
 
@@ -267,6 +272,11 @@ def measure_display_complexity(
 
 PREVIEW_ARTIFACT_KEY = "meia_2d_preview_artifact"
 EXPORT_RECORD_KEY = "meia_image_export_record"
+QUICK_DOWNLOAD_KEY = "meia_quick_download_2d"
+
+
+def _request_2d(fmt: str) -> None:
+    st.session_state[QUICK_DOWNLOAD_KEY] = fmt
 
 
 def cached_preview(session_state, structure_id: str) -> PreviewArtifact | None:
@@ -306,7 +316,7 @@ def _generate_2d_outputs(
         with st.spinner(i18n.text("preview.rendering")):
             figure_2d = render_2d(atoms, output_context)
         if preview_needed:
-            # 预览是固定 4:3 整幅画布：晶轴指示放在画布左下角，而不是导出用的预留带。
+            # 特写的图例行紧跟取景框；全景仍用预览画布左下角。
             place_lattice_axes(figure_2d, "preview")
             preview_png = render_preview_png(figure_2d, transparent=output_context.config.transparent)
             if not preview_png:
@@ -333,6 +343,19 @@ def _generate_2d_outputs(
         session_state[EXPORT_RECORD_KEY] = ExportRecord(preview_key, export_format, error=error)
 
 
+def prepare_2d_download(atoms, output_context, structure_id, state, fmt, i18n) -> bytes | None:
+    """只在用户请求时生成导出文件。若预览已过期，连同当前图片一起刷新。"""
+    session = st.session_state
+    key = PreviewKey.build(structure_id, state, output_context.config.rotation_matrix)
+    record = current_export(session.get(EXPORT_RECORD_KEY), key, fmt)
+    if record is None or record.failed:
+        stale = preview_status(cached_preview(session, structure_id), key) is not PreviewStatus.CURRENT
+        _generate_2d_outputs(atoms, output_context, key, fmt,
+                             preview_needed=stale, export_needed=True, i18n=i18n)
+        record = current_export(session.get(EXPORT_RECORD_KEY), key, fmt)
+    return record.export_bytes if record is not None and not record.failed else None
+
+
 def render_2d_section(
     atoms,
     output_context,
@@ -341,6 +364,7 @@ def render_2d_section(
     complexity: DisplayComplexity,
     *,
     i18n: I18n,
+    include_2d: bool = True,
 ) -> ExportRecord | None:
     """渲染“2D 扁平化输出”区块，返回与当前预览一致的图像导出记录（可能是失败记录）。"""
     session_state = st.session_state
@@ -359,38 +383,37 @@ def render_2d_section(
             i18n.text("preview.refresh"), key="meia_refresh_2d_preview", use_container_width=True
         )
 
-    export_format = state.style.export.format
-    record = current_export(session_state.get(EXPORT_RECORD_KEY), preview_key, export_format)
     preview_needed = should_render_preview(complexity, status, refresh_requested=refresh_requested)
-    # 导出只在预览刚渲染、或预览仍有效但尚无导出记录（重试）时进行；
-    # 大体系的 2D 渲染仍完全由用户点击触发。
-    export_needed = record is None and (preview_needed or status is PreviewStatus.CURRENT)
-    if preview_needed or export_needed:
+    if preview_needed:
         _generate_2d_outputs(
-            atoms, output_context, preview_key, export_format,
-            preview_needed=preview_needed, export_needed=export_needed, i18n=i18n,
+            atoms, output_context, preview_key, state.style.export.format,
+            preview_needed=True, export_needed=False, i18n=i18n,
         )
 
     artifact = cached_preview(session_state, structure_id)
     _show_preview(preview_status(artifact, preview_key), artifact.preview_png if artifact else None, i18n)
-    record = current_export(session_state.get(EXPORT_RECORD_KEY), preview_key, export_format)
-    if record is not None and record.failed:
-        st.error(i18n.error_text(record.error, "export.generation_failed"))
-        if st.button(i18n.text("export.retry"), key="meia_retry_export"):
-            session_state.pop(EXPORT_RECORD_KEY, None)
-            st.rerun()
+    record = session_state.get(EXPORT_RECORD_KEY)
+    if not isinstance(record, ExportRecord) or record.key != preview_key:
+        record = None
+    if include_2d:
+        for column, fmt in zip(st.columns(3), ("png", "svg", "pdf")):
+            column.button(i18n.text("export.quick_2d", format=fmt.upper()),
+                          key="meia_download_2d_" + fmt, on_click=_request_2d, args=(fmt,), use_container_width=True)
+        if record is not None and record.failed:
+            st.error(i18n.error_text(record.error, "export.generation_failed"))
+            st.button(i18n.text("export.retry"), key="meia_retry_export",
+                      on_click=_request_2d, args=(record.export_format,))
     return record
 
 
 def render_export_downloads(
     container,
-    export_record: ExportRecord | None,
     active: ActiveWorkspace,
     state: VisualizationState,
     export_name: str,
     i18n: I18n,
 ) -> None:
-    """发布两份 JSON；图像下载只在导出字节与当前预览一致时可用。"""
+    """独立提供通用风格与工作状态 JSON 下载。"""
     with container:
         safe_name = export_name.strip() or DEFAULT_EXPORT_STEM
         try:
@@ -401,19 +424,6 @@ def render_export_downloads(
             st.error(i18n.error_text(exc, "export.generation_failed"))
             return
 
-        stem = os.path.splitext(active.source_name)[0]
-        if export_record is not None and not export_record.failed:
-            export_format = export_record.export_format
-            st.download_button(
-                label=i18n.text("export.download_image", format=export_format.upper()),
-                data=export_record.export_bytes,
-                file_name=f"{stem}_meia.{export_format}",
-                mime={"svg": "image/svg+xml", "png": "image/png", "pdf": "application/pdf"}.get(
-                    export_format, "application/octet-stream"
-                ),
-            )
-        else:
-            st.caption(i18n.text("export.image_failed" if export_record else "export.image_unavailable"))
         st.download_button(
             label=i18n.text("export.download_style"),
             data=style_bytes,

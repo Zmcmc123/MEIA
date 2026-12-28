@@ -20,6 +20,8 @@ from ase.utils import rotate
 
 from .bond_rules import DEGENERATE_CELL_LENGTH_ANGSTROM
 from .state import RenderConfig
+from .depth_fade import DepthFade, scene_bounds
+from .style import apply_color_strength
 from .periodic_display import (
     AtomInstanceKey,
     CellPeriodicSettings,
@@ -53,6 +55,7 @@ class ProjectionResult:
     outline_colors: list | None = None  # (N,) 每个原子的描边色
     color_strengths: np.ndarray | None = None  # (N,) 绝对色彩强度
     offset: np.ndarray | None = None  # Projected origin offset in drawing units.
+    depth_fade: DepthFade | None = None
 
     @property
     def natoms(self) -> int:
@@ -178,6 +181,21 @@ def project_periodic_display(
     all_positions = np.dot(all_positions, rotation_matrix)
     R = all_positions[:natoms]
 
+    # Sample at each instance center, just like the sphere shader. A manual
+    # strength is absolute, so never multiply it by a second attenuation.
+    bounds = scene_bounds(positions_3d, radii, cell.array, show_unit_cell, surface_bounds)
+    fade = DepthFade.from_scene(bounds, rotation_matrix[:, 2], R[:, 2], config)
+    if fade.amount:
+        automatic = 1. - fade.fog(R[:, 2])
+        for row, index in enumerate(source_atom_indices):
+            if index in config.selected_atom_indices or config.protects_color(index, color_strengths[row]):
+                continue
+            strength = float(automatic[row])
+            if strength < 1:
+                color_strengths[row] = strength
+                colors[row] = apply_color_strength(colors[row], strength)
+                outline_colors[row] = apply_color_strength(config.stroke_color, strength)
+
     # ── 5. 计算 bbox、缩放、偏移 ────────────────────────────
     cell_vertices_rotated = (
         np.dot(cell_vertices_3d, rotation_matrix)
@@ -208,6 +226,12 @@ def project_periodic_display(
     M = (X1 + X2) / 2
     S = 1.05 * (X2 - X1)
     S[:2] = np.where(S[:2] > np.finfo(float).eps, S[:2], 1.0)
+    if config.viewport is not None:
+        # WebGL uses dot(point - origin, axis) + pan in each camera axis.
+        # Work in Å here, before the 2D drawing scale or any figure margins.
+        window = config.viewport
+        M[:2] = (np.asarray(window.origin) @ rotation_matrix)[:2] - window.pan
+        S[:2] = window.width, window.height
     scale = config.scale
     w = scale * S[0]
     if w > config.maxwidth:
@@ -258,6 +282,7 @@ def project_periodic_display(
         ),
         outline_colors=outline_colors,
         color_strengths=color_strengths,
+        depth_fade=fade,
     )
 
 

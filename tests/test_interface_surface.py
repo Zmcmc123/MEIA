@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 
+from meia.components.atom_viewer import _viewer_payload
 from meia.export import export_figure
 from meia.i18n import I18n, Locale, LocalizedError
 from meia.interface_surface import SurfaceSettings, _grid_mesh, _simplified_mesh, build_surface
@@ -49,15 +50,15 @@ def test_density_participation_gas_side_offset_and_periodic_edges():
     np.testing.assert_array_equal(atoms.positions, before)
 
 
-def test_fit_anchors_are_mesh_vertices_and_outer_water_excludes_bulk():
+@pytest.mark.parametrize("detail", ["editable", "fine", "original"])
+def test_fit_anchors_are_mesh_vertices_and_outer_water_excludes_bulk(detail):
     atoms = slab()
-    surface = build_surface(atoms, SurfaceSettings(enabled=True, group="outer", mode="fit", sigma=1.5))
+    surface = build_surface(atoms, SurfaceSettings(enabled=True, group="outer", mode="fit", sigma=1.5, svg_detail=detail))
     assert set(surface.indices) == set(range(18, 27))
     assert surface.max_residual < 1e-6
     for i in surface.indices:
-        for mesh in (surface, surface.svg_mesh):
-            delta = (mesh.vertices - atoms.positions[i]) / atoms.cell.lengths()
-            assert np.any(np.linalg.norm(delta - np.round(delta), axis=1) < 1e-6)
+        delta = (surface.vertices - atoms.positions[i]) / atoms.cell.lengths()
+        assert np.any(np.linalg.norm(delta - np.round(delta), axis=1) < 1e-6)
 
 
 def test_invalid_geometry_and_disabled_nonperiodic_structure():
@@ -114,17 +115,28 @@ def test_roundtrip_preview_key_and_shared_mesh_export():
         plt.close(fig)
 
 
-def test_editable_svg_reduces_paths_and_keeps_atom_depth_order():
+@pytest.mark.parametrize("detail", ["editable", "fine", "original"])
+def test_shared_mesh_detail_and_atom_depth_order(detail):
     atoms = slab()
-    state = VisualizationState(style=load_default_style().style, surface=SurfaceSettings(enabled=True, sigma=1.5))
+    settings = SurfaceSettings(enabled=True, sigma=1.5, svg_detail=detail)
+    state = VisualizationState(style=load_default_style().style, surface=settings)
     ctx = resolve_render_context(atoms, state)
+    plot = create_3d_figure(atoms, ctx, figure_messages=I18n("en").bundle("figure3d"))
+    scene = _viewer_payload(plot)
+    np.testing.assert_array_equal(scene["surface"]["faces"], ctx.surface.faces)
+    np.testing.assert_allclose(scene["surface"]["vertices"], ctx.surface.vertices)
     fig = render_2d(atoms, ctx)
     try:
         root = ET.fromstring(export_figure(fig, "svg", ctx.config))
         groups = [node for node in root.iter() if node.get("id", "").startswith("meia-interface-surface-")]
         paths = [path for group in groups for path in group.findall(".//{*}path")]
-        assert 0 < len(paths) <= 1000
-        assert len(paths) < len(ctx.surface.faces) / 5
+        assert len(paths) == len(ctx.surface.faces)
+        if detail == "editable":
+            assert 0 < len(paths) <= 1000
+        elif detail == "fine":
+            assert 1000 < len(paths) <= 3000
+        else:
+            assert len(paths) > 3000
         visible = [c for c in fig.axes[0].collections if c.get_visible()]
         assert sum(len(c.get_paths()) for c in visible) == len(ctx.surface.faces)
         ids = [node.get("id", "") for node in root.iter()]
@@ -136,7 +148,7 @@ def test_editable_svg_reduces_paths_and_keeps_atom_depth_order():
         plt.close(fig)
 
 
-def test_svg_mesh_preserves_holes_and_offers_original_resolution():
+def test_simplified_mesh_preserves_holes_at_both_detail_levels():
     from matplotlib.tri import Triangulation
 
     axis = np.arange(45.)
@@ -156,5 +168,3 @@ def test_svg_mesh_preserves_holes_and_offers_original_resolution():
         return [(finder(x + dx, y + dy) >= 0) for dx, dy in ((.7, .3), (.3, .7))]
     np.testing.assert_array_equal(covered(editable), covered(full))
     np.testing.assert_array_equal(covered(fine), covered(full))
-    original = build_surface(slab(), SurfaceSettings(enabled=True, svg_detail="original"))
-    assert original.svg_mesh is None

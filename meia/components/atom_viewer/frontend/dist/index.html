@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MEIA 3D Viewer</title>
-    <script type="module" crossorigin src="./assets/index-BI8n77ok.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-zIYvkFVk.css">
+    <script type="module" crossorigin src="./assets/index-CyFEqc3W.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DZhP--ow.css">
   </head>
   <body>
     <main class="viewer-shell">
@@ -34,6 +34,11 @@
           <button class="tool-button axis-button" type="button" data-axis="b" disabled>b <span>(010)</span></button>
           <button class="tool-button axis-button" type="button" data-axis="c" disabled>c <span>(001)</span></button>
         </div>
+        <div id="closeups" class="axis-presets">
+          <button class="tool-button" type="button" data-preset="full" disabled></button>
+          <button class="tool-button" type="button" data-preset="gas" disabled></button>
+          <button class="tool-button" type="button" data-preset="solid" disabled></button>
+        </div>
       </div>
       <div id="selection-tools" class="selection-tools">
         <button
@@ -54,16 +59,9 @@
         <button id="confirm-selection" type="button" disabled></button>
       </div>
       <div id="viewer-wrap">
-        <div id="viewer"></div>
-        <svg
-          id="axis-overlay"
-          class="axis-overlay"
-          width="88"
-          height="92"
-          viewBox="0 0 88 92"
-          aria-hidden="true"
-          hidden
-        ></svg>
+        <canvas id="viewer"></canvas>
+        <canvas id="annotations" aria-hidden="true"></canvas>
+        <span id="hover" hidden></span>
         <svg
           id="selection-overlay"
           aria-hidden="true"
@@ -73,6 +71,9 @@
       </div>
       <div class="viewer-controls">
         <button id="apply-camera" type="button" disabled></button>
+        <button id="download" data-format="png" type="button" class="tool-button" hidden></button>
+        <button id="download-svg" data-format="svg" type="button" class="tool-button" hidden></button>
+        <button id="download-pdf" data-format="pdf" type="button" class="tool-button" hidden></button>
         <span id="status" role="status" aria-live="polite"></span>
       </div>
     </main>

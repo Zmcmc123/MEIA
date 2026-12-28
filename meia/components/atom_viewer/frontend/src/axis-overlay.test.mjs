@@ -13,7 +13,7 @@ import { cameraToRotationMatrix } from "./camera-state.mjs"
 
 
 const arrow = (label, dx, dy) => ({ label, kind: "arrow", dx, dy })
-const normal = label => ({ label, kind: "normal", dx: 0, dy: 0 })
+const normal = (label, facing = "toward") => ({ label, kind: "normal", dx: 0, dy: 0, facing })
 const ofPart = (primitives, part) => primitives.filter(primitive => primitive.part === part)
 const distanceFrom = (point, origin) => Math.hypot(point.x - origin.x, point.y - origin.y)
 const TOLERANCE = 1e-9
@@ -84,8 +84,8 @@ test("arrows share the origin and have the layout length whatever the input scal
     assertClose(tip[1], origin.y - uy * arrowLength, "tip y")
     // 箭杆从原点出发，止于箭头底部。
     assert.deepEqual([shaft.x1, shaft.y1], [origin.x, origin.y])
-    assertClose(shaft.x2, origin.x + ux * (arrowLength - 6), "shaft end x")
-    assertClose(shaft.y2, origin.y - uy * (arrowLength - 6), "shaft end y")
+    assertClose(shaft.x2, origin.x + ux * (arrowLength - 8), "shaft end x")
+    assertClose(shaft.y2, origin.y - uy * (arrowLength - 8), "shaft end y")
     // 箭头是等腰三角形：两翼到尖点的距离相同，底边垂直于箭杆。
     assertClose(
       Math.hypot(left[0] - tip[0], left[1] - tip[1]),
@@ -111,43 +111,39 @@ test("local coordinates run y-down while directions run y-up", () => {
 })
 
 
-test("the origin marker depends on whether an axis is end-on", () => {
-  const { origin } = axisOverlayLayout()
-  const plain = axisOverlayPrimitives([arrow("a", 1, 0), arrow("b", 0, 1), arrow("c", -1, -1)])
-  assert.deepEqual(ofPart(plain, "origin").map(({ cx, cy, r }) => [cx, cy, r]), [[origin.x, origin.y, 1.5]])
-  assert.equal(ofPart(plain, "ring").length, 0)
-  assert.equal(ofPart(plain, "dot").length, 0)
-  assert.equal(ofPart(plain, "origin").length, 1)
+test("every axis gets a dot toward the viewer and a cross away from the viewer", () => {
+  const {origin} = axisOverlayLayout()
+  const vectors = [[2,0,0], [0,3,0], [0,0,4]]
+  for (const [i, name] of ["a", "b", "c"].entries()) {
+    for (const sign of [1, -1]) {
+      const eye = vectors[i].map(v => sign * v)
+      const up = vectors[(i + 1) % 3]
+      const rotation = cameraToRotationMatrix(plotlyCamera({eye, up, center:[0,0,0]}))
+      const parts = axisOverlayPrimitives(axisDirections(rotation, vectors))
+      const [ring] = ofPart(parts, "ring")
+      assert.deepEqual([ring.cx, ring.cy, ring.axis], [origin.x, origin.y, name])
+      assert.deepEqual(ofPart(parts, "dot").map(p => p.axis), sign > 0 ? [name] : [])
+      assert.deepEqual(ofPart(parts, "cross").map(p => p.axis), sign < 0 ? [name] : [])
+      assert.equal(ofPart(parts, "head").length, 2)
+      assert.equal(ofPart(parts, "origin").length, 0)
+    }
+  }
+})
 
-  const mixed = axisOverlayPrimitives([arrow("a", 1, 0), normal("b"), normal("c")])
-  assert.equal(ofPart(mixed, "origin").length, 0)
-  assert.deepEqual(ofPart(mixed, "ring").map(({ cx, cy }) => [cx, cy]), [[origin.x, origin.y]])
-  assert.deepEqual(ofPart(mixed, "dot").map(({ cx, cy }) => [cx, cy]), [[origin.x, origin.y]])
-  assert.ok(ofPart(mixed, "dot")[0].r < ofPart(mixed, "ring")[0].r, "a dot inside a circle")
-  assert.equal(ofPart(mixed, "head").length, 1)
 
-  // 退化轴标签沿 45°、135°、-45° 排在标记外缘之外。
-  const { endOnRadius, labelGap, labelHalfWidth, labelHalfHeight, arrowLength } = axisOverlayLayout()
-  const diagonal = Math.SQRT1_2
-  const reach = endOnRadius + labelGap
-  const support = diagonal * (labelHalfWidth + labelHalfHeight)
-  const expected = [
-    [origin.x + arrowLength + labelGap + labelHalfWidth, origin.y],
-    [origin.x + diagonal * (reach + support), origin.y - diagonal * (reach + support)],
-    [origin.x - diagonal * (reach + support), origin.y - diagonal * (reach + support)],
-  ]
-  const labels = ofPart(mixed, "label")
-  assert.deepEqual(labels.map(label => label.text), ["a", "b", "c"])
-  labels.forEach((label, index) => {
-    assertClose(label.x, expected[index][0], `label ${label.text} x`)
-    assertClose(label.y, expected[index][1], `label ${label.text} y`)
-  })
-
-  const allEndOn = axisOverlayPrimitives([normal("a"), normal("b"), normal("c")])
-  assert.equal(ofPart(allEndOn, "head").length, 0)
-  assert.deepEqual(ofPart(allEndOn, "label").map(label => label.text), ["a", "b", "c"])
-  const third = ofPart(allEndOn, "label")[2]
-  assert.ok(third.x > origin.x && third.y > origin.y, "the third end-on label sits down-right")
+test("end-on labels avoid the shafts and multiple signed markers stay distinct", () => {
+  const {origin} = axisOverlayLayout()
+  const parts = axisOverlayPrimitives([arrow("a", 1, 0), arrow("b", 0, 1), normal("c")])
+  const [,, c] = ofPart(parts, "label")
+  assert.ok(c.x < origin.x && c.y > origin.y)
+  const mixed = axisOverlayPrimitives([arrow("a", 1, 0), normal("b"), normal("c", "away")])
+  const [bRing, cRing] = ofPart(mixed, "ring")
+  assert.ok(Math.hypot(bRing.cx - cRing.cx, bRing.cy - cRing.cy) > bRing.r + cRing.r)
+  assert.equal(ofPart(mixed, "dot")[0].axis, "b")
+  assert.equal(ofPart(mixed, "cross")[0].axis, "c")
+  const same = axisOverlayPrimitives([arrow("a", 1, 0), arrow("b", 1, 0), arrow("c", 0, 1)])
+  const [a, b] = ofPart(same, "label")
+  assert.ok(Math.abs(a.y - b.y) >= 12)
 })
 
 
@@ -191,17 +187,17 @@ test("labels stay inside the panel and clear of their arrow for any direction", 
 })
 
 
-test("primitives are ordered for painting: marker, arrows, then labels", () => {
+test("opaque marker covers the shafts and labels paint last", () => {
   const primitives = axisOverlayPrimitives([arrow("a", 1, 0), normal("b"), arrow("c", 0, 1)])
   assert.deepEqual(
     primitives.map(primitive => `${primitive.type}:${primitive.part}`),
     [
+      "line:shaft",
+      "polygon:head",
+      "line:shaft",
+      "polygon:head",
       "circle:ring",
       "circle:dot",
-      "line:shaft",
-      "polygon:head",
-      "line:shaft",
-      "polygon:head",
       "text:label",
       "text:label",
       "text:label",
@@ -236,7 +232,7 @@ test("shared fixture: the overlay draws what axisDirections reports", () => {
     const arrows = fixtureCase.expected.filter(axis => axis.kind === "arrow").length
     const endOn = fixtureCase.expected.length - arrows
     assert.equal(ofPart(primitives, "head").length, arrows, fixtureCase.id)
-    assert.equal(ofPart(primitives, "ring").length, endOn > 0 ? 1 : 0, fixtureCase.id)
+    assert.equal(ofPart(primitives, "ring").length, endOn, fixtureCase.id)
     assert.equal(ofPart(primitives, "origin").length, endOn > 0 ? 0 : 1, fixtureCase.id)
     assert.deepEqual(ofPart(primitives, "label").map(label => label.text), ["a", "b", "c"], fixtureCase.id)
     // 箭头尖端的屏幕方向与共享语料一致（局部坐标 y 向下）。
@@ -255,10 +251,10 @@ test("shared fixture: the overlay draws what axisDirections reports", () => {
   }
 
   // 默认相机下的立方晶胞：a、b 向下分开，c 向上，与二维指示相同。
-  const [cubic] = axisOverlayPrimitives(
+  const cubic = axisOverlayPrimitives(
     axisDirections(cameraToRotationMatrix(plotlyCamera(fixture.cases[0].camera)), fixture.cases[0].vectors),
   )
-  assert.equal(cubic.part, "origin")
+  assert.equal(ofPart(cubic, "origin").length, 1)
 })
 
 
@@ -294,7 +290,7 @@ function fakeDocument() {
 test("the DOM writer maps primitives onto SVG elements without innerHTML", () => {
   const doc = fakeDocument()
   const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg")
-  const primitives = axisOverlayPrimitives([arrow("a", 1, 0), normal("b"), normal("c")])
+  const primitives = axisOverlayPrimitives([arrow("a", 1, 0), normal("b"), arrow("c", 0, 1)])
   writeAxisOverlay(svg, primitives, doc)
 
   assert.equal(svg.children.length, primitives.length)
@@ -304,20 +300,20 @@ test("the DOM writer maps primitives onto SVG elements without innerHTML", () =>
     assert.equal(element.name, primitive.type)
     assert.equal(element.attributes.class, `axis-overlay-${primitive.part}`)
   })
-  const [ring, dot, shaft, head, ...labels] = svg.children
-  assert.deepEqual(ring.attributes, { cx: "44", cy: "46", r: "3.4", class: "axis-overlay-ring" })
-  assert.deepEqual(dot.attributes, { cx: "44", cy: "46", r: "0.9", class: "axis-overlay-dot" })
-  assert.deepEqual(shaft.attributes, { x1: "44", y1: "46", x2: "62", y2: "46", class: "axis-overlay-shaft" })
+  const [shaft, head, , , ring, dot, ...labels] = svg.children
+  assert.deepEqual(ring.attributes, { cx: "44", cy: "46", r: "8", class: "axis-overlay-ring" })
+  assert.deepEqual(dot.attributes, { cx: "44", cy: "46", r: "2.85", class: "axis-overlay-dot" })
+  assert.deepEqual(shaft.attributes, { x1: "44", y1: "46", x2: "60", y2: "46", class: "axis-overlay-shaft" })
   assert.deepEqual(
     head.attributes,
-    { points: "68,46 62,48.4 62,43.6", class: "axis-overlay-head" },
+    { points: "68,46 60,50.9 60,41.1", class: "axis-overlay-head" },
   )
   assert.deepEqual(labels.map(label => [label.name, label.textContent]), [["text", "a"], ["text", "b"], ["text", "c"]])
   assert.deepEqual(labels[0].attributes, { x: "76.5", y: "46", class: "axis-overlay-label" })
 
   // 再次写入时整体替换，空列表清空内容。
   writeAxisOverlay(svg, axisOverlayPrimitives([arrow("c", 0, 1)]), doc)
-  assert.deepEqual(svg.children.map(element => element.name), ["circle", "line", "polygon", "text"])
+  assert.deepEqual(svg.children.map(element => element.name), ["line", "polygon", "circle", "text"])
   writeAxisOverlay(svg, [], doc)
   assert.equal(svg.children.length, 0)
 })

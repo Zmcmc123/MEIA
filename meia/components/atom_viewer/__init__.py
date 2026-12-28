@@ -29,6 +29,14 @@ _component = components.declare_component(
 # 任何一键缺失都会让 iframe 内显示未翻译的技术错误。
 REQUIRED_MESSAGE_KEYS = frozenset(
     {
+        "preset.full",
+        "preset.gas",
+        "preset.solid",
+        "preset.unavailable",
+        "download",
+        "download.svg_hint",
+        "error.webgl",
+        "error.export",
         "camera.apply",
         "camera.applied",
         "camera.waiting",
@@ -90,6 +98,26 @@ def _validated_axis_vectors(axis_vectors: Any) -> list[list[float]] | None:
     return [[float(value) for value in row] for row in vectors]
 
 
+def _viewer_payload(figure):
+    """Send each instance once. Do not transfer Plotly templates or line duplicates."""
+    meta = getattr(figure.layout, "meta", None)
+    if not isinstance(meta, Mapping) or "meia_webgl" not in meta:
+        return json.loads(figure.to_json())
+    scene = dict(meta["meia_webgl"])
+    for trace in figure.data:
+        if trace.meta and trace.meta.get("meia_role") == "atoms":
+            scene["points"] = np.column_stack((trace.x, trace.y, trace.z)).tolist()
+            scene["source"] = trace.meta["meia_source_atom_indices"]
+            scene["labels"] = list(trace.text)
+        elif trace.type == "mesh3d":
+            scene["surface"] = dict(
+                vertices=np.column_stack((trace.x, trace.y, trace.z)).tolist(),
+                faces=np.column_stack((trace.i, trace.j, trace.k)).tolist(),
+                opacity=trace.opacity,
+            )
+    return scene
+
+
 def render_atom_viewer(
     *,
     figure: Any,
@@ -104,6 +132,12 @@ def render_atom_viewer(
     extreme_3d_interaction: bool = False,
     axis_vectors: Any = None,
     show_axes: bool = False,
+    export_3d: bool = True,
+    export_name: str = "meia",
+    export_request: Mapping[str, Any] | None = None,
+    export_dpi: int = 600,
+    export_2d_bytes: bytes | None = None,
+    applied_event_id: str | None = None,
 ) -> Any:
     """渲染 3D 组件并返回其最新用户确认事件。
 
@@ -116,14 +150,19 @@ def render_atom_viewer(
         raise TypeError("extreme_3d_interaction must be a boolean")
     if not isinstance(show_axes, bool):
         raise TypeError("show_axes must be a boolean")
-    # Components v1 使用 stdlib json.dumps；Plotly 的 to_plotly_json 可能
-    # 保留 NumPy 数组，因此先通过 Plotly 自身编码器跨越 JSON 边界。
-    figure_payload = json.loads(figure.to_json())
+    # 只序列化绘制用的实例和网格，跳过 Python 图对象中的重复轨迹。
+    figure_payload = _viewer_payload(figure)
     return _component(
         figure=figure_payload,
+        export_3d=export_3d,
+        export_name=export_name,
+        export_request=export_request,
+        export_dpi=export_dpi,
+        export_2d_bytes=export_2d_bytes,
         structure_id=structure_id,
         view_revision=view_revision,
         applied_camera=applied_camera.to_plotly_dict(),
+        applied_event_id=applied_event_id,
         axis_cameras={
             axis: camera.to_plotly_dict()
             for axis, camera in axis_cameras.items()

@@ -36,6 +36,7 @@ class SurfaceSettings:
     length: float = 3.0
     opacity: float = 0.51
     mark: bool = False
+    # Retain the v7 snapshot key for the mesh shared by all views and exports.
     svg_detail: str = "editable"
 
     def __post_init__(self):
@@ -69,7 +70,6 @@ class InterfaceSurface(SurfaceMesh):
     indices: tuple[int, ...]
     coverage: float
     max_residual: float | None
-    svg_mesh: SurfaceMesh | None = None
 
 
 def _water_indices(atoms):
@@ -226,14 +226,15 @@ def build_surface(atoms, settings):
     else:
         x, y, h = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold)
         h += settings.offset
-    mesh = _grid_mesh(x, y, h, basis)
-    svg_mesh = None
-    if settings.svg_detail != "original" and len(mesh.faces):
+    mesh = None
+    if settings.svg_detail != "original" and np.isfinite(h).any():
         intervals = 18 if settings.svg_detail == "editable" else 36
         sites = points[:, :2] if settings.mode == "fit" else None
-        svg_mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
+        mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
+    if mesh is None:
+        mesh = _grid_mesh(x, y, h, basis)
     return InterfaceSurface(mesh.vertices, mesh.faces, mesh.colors, tuple(map(int, indices)),
-                            float(np.isfinite(h).mean()), residual, svg_mesh)
+                            float(np.isfinite(h).mean()), residual)
 
 
 def _sample_axis(axis, transitions, spacing):
@@ -291,3 +292,67 @@ def _shade_mesh(vertices, faces, basis):
     colors = (dark + light[:, None]*(pale-dark)) / 255
     used, remap = np.unique(faces.ravel(), return_inverse=True)
     return SurfaceMesh(vertices[used] @ basis, remap.reshape(-1, 3), colors)
+
+
+def slab_water_indices(atoms):
+    """Cheap exclusions before doing the same minimum-image O–H test as the surface."""
+    if (not all(atoms.pbc[:2]) or min(atoms.cell.lengths()) <= 0
+            or not np.allclose(atoms.cell.angles(), 90, atol=1e-6)
+            or np.count_nonzero(atoms.numbers == 8) < 6
+            or np.count_nonzero(atoms.numbers == 1) < 12):
+        return ()
+    return tuple(map(int, _water_indices(atoms)))
+
+
+def interface_views(atoms, context):
+    """Camera targets only. Infer a water film along c, never modify its geometry."""
+    surface = context.surface
+    has_surface = surface is not None and len(surface.faces) and context.surface_settings.enabled
+    water = [i for i in context.water_oxygens if i not in context.hidden_atom_indices]
+    if not has_surface and len(water) < 6:
+        return {}
+    lengths = atoms.cell.lengths()
+    basis = np.asarray(atoms.cell) / lengths[:, None]
+    normal = basis[2]
+    heights = atoms.positions @ normal
+    views = {}
+
+    def focus(kind, height):
+        az, el = (1.77, .064) if kind == "gas" else (1.44, .12)
+        eye = np.array([np.sin(az)*np.cos(el), -np.cos(az)*np.cos(el), np.sin(el)]) @ basis
+        center = np.array([lengths[0]/2, lengths[1]/2, height]) @ basis
+        views[kind] = dict(center=center.tolist(), eye=eye.tolist(), up=normal.tolist(),
+                           span=13.2 if kind == "gas" else 15.5)
+
+    if has_surface:
+        focus("gas", float(np.median(surface.vertices @ normal)))
+    if len(water) < 6:
+        return views
+    period = lengths[2]
+    liquid = heights[water]
+    if atoms.pbc[2]:
+        liquid, _ = _unwrap_heights(liquid, period)
+    # Exclude isolated molecules in the vapour. Reject gas-like sparse clouds.
+    low, high = np.percentile(liquid, [4, 96])
+    if len(water) / (lengths[0] * lengths[1] * max(2., high-low)) < .009:
+        return views
+
+    # Repeated substrate elements, not isolated solutes, must border the film.
+    support = ~np.isin(atoms.numbers, [1, 2, 6, 7, 8, 9, 10, 17, 18, 36, 54])
+    support[list(context.hidden_atom_indices)] = False
+    solid = heights[support]
+    if len(solid) >= 4:
+        if atoms.pbc[2]:
+            solid = low + 1.5 - (low + 1.5 - solid) % period
+        contact = solid[(solid >= low - 4) & (solid <= low + 1.5)]
+        if len(contact) >= 3 and np.count_nonzero(solid < low - 2) >= 2:
+            focus("solid", float((low + np.percentile(contact, 90)) / 2))
+
+    # The dry side must have a real gap, not a second solid wall or bulk water.
+    gap = period - np.ptp(liquid) if atoms.pbc[2] else period - high
+    above = heights[support] - high
+    if atoms.pbc[2]:
+        above %= period
+    if not has_surface and gap >= 4 and np.count_nonzero((above >= 0) & (above < 4)) < 3:
+        focus("gas", float(high + .7))
+    return views

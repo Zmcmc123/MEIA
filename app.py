@@ -6,6 +6,7 @@ from dataclasses import replace
 from hashlib import sha256
 import os
 import tempfile
+from uuid import uuid4
 
 import matplotlib
 
@@ -31,7 +32,8 @@ from meia.i18n import (
 from meia.io import StructureReadError, is_supported_structure_filename, read_structure
 from meia.periodic_display import periodic_diagnostic_notice
 from meia.presets import PresetError, StylePreset, WorkspaceSnapshot, apply_style_preset, load_default_style, parse_preset
-from meia.preview import measure_display_complexity, render_2d_section, render_export_downloads
+from meia.preview import (QUICK_DOWNLOAD_KEY, measure_display_complexity, prepare_2d_download,
+                          render_2d_section, render_export_downloads)
 from meia.render_topology import TopologyCacheEntry, build_render_topology, compose_render_context, topology_key
 from meia.sidebar import (
     ATOM_SELECTION_DRAFT_REVISION_KEY,
@@ -370,15 +372,15 @@ def _render_json_imports(active, visual_state, style_upload, snapshot_upload, co
                 st.rerun()
 
 
-def _view_control_token(structure_id: str, style) -> tuple:
+def _view_control_token(structure_id: str, style, viewport=None) -> tuple:
     """决定“预设视角”身份的字段；它们变化时已应用视角回到预设。"""
     view = style.view
-    return (structure_id, view.rotation, view.camera.eye, view.camera.up, view.camera.center)
+    return (structure_id, view.rotation, view.camera.eye, view.camera.up, view.camera.center, viewport)
 
 
 def _initialize_applied_view(structure_id: str, visual_state) -> AppliedViewState:
     """控制令牌变化时重置已应用视角，并让此前处理过的事件 ID 失效。"""
-    control_token = _view_control_token(structure_id, visual_state.style)
+    control_token = _view_control_token(structure_id, visual_state.style, visual_state.viewport)
     required = ("meia_applied_camera", "meia_applied_rotation_matrix", "meia_processed_viewer_event_id", "meia_view_revision")
     if st.session_state.get("meia_view_control_token") != control_token or not all(map(st.session_state.__contains__, required)):
         applied = AppliedViewState(
@@ -418,9 +420,11 @@ def _apply_viewer_event(raw_event, active, visual_state, applied_view, component
         if accepted is None:
             return
         store_applied_view_state(session_state, update_applied_view(applied_view, accepted))
-        visual_state = apply_camera_only(visual_state, accepted.camera)
+        visual_state = apply_camera_only(visual_state, accepted.camera, accepted.viewport)
         store_visual_state(session_state, visual_state)
-        session_state["meia_view_control_token"] = _view_control_token(active.structure_id, visual_state.style)
+        session_state["meia_view_control_token"] = _view_control_token(
+            active.structure_id, visual_state.style, visual_state.viewport
+        )
         st.rerun()
     except ViewerEventError as exc:
         st.error(i18n.error_text(exc, "viewer.event_failed"))
@@ -459,14 +463,35 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                 )
                 if submitted is not None:
                     visual_state = commit(replace_atom_selection(visual_state, submitted))
+                    # Refresh the list and consume one-shot operations before another selection.
+                    revision = _selection_draft_revision(st.session_state)
+                    fade_key = atom_selection_draft_widget_key("meia_atom_selection_fade", revision)
+                    clear_key = atom_selection_draft_widget_key("meia_atom_selection_clear", revision)
+                    elements_key = atom_selection_draft_widget_key("meia_atom_selection_elements", revision)
+                    if (st.session_state[fade_key] != "unchanged" or st.session_state[clear_key]
+                            or st.session_state[elements_key]):
+                        st.session_state["meia_pending_atom_selection_indices"] = submitted.selected_atom_indices
+                        st.rerun()
             surface_state = render_surface_controls(active, visual_state, i18n)
-            if surface_state is not visual_state:
-                visual_state = commit(surface_state)
+            if surface_state.surface != visual_state.surface:
+                commit(surface_state)
+                # Streamlit 会按更新后的控件默认值重新分配 ID。立即同步，避免吞掉下一次精度切换。
+                st.rerun()
         with st.expander(i18n.text("sidebar.export"), expanded=False):
-            submitted = render_export_form(style.export, i18n)
-            if submitted is not None:
+            c3, c2 = st.columns(2)
+            include_3d = c3.checkbox(i18n.text("export.include_3d"), value=True, key="meia_export_form_3d")
+            include_2d = c2.checkbox(i18n.text("export.include_2d"), value=True, key="meia_export_form_2d")
+            st.caption(i18n.text("export.hint"))
+            # Keep widget IDs stable across Apply and the next download. A
+            # structure or preset change clears the entire form prefix.
+            initial = st.session_state.setdefault("meia_export_form_initial", style.export)
+            submitted = render_export_form(style.export, i18n, initial=initial)
+            if submitted is not None and submitted != visual_state.style.export:
                 visual_state = commit(replace_export(visual_state, submitted))
             export_name = st.text_input(i18n.text("export.name"), value=DEFAULT_EXPORT_STEM, key="meia_preset_name")
+            request = st.button(i18n.text("export.download_image"), key="meia_download_images",
+                                disabled=active is None or not (include_2d or include_3d),
+                                use_container_width=True)
             download_container = st.container()
 
         # 基准是最近应用的风格（预设或快照），否则是默认风格。
@@ -485,7 +510,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                 st.session_state[RESET_WIDGET_REINITIALIZE_KEY] = True
                 st.session_state["meia_notice"] = i18n.text("sidebar.reset_done")
                 st.rerun()
-    return visual_state, export_name, download_container
+    return visual_state, export_name, download_container, include_3d, include_2d, request
 
 
 def _render_structure_notices(render_context, visual_state, i18n: I18n) -> None:
@@ -493,9 +518,14 @@ def _render_structure_notices(render_context, visual_state, i18n: I18n) -> None:
     surface = render_context.surface
     if surface is not None:
         if visual_state.surface.mode == "density":
-            st.caption(i18n.text("surface.density_status", count=len(surface.indices), coverage=f"{surface.coverage:.1%}"))
+            status = i18n.text("surface.density_status", count=len(surface.indices), coverage=f"{surface.coverage:.1%}")
         else:
-            st.caption(i18n.text("surface.fit_status", count=len(surface.indices), residual=f"{surface.max_residual:.2g}"))
+            status = i18n.text("surface.fit_status", count=len(surface.indices), residual=f"{surface.max_residual:.2g}")
+        if visual_state.surface.enabled:
+            status += " · " + i18n.text("surface.mesh_status", faces=len(surface.faces))
+        st.caption(status)
+        if visual_state.surface.enabled and not len(surface.faces):
+            st.warning(i18n.text("surface.no_mesh"))
     diagnostic = _periodic_diagnostic_notice(render_context, i18n)
     if diagnostic is not None:
         st.warning(diagnostic)
@@ -526,9 +556,15 @@ def main() -> None:
     _consume_reset_widget_reinitialize(st.session_state)
     pending_selection = st.session_state.pop("meia_pending_atom_selection_indices", None)
     if pending_selection is not None:
-        st.session_state[
-            atom_selection_draft_widget_key("meia_atom_selection_indices", _selection_draft_revision(st.session_state))
-        ] = list(pending_selection)
+        revision = _selection_draft_revision(st.session_state)
+        for field, value in (
+            ("indices", list(pending_selection)), ("fade", "unchanged"), ("range", ""),
+            ("elements", []), ("only_elements", False), ("invert", False), ("clear", False),
+        ):
+            st.session_state[atom_selection_draft_widget_key("meia_atom_selection_" + field, revision)] = value
+        for key in list(st.session_state):
+            if key.startswith("meia_atom_selection_page_indices_"):
+                st.session_state[key] = []
     _render_main_title(i18n)
     st.caption(i18n.text("app.subtitle"))
     st.caption(i18n.text("app.author"))
@@ -561,7 +597,9 @@ def main() -> None:
     _render_json_imports(active, visual_state, style_upload, snapshot_upload, file_module, i18n)
     with file_module:
         _offer_upload_restore(active, upload_sha256, i18n)
-    visual_state, export_name, download_container = _render_global_forms(active, visual_state, default_style, i18n)
+    visual_state, export_name, download_container, include_3d, include_2d, request = _render_global_forms(
+        active, visual_state, default_style, i18n
+    )
     if active is None:
         with st.sidebar:
             st.caption(i18n.text("file.empty_sidebar_help"))
@@ -589,6 +627,15 @@ def main() -> None:
         st.caption(i18n.text(
             "viewer.large_system_notice", source=complexity.source_atom_count, instances=complexity.atom_instance_count
         ))
+    quick_2d = st.session_state.pop(QUICK_DOWNLOAD_KEY, None)
+    fmt = quick_2d or visual_state.style.export.format
+    send_3d = request and include_3d
+    send_2d = include_2d and (request or quick_2d is not None)
+    image_2d = None
+    if send_2d:
+        image_2d = prepare_2d_download(atoms, output_context, active.structure_id, visual_state, fmt, i18n)
+    # 双图下载必须两份都准备好，避免静默漏掉失败的 2D 文件。
+    ready = bool(image_2d) if send_2d else send_3d
     raw_event = atom_viewer(
         figure=create_3d_figure(
             atoms,
@@ -601,6 +648,7 @@ def main() -> None:
         structure_id=active.structure_id,
         view_revision=component_revision,
         applied_camera=applied_view.camera,
+        applied_event_id=applied_view.event_id,
         locale=i18n.locale,
         messages=i18n.bundle("viewer"),
         axis_cameras={axis: camera_for_lattice_axis(atoms.cell.array, axis) for axis in ("a", "b", "c")},
@@ -608,11 +656,17 @@ def main() -> None:
         extreme_3d_interaction=complexity.extreme_3d_interaction,
         axis_vectors=None if output_context.lattice_axes is None else output_context.lattice_axes.tolist(),
         show_axes=visual_state.style.cell_periodic.show_axes,
+        export_3d=include_3d,
+        export_name=os.path.splitext(active.source_name)[0] + "_meia",
+        export_dpi=visual_state.style.export.dpi,
+        export_request={"id": uuid4().hex, "format": fmt, "three_d": send_3d} if ready else None,
+        export_2d_bytes=image_2d,
         key="meia_3d_viewer",
     )
     _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n)
-    export_record = render_2d_section(atoms, output_context, active.structure_id, visual_state, complexity, i18n=i18n)
-    render_export_downloads(download_container, export_record, active, visual_state, export_name, i18n)
+    render_2d_section(atoms, output_context, active.structure_id, visual_state,
+                      complexity, i18n=i18n, include_2d=include_2d)
+    render_export_downloads(download_container, active, visual_state, export_name, i18n)
 
 
 if __name__ == "__main__":

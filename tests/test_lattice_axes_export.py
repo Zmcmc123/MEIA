@@ -13,9 +13,10 @@ from ase import Atoms
 
 from meia.export import export_figure
 from meia.periodic_display import CellPeriodicSettings
-from meia.renderer import LATTICE_EXPORT_GAP_PT, LATTICE_RESERVE_PT, render_2d
+from meia.renderer import LATTICE_EXPORT_GAP_PT, LATTICE_RESERVE_PT, place_lattice_axes, render_2d
+from meia.view_state import Viewport
 from meia.state import RenderConfig, VisualizationState, resolve_render_context
-from meia.style import PortableStyle
+from meia.style import AtomCellSettings, PortableStyle
 
 
 PAD_IN = rcParams["savefig.pad_inches"]
@@ -23,9 +24,12 @@ DPI = 96
 CELL = [5.43] * 3
 
 
-def _render(show_axes, cell=CELL):
+def _render(show_axes, cell=CELL, *, legend=False, viewport=None):
     atoms = Atoms("Si2", positions=[[0, 0, 0], [1.36, 1.36, 1.36]], cell=cell, pbc=True)
-    state = VisualizationState(style=PortableStyle(cell_periodic=CellPeriodicSettings(show_axes=show_axes)))
+    state = VisualizationState(viewport=viewport, style=PortableStyle(
+        atom_cell=AtomCellSettings(show_legend=legend),
+        cell_periodic=CellPeriodicSettings(show_axes=show_axes),
+    ))
     return render_2d(atoms, resolve_render_context(atoms, state))
 
 
@@ -100,3 +104,90 @@ def test_export_is_unchanged_when_lattice_axes_are_switched_off(fmt):
     finally:
         for fig in figs:
             plt.close(fig)
+
+
+@pytest.mark.parametrize("fmt", ["svg", "png", "pdf"])
+def test_legend_shares_lattice_row_in_tight_exports(fmt):
+    fig = _render(True, legend=True)
+    try:
+        crop, content, ink = _geometry(fig)
+        legend = fig.legends[0]
+        assert [s.get_text() for s in legend.texts] == ["Si"]
+        from matplotlib.font_manager import fontManager
+        font = legend.texts[0].get_fontproperties()
+        assert font.get_style() == "normal" and font.get_weight() == "bold"
+        if "Arial" in fontManager.get_font_names():
+            assert font.get_name() == "Arial"
+        bbox = legend.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+        assert ink[0] + ink[2] < bbox.x0 < bbox.x1 < crop[0] + crop[2]
+        assert ink[1] < bbox.y1 and bbox.y0 < ink[1] + ink[3]
+        assert crop[1] <= bbox.y0 < bbox.y1 < content[1]
+        data = export_figure(fig, fmt, RenderConfig(dpi=DPI))
+        assert _exported_size_pt(fmt, data) == pytest.approx((crop[2]*72, crop[3]*72), abs=1)
+        if fmt == "svg":
+            assert b'meia-element-legend' in data and b'meia-lattice-axes' in data
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("width,height", [(32., 13.), (48., 10.), (7., 14.)])
+@pytest.mark.parametrize("axes,legend", [(True, True), (True, False), (False, True)])
+def test_zoomed_preview_key_follows_actual_viewport_and_preserves_export(width, height, axes, legend):
+    viewport = Viewport((1., 1., 1.), (.4, -.6), width, height)
+    fig = _render(axes, legend=legend, viewport=viewport)
+    try:
+        ax = fig.axes[0]
+        original = ax.get_position().frozen()
+        before = _stable(export_figure(fig, "svg", RenderConfig(dpi=DPI)))
+        place_lattice_axes(fig, "preview")
+        fig.canvas.draw()
+        bottom = ax.get_position().y0 * fig.get_figheight() * 72
+        assert ax.bbox.width / ax.bbox.height == pytest.approx(width / height)
+        height_pt = LATTICE_RESERVE_PT if axes else 18
+        center = bottom - LATTICE_EXPORT_GAP_PT - height_pt / 2
+        if legend:
+            box = fig.legends[0].get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+            assert (box.y0 + box.y1) * 36 == pytest.approx(center)
+            assert 0 < box.y0 * 72 < box.y1 * 72 < bottom
+        if axes:
+            artist = fig._meia_lattice_axes.artist
+            y = artist.get_transform().transform((0., 0.))[1] * 72 / fig.dpi
+            assert y == pytest.approx(center)
+            assert artist.get_tightbbox(fig.canvas.get_renderer()).y1 * 72 / fig.dpi < bottom
+        place_lattice_axes(fig, "export")
+        assert ax.get_position().bounds == pytest.approx(original.bounds)
+        assert _stable(export_figure(fig, "svg", RenderConfig(dpi=DPI))) == before
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("axis", "abc")
+@pytest.mark.parametrize("sign", [1, -1])
+def test_signed_lattice_marker_in_vector_export(axis, sign):
+    from dataclasses import replace
+    from matplotlib.path import Path
+    from meia.view_state import camera_for_lattice_axis
+    from meia.renderer import lattice_axis_directions
+
+    atoms = Atoms("Si", positions=[[0, 0, 0]], cell=CELL, pbc=True)
+    camera = camera_for_lattice_axis(atoms.cell, axis)
+    camera = replace(camera, eye=tuple(sign * v for v in camera.eye))
+    state = VisualizationState(style=PortableStyle(cell_periodic=CellPeriodicSettings(show_axes=True)))
+    ctx = resolve_render_context(atoms, state)
+    rotation = camera.rotation_matrix()
+    directions = lattice_axis_directions(atoms.cell, rotation)
+    assert directions["abc".index(axis)] == ("toward" if sign > 0 else "away")
+    fig = render_2d(atoms, replace(ctx, config=replace(ctx.config, rotation_matrix=rotation)))
+    try:
+        artist = fig._meia_lattice_axes.artist
+        # The white disk and signed symbol sit above the arrows, followed by the labels.
+        symbol = artist.get_paths()[-4]
+        assert np.array_equal(artist.get_facecolors()[-5], [1, 1, 1, 1])
+        assert (Path.CURVE4 in symbol.codes) == (sign > 0)
+        assert sum(symbol.codes == Path.MOVETO) == (1 if sign > 0 else 2)
+        root = ET.fromstring(export_figure(fig, "svg", ctx.config))
+        group = next(tag for tag in root.iter() if tag.get("id") == "meia-lattice-axes")
+        assert ("C" in group[-4].get("d")) == (sign > 0)
+        assert len(set(e.get("style") for e in group[-3:])) == 3
+    finally:
+        plt.close(fig)

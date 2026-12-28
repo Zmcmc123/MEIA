@@ -364,19 +364,18 @@ def compute_hydrogen_bond_geometries(
         )
         if segment is None:
             continue
+        depth = float((projection.depths[hydrogen_row] + projection.depths[acceptor_row]) / 2)
+        color = hydrogen_bond.color
+        fade = projection.depth_fade
+        if fade is not None and fade.amount and hydrogen_bond.color_strength == 1:
+            color = apply_color_strength(color, float(1 - fade.fog(depth / projection.scale)))
         geometries.append(
             HydrogenBondGeometry(
                 start=segment.start,
                 end=segment.end,
-                group_depth=float(
-                    (
-                        projection.depths[hydrogen_row]
-                        + projection.depths[acceptor_row]
-                    )
-                    / 2
-                ),
+                group_depth=depth,
                 hydrogen_bond=hydrogen_bond,
-                color=hydrogen_bond.color,
+                color=color,
                 donor_oxygen_image_shift=_shift(
                     projection.image_shifts[donor_row]
                 ),
