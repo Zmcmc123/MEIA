@@ -1,4 +1,4 @@
-# MEIA 代码结构（0.12）
+# MEIA 代码结构
 
 MEIA 用 ASE 读取原子构型，在 Streamlit 中提供三维交互，并把当前视角渲染为二维扁平风格图形（SVG / PNG / PDF）。应用、批处理命令行和测试共用同一条渲染路径：
 
@@ -12,7 +12,7 @@ meia.render_topology   成键（bond_rules）、周期展开（periodic_display�
         │               会话内按 TopologyKey 缓存；颜色、半径、隐藏原子、相机变化不触发重建
         ▼  compose_render_context
 RenderContext ──► meia.renderer.render_2d（projection → geometry → Matplotlib）
-               └─► meia.viewer.create_3d_figure（Plotly）→ components/atom_viewer（iframe 前端）
+               └─► meia.viewer.create_3d_figure → components/atom_viewer（WebGL 2 实例化绘制）
                └─► meia.export（导出与 SVG 分组）/ meia.preview（2D 预览与大体系策略）
 ```
 
@@ -33,7 +33,7 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 | `meia/render_topology.py` | 拓扑缓存：只随影响连接性的输入重建 |
 | `meia/projection.py` | 正交投影与深度排序 |
 | `meia/renderer.py` | 二维扁平风格的 Matplotlib 渲染 |
-| `meia/viewer.py`、`meia/view_state.py` | 三维 Plotly 图、组件桥、相机状态与事件校验 |
+| `meia/viewer.py`、`meia/view_state.py` | 三维实例数据、组件桥、相机状态与事件校验 |
 | `meia/export.py`、`meia/preview.py` | 图形导出（可编辑 SVG 分组）、二维预览与大体系策略 |
 | `meia/sidebar.py` | 侧栏表单 |
 | `meia/i18n.py`、`meia/locales/` | `zh-CN` 与 `en` 文案 |
@@ -47,3 +47,14 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 - **渲染路径唯一**：`render_2d` 与 `create_3d_figure` 只接受已解析的 `RenderContext`。
 - **大体系**：拓扑按会话缓存，下载用的 JSON 按状态指纹缓存；二维预览在大体系下改为手动刷新。
 - **验证**：`python -m compileall -q app.py meia tests && python -m pytest -q`；前端改动后运行 `npm test && npm run build` 并提交 `dist/`。
+
+## 三维显示和导出
+
+- Python 的 `create_3d_figure` 保留图对象接口。组件从同一份 `RenderContext` 取得原子副本、源编号、球面裁剪后的键中点、氢键、晶胞与曲面。只向前端发送绘制需要的数据。浏览器使用 WebGL 2 的实例球、分色圆柱和按深度排序的半透明网格。
+- 3D 基础色与 2D 分开。具体原子颜色在两套元素色之上生效。着色完成后，原子及其半键只进行一次向白色的混合。已降低强度的原子使用其绝对强度，手动改色或选中时保留原色，其余按相机深度淡化。氢键有手动强度时沿用参与原子的最小强度。2D 预览缓存忽略仅影响 3D 的字段。
+- `meia/depth_fade.py` 提供共同的场景边界和淡化曲线。两种视图都沿相机深度按原子中心取值，轴向厚度小于 3 Å 时逐步降低淡化量。WebGL 对键和曲面逐片元着色，2D 按相连原子为半键着色，按氢键中点和三角形重心淡化氢键与曲面，以保留可编辑的矢量分组。
+- 工作状态快照的可选字段 `atom_selection.fade_exempt_indices` 使用零基源原子索引，独立于当前选区，不进入风格预设。渲染时映射到所有可见周期副本及对应半键。免淡化只关闭随深度增加的白色混合，保留手动强度和光照。
+- 2D 预览在 HTML 图片元素上设置白色底，不改动 PNG 的透明通道或导出画布。
+- 晶胞需正交且 a、b 周期。气液特写优先使用已显示曲面的中位高度，否则复用 O–H 邻域的水氧识别，按 c 轴方向的水层分位数与气侧空隙估计。固液特写查找水层下方密集的基底原子。估算用于取景，不能据此判断物相。
+- 3D 保存当前视角与裁切的 PNG，最长边至多 4096 像素，放大倍率至多 4 倍。相机确认事件向 2D 同步方向与可选的取景窗口。工作状态快照的 `viewport` 记录世界坐标原点、相机平面平移及宽高（Å），风格预设不携带构型专属的裁切。2D 保持等比例，按同一窗口裁切结构图层，图例和晶轴独立排版。全景恢复自动取景。图例和晶轴使用与预览相同的布局，临时选区轮廓不写入文件。
+- 风格和快照沿用 schema v7。可选的 `atoms.element_colors_3d` 只记录颜色覆盖，`atoms.brightness_3d`、`atoms.depth_fade` 和 `atoms.show_legend` 默认分别为 0.97、0.93 和 true。导出目标开关仅属于当前页面。

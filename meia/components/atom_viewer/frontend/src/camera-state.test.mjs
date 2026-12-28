@@ -124,6 +124,14 @@ test("camera apply button returns semantic camera-only states", () => {
 })
 
 
+test("zoom or pan alone can be applied and includes the physical frame", () => {
+  const camera = normalizeCamera({})
+  const viewport = {origin:[1,2,3], pan:[.4,-.6], width:8, height:5}
+  assert.equal(cameraApplyButtonState(camera, camera, false, true).disabled, false)
+  const event = makeApplyCameraEvent("s", "id", camera, "rev", viewport)
+  assert.deepEqual(event.viewport, viewport)
+})
+
 test("apply camera event carries camera identity and its render revision", () => {
   const event = makeApplyCameraEvent(
     "structure-a",

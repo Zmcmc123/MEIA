@@ -17,6 +17,7 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
+from ase.data.colors import jmol_colors
 from ase.utils import rotate
 from matplotlib.colors import is_color_like, to_hex, to_rgb
 
@@ -64,6 +65,8 @@ class LIMITS:
     DISPLAY_RADIUS = NumericLimit(0.01, 5.0, 0.01)
     BOND_WIDTH_RATIO = NumericLimit(0.1, 1.0, 0.05)
     # 原子与化学键描边
+    BRIGHTNESS_3D_PERCENT = NumericLimit(70, 115, 1)
+    DEPTH_FADE_PERCENT = NumericLimit(0, 100, 1)
     OUTLINE_WIDTH = NumericLimit(0.0, 2.0, 0.1)
     BOND_STROKE_WIDTH = NumericLimit(0.0, 2.0, 0.05)
     # 元素对键距与氢键几何
@@ -218,6 +221,41 @@ class ViewSettings:
             raise TypeError("已应用视角必须包含 CameraState")
 
 
+# Third illustrated prototype with blue Si. Other elements follow Jmol.
+ILLUSTRATED_COLORS = {
+    "H": "#FDFDFD", "C": "#2F374A", "O": "#F31B1B",
+    "Si": "#5386C6", "Ca": "#70B085",
+}
+
+
+def illustrated_color(symbol: str) -> str:
+    if symbol in ILLUSTRATED_COLORS:
+        return ILLUSTRATED_COLORS[symbol]
+    z = atomic_numbers[symbol]
+    return to_hex(jmol_colors[z]).upper() if z < len(jmol_colors) else "#999999"
+
+
+def _element_colors(values: Mapping[str, str]) -> Mapping[str, str]:
+    if not isinstance(values, Mapping):
+        raise TypeError("元素配色必须是映射")
+    colors: dict[str, str] = {}
+    for symbol, color in values.items():
+        if symbol not in atomic_numbers:
+            raise LocalizedError(
+                f"元素配色包含非法元素：{symbol!r}",
+                message_key="atom.invalid_element",
+                message_params={"symbol": repr(symbol)},
+            )
+        if not isinstance(color, str) or not is_color_like(color):
+            raise LocalizedError(
+                f"元素 {symbol} 的颜色无效：{color!r}",
+                message_key="atom.invalid_element_color",
+                message_params={"symbol": symbol, "value": repr(color)},
+            )
+        colors[symbol] = to_hex(color).upper()
+    return MappingProxyType(colors)
+
+
 @dataclass(frozen=True)
 class AtomCellSettings:
     """原子全局样式与元素配色。"""
@@ -226,6 +264,10 @@ class AtomCellSettings:
     element_colors: Mapping[str, str] = field(
         default_factory=lambda: dict(RECOMMENDED_COLORS)
     )
+    element_colors_3d: Mapping[str, str] = field(default_factory=dict)
+    brightness_3d: float = 0.97
+    depth_fade: float = 0.93
+    show_legend: bool = True
 
     def __post_init__(self) -> None:
         outline = _finite_number(self.outline_width, "原子描边粗细")
@@ -235,25 +277,16 @@ class AtomCellSettings:
                 message_key="atom.outline_nonnegative",
                 message_params={"value": outline},
             )
-        if not isinstance(self.element_colors, Mapping):
-            raise TypeError("元素配色必须是映射")
-        colors: dict[str, str] = {}
-        for symbol, color in self.element_colors.items():
-            if symbol not in atomic_numbers:
-                raise LocalizedError(
-                    f"元素配色包含非法元素：{symbol!r}",
-                    message_key="atom.invalid_element",
-                    message_params={"symbol": repr(symbol)},
-                )
-            if not isinstance(color, str) or not is_color_like(color):
-                raise LocalizedError(
-                    f"元素 {symbol} 的颜色无效：{color!r}",
-                    message_key="atom.invalid_element_color",
-                    message_params={"symbol": symbol, "value": repr(color)},
-                )
-            colors[symbol] = to_hex(color).upper()
         object.__setattr__(self, "outline_width", outline)
-        object.__setattr__(self, "element_colors", MappingProxyType(colors))
+        object.__setattr__(self, "element_colors", _element_colors(self.element_colors))
+        object.__setattr__(self, "element_colors_3d", _element_colors(self.element_colors_3d))
+        if type(self.show_legend) is not bool:
+            raise TypeError("show_legend must be boolean")
+        for key, low, high in (("brightness_3d", 0.70, 1.15), ("depth_fade", 0.0, 1.0)):
+            value = _finite_number(getattr(self, key), key)
+            if not low <= value <= high:
+                raise ValueError(f"{key} outside [{low}, {high}]")
+            object.__setattr__(self, key, value)
 
 
 @dataclass(frozen=True)
@@ -869,15 +902,17 @@ class AtomSelectionSettings:
     hidden_atoms: tuple[HiddenAtom, ...] = ()
     hydrogen_bond_overrides: tuple[AtomHydrogenBondOverride, ...] = ()
     default_color_strength: float = 1.0
+    fade_exempt_indices: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        selected = tuple(self.selected_atom_indices)
-        if any(
-            isinstance(index, bool) or not isinstance(index, int) or index < 0
-            for index in selected
-        ):
-            raise ValueError("原子选区只能包含非负整数索引")
-        object.__setattr__(self, "selected_atom_indices", tuple(sorted(set(selected))))
+        for name in ("selected_atom_indices", "fade_exempt_indices"):
+            indices = tuple(getattr(self, name))
+            if any(
+                isinstance(index, bool) or not isinstance(index, int) or index < 0
+                for index in indices
+            ):
+                raise ValueError("原子选区只能包含非负整数索引")
+            object.__setattr__(self, name, tuple(sorted(set(indices))))
         object.__setattr__(
             self, "color_overrides", _canonical_color_overrides(self.color_overrides)
         )
@@ -979,7 +1014,7 @@ def validate_atom_selection_settings(
     if not isinstance(settings, AtomSelectionSettings):
         raise TypeError("原子选择设置必须是 AtomSelectionSettings")
     symbols = atoms.get_chemical_symbols()
-    for atom_index in settings.selected_atom_indices:
+    for atom_index in settings.selected_atom_indices + settings.fade_exempt_indices:
         if atom_index >= len(symbols):
             raise LocalizedError(
                 f"原子序号 #{atom_index + 1} 超出当前构型范围",

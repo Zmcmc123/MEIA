@@ -1,72 +1,15 @@
-import Plotly from "plotly.js-dist-min"
 import { Streamlit } from "streamlit-component-lib"
-
-import { axisDirections } from "./axis-indicator.mjs"
-import {
-  OVERLAY_SIZE,
-  axisOverlayPrimitives,
-  writeAxisOverlay,
-} from "./axis-overlay.mjs"
-import {
-  cameraApplyButtonState,
-  cloneCameraForPlotly,
-  isUserInitiatedRelayout,
-  makeApplyCameraEvent,
-  mergeRelayoutCamera,
-  normalizeCamera,
-  cameraToRotationMatrix,
-} from "./camera-state.mjs"
-import {
-  cameraFromAxisPreset,
-  normalizeAngleStep,
-  orbitCamera,
-} from "./camera-controls.mjs"
-import { createLatestFrameTask } from "./frame-scheduler.mjs"
-import { createIdleTask } from "./idle-scheduler.mjs"
-import {
-  expensiveLayerPlan,
-  restorationPlan,
-} from "./interaction-layers.mjs"
-import { createSerialQueue } from "./serial-queue.mjs"
-import {
-  installSelectionTouchGuard,
-  isPrimarySelectionPointer,
-  shouldBlockViewerGesture,
-  shouldConsumeSelectionClick,
-  shouldMarkCameraInteraction,
-} from "./selection-interactions.mjs"
-import {
-  addAtomIndices,
-  makeAtomSelectionBatchEvent,
-  normalizeAtomIndices,
-  projectAtomScreenPositions,
-  toggleAtomIndex,
-} from "./selection-state.mjs"
-import {
-  plotlyCombinedTraceUpdate,
-  plotlySparseSelectionUpdate,
-} from "./viewer-style.mjs"
+import { cameraApplyButtonState, camerasEqual, makeApplyCameraEvent, normalizeCamera } from "./camera-state.mjs"
+import { cameraFromAxisPreset, normalizeAngleStep, orbitCamera } from "./camera-controls.mjs"
+import { installSelectionTouchGuard, isPrimarySelectionPointer, shouldBlockViewerGesture } from "./selection-interactions.mjs"
+import { addAtomIndices, makeAtomSelectionBatchEvent, normalizeAtomIndices, toggleAtomIndex } from "./selection-state.mjs"
 import { SelectionSpatialIndex } from "./selection-spatial-index.mjs"
-import {
-  aspectRatiosEqual,
-  aspectRatioZoomScale,
-  mergeRelayoutAspectRatio,
-  normalizeAspectRatio,
-  zoomAspectRatioForWheel,
-} from "./viewport-zoom.mjs"
-import {
-  formatViewerMessage,
-  normalizeViewerLocale,
-  normalizeViewerMessages,
-  replaceViewerMessages,
-} from "./viewer-messages.mjs"
-import {
-  loadViewerSessionState,
-  reconcileViewerSessionState,
-  saveViewerSessionState,
-} from "./viewer-session-state.mjs"
+import { formatViewerMessage, normalizeViewerLocale, normalizeViewerMessages } from "./viewer-messages.mjs"
+import { loadViewerSessionState, reconcileViewerSessionState, saveViewerSessionState } from "./viewer-session-state.mjs"
+import { closeupCamera, frame, pickAtom, projectAtoms, viewportForFrame, viewportMatches } from "./scene.mjs"
+import { annotationLayout, drawAnnotations } from "./annotations.mjs"
+import { createRenderer } from "./webgl.mjs"
 import "./styles.css"
-
 
 const graph = document.querySelector("#viewer")
 const viewerWrap = document.querySelector("#viewer-wrap")
@@ -87,48 +30,20 @@ const clearSelectionButton = document.querySelector("#clear-selection")
 const confirmSelectionButton = document.querySelector("#confirm-selection")
 const selectionOverlay = document.querySelector("#selection-overlay")
 const selectionBox = document.querySelector("#selection-box")
-const axisOverlay = document.querySelector("#axis-overlay")
-
-const CLICK_HIT_RADIUS = 18
+const annotations = document.querySelector("#annotations")
+const hover = document.querySelector("#hover")
+const download = document.querySelector("#download")
+const presets = [...document.querySelectorAll("[data-preset]")]
 const DRAG_THRESHOLD = 5
-const DEFAULT_ANGLE_STEP = normalizeAngleStep(angleStepInput.value)
-const SECONDARY_GESTURE_EVENTS = [
-  "pointerdown",
-  "pointermove",
-  "pointerup",
-  "mousedown",
-  "mousemove",
-  "mouseup",
-  "auxclick",
-  "contextmenu",
-]
-
-let structureId = null
-let viewRevision = null
-let appliedCamera = normalizeCamera({})
-let draftCamera = cloneCameraForPlotly(appliedCamera)
-let baseAspectRatio = null
-let draftAspectRatio = null
-let waitingForPython = false
-let lastUserInteractionAt = Number.NEGATIVE_INFINITY
-let axisCameras = null
-// 晶轴方向叠加层的数据来源：晶格矢量 a、b、c（3×3）与显示开关。
-let axisVectors = null
-let showAxes = false
-let selectionModeActive = false
-let pythonSelectedIndices = []
-let draftSelectedIndices = []
-let projectedAtoms = []
-let selectionSpatialIndex = null
-let selectionGesture = null
-let waitingForSelection = false
-let viewerLocale = null
-let viewerMessages = null
-let extreme3dInteraction = false
-let hiddenLayers = null
-// 图层的隐藏与恢复排成一条顺序执行的队列，onRender 在 Plotly.react 前等待它清空。
-const layerQueue = createSerialQueue()
-
+const defaultCrop = () => ({origin:null, pan:[0,0], span:null, zoom:1})
+let crop = defaultCrop()
+let renderer, scene, bounds, view, axes, axisCameras, activeArgs
+let structureId, viewRevision, viewerLocale, viewerMessages
+let appliedCamera, draftCamera, projectedAtoms = []
+let waitingForPython = false, waitingForSelection = false, selectionModeActive = false
+let pythonSelectedIndices = [], draftSelectedIndices = []
+let selectionGesture = null, drag = null, scheduled = 0, restoreTimer, moving = false
+let lastRequest = null, pendingCameraId = null
 
 function browserSessionStorage() {
   try {
@@ -140,30 +55,13 @@ function browserSessionStorage() {
 
 
 function persistViewerSession() {
-  if (
-    structureId === null
-    || viewRevision === null
-    || baseAspectRatio === null
-    || draftAspectRatio === null
-  ) {
-    return
-  }
-  saveViewerSessionState(
-    browserSessionStorage(),
-    structureId,
-    viewRevision,
-    {
-      draftCamera,
-      baseAspectRatio,
-      draftAspectRatio,
-      selectionModeActive,
-      pythonSelectedIndices,
-      draftSelectedIndices,
-      angleStep: angleStepInput.value,
-    },
-  )
+  if (!structureId || !viewRevision) return
+  saveViewerSessionState(browserSessionStorage(), structureId, viewRevision, {
+    draftCamera, crop,
+    selectionModeActive, pythonSelectedIndices, draftSelectedIndices,
+    angleStep: angleStepInput.value,
+  }, pendingCameraId)
 }
-
 
 function text(key, params = {}) {
   return formatViewerMessage(viewerMessages, key, params, viewerLocale)
@@ -171,20 +69,12 @@ function text(key, params = {}) {
 
 
 function applyViewerMessages(locale, messages) {
-  const translatedState = replaceViewerMessages(
-    {
-      draftCamera,
-      draftAspectRatio,
-      selectionModeActive,
-      draftSelectedIndices,
-      waitingForPython,
-      waitingForSelection,
-    },
-    normalizeViewerLocale(locale),
-    normalizeViewerMessages(messages),
-  )
-  viewerLocale = translatedState.locale
-  viewerMessages = translatedState.messages
+  viewerLocale = normalizeViewerLocale(locale)
+  viewerMessages = normalizeViewerMessages(messages)
+  download.textContent = text("download")
+  for (const control of presets) {
+    control.textContent = text("preset." + control.dataset.preset)
+  }
   document.documentElement.lang = viewerLocale
   viewTools.setAttribute("aria-label", text("controls.aria"))
   angleStepLabel.textContent = text("angle_step.label")
@@ -203,11 +93,17 @@ function applyViewerMessages(locale, messages) {
 }
 
 
+function draftViewport() {
+  const {width, height} = layout()
+  return viewportForFrame(frame(bounds, draftCamera, crop, width, height), crop)
+}
+
 function setDirtyState() {
   const state = cameraApplyButtonState(
     draftCamera,
     appliedCamera,
     waitingForPython,
+    !viewportMatches(draftViewport(), scene.viewport),
   )
   button.disabled = state.disabled
   button.textContent = text(
@@ -226,188 +122,6 @@ function atomIndexSetsEqual(left, right) {
 
 function selectionIsDirty() {
   return !atomIndexSetsEqual(draftSelectedIndices, pythonSelectedIndices)
-}
-
-
-function refreshProjectedAtoms() {
-  if (!selectionModeActive) {
-    projectedAtoms = []
-    selectionSpatialIndex = null
-    return
-  }
-  try {
-    projectedAtoms = projectAtomScreenPositions(
-      graph,
-      selectionOverlay.getBoundingClientRect(),
-    )
-    selectionSpatialIndex = new SelectionSpatialIndex(projectedAtoms)
-  } catch (_error) {
-    // Plotly 在 react 后的首帧才生成 cameraParams；下一次动画帧或
-    // 用户开始选择时会再次投影，不向用户显示短暂的初始化错误。
-    projectedAtoms = []
-    selectionSpatialIndex = null
-  }
-}
-
-
-async function syncViewerTraceStyles() {
-  if (
-    !Array.isArray(graph.data)
-    || baseAspectRatio === null
-    || draftAspectRatio === null
-  ) {
-    return
-  }
-  const zoomScale = aspectRatioZoomScale(baseAspectRatio, draftAspectRatio)
-  const combinedUpdate = plotlyCombinedTraceUpdate(
-    graph.data,
-    zoomScale,
-    draftCamera,
-    draftAspectRatio,
-    draftSelectedIndices,
-  )
-  if (combinedUpdate.traceIndices.length === 0) {
-    return
-  }
-  await Plotly.update(
-    graph,
-    combinedUpdate.dataUpdate,
-    combinedUpdate.layoutUpdate,
-    combinedUpdate.traceIndices,
-  )
-}
-
-
-async function syncSelectionTrace() {
-  if (
-    !Array.isArray(graph.data)
-    || baseAspectRatio === null
-    || draftAspectRatio === null
-  ) {
-    return
-  }
-  const atomTrace = graph.data.find(
-    trace => trace?.meta?.meia_role === "atoms",
-  )
-  const selectionIndex = graph.data.findIndex(
-    trace => trace?.meta?.meia_role === "selection",
-  )
-  if (atomTrace === undefined || selectionIndex < 0) {
-    return
-  }
-  const update = plotlySparseSelectionUpdate(
-    atomTrace,
-    draftSelectedIndices,
-    aspectRatioZoomScale(baseAspectRatio, draftAspectRatio),
-    draftCamera,
-    draftAspectRatio,
-  )
-  await Plotly.update(
-    graph,
-    update.dataUpdate,
-    update.layoutUpdate,
-    [selectionIndex],
-  )
-}
-
-
-const requestViewerFrame = callback => requestAnimationFrame(callback)
-const scheduleProjectedAtomsRefresh = createLatestFrameTask(
-  requestViewerFrame,
-  () => {
-    projectedAtoms = []
-  },
-)
-function reportError(error, key = "error.zoom") {
-  status.textContent = viewerMessages === null
-    ? String(error.message)
-    : text(key, {detail: error.message})
-}
-
-const scheduleViewerTraceStyleSync = createLatestFrameTask(
-  requestViewerFrame,
-  reportError,
-)
-const scheduleFinalViewerTraceStyleSync = createIdleTask({
-  delayMs: 80,
-  onError: reportError,
-})
-const scheduleInteractionLayerRestore = createIdleTask({
-  delayMs: 120,
-  onError: reportError,
-})
-
-// 晶轴方向叠加层：方向只取决于相机（缩放不改变方向），跟随用户尚未应用
-// 的实时旋转。没有晶格矢量、开关关闭或方向数组为空时整块隐藏。
-function updateAxisOverlay(directions) {
-  const primitives = axisOverlayPrimitives(directions, OVERLAY_SIZE)
-  // SVG 元素未必反射 hidden 属性，用属性操作配合样式表里的 [hidden] 规则。
-  axisOverlay.toggleAttribute("hidden", primitives.length === 0)
-  if (primitives.length === 0) {
-    axisOverlay.replaceChildren()
-  } else {
-    writeAxisOverlay(axisOverlay, primitives)
-  }
-}
-
-
-function refreshAxisOverlay() {
-  updateAxisOverlay(
-    showAxes && axisVectors !== null
-      ? axisDirections(cameraToRotationMatrix(draftCamera), axisVectors)
-      : [],
-  )
-}
-const scheduleAxisOverlayRefresh = createLatestFrameTask(
-  requestViewerFrame,
-  reportError,
-)
-
-
-function scheduleTraceStyleSync() {
-  scheduleViewerTraceStyleSync(syncViewerTraceStyles)
-  scheduleFinalViewerTraceStyleSync(syncViewerTraceStyles)
-}
-
-
-async function hideExpensiveInteractionLayers() {
-  if (
-    !extreme3dInteraction
-    || hiddenLayers !== null
-    || !Array.isArray(graph.data)
-  ) {
-    return
-  }
-  const plan = expensiveLayerPlan(graph.data)
-  if (plan.length === 0) {
-    return
-  }
-  hiddenLayers = plan
-  await Plotly.update(
-    graph,
-    {visible: plan.map(() => false)},
-    {},
-    plan.map(entry => entry.index),
-  )
-}
-
-
-async function restoreInteractionLayers() {
-  const hidden = hiddenLayers
-  hiddenLayers = null
-  if (hidden === null || !Array.isArray(graph.data)) {
-    return
-  }
-  const plan = restorationPlan(graph.data, hidden)
-  if (plan.length === 0) {
-    return
-  }
-  await Plotly.update(
-    graph,
-    {visible: plan.map(entry => entry.visible)},
-    {},
-    plan.map(entry => entry.index),
-  )
 }
 
 
@@ -473,16 +187,6 @@ function nextEventId() {
 }
 
 
-function markUserInteraction() {
-  lastUserInteractionAt = performance.now()
-  layerQueue.run(hideExpensiveInteractionLayers).catch(error => {
-    reportError(error)
-    void layerQueue.run(restoreInteractionLayers).catch(reportError)
-  })
-  scheduleInteractionLayerRestore(() => layerQueue.run(restoreInteractionLayers))
-}
-
-
 function setToolControlsEnabled(enabled) {
   const controls = [
     ...orbitButtons,
@@ -498,224 +202,272 @@ function setToolControlsEnabled(enabled) {
 }
 
 
-for (const eventName of SECONDARY_GESTURE_EVENTS) {
-  viewerWrap.addEventListener(eventName, event => {
-    if (!shouldBlockViewerGesture(event)) {
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-  }, {capture: true, passive: false})
+
+function layout() {
+  const width = Math.max(1, viewerWrap.clientWidth)
+  const band = annotationLayout(width, axes, scene.legend.length).height
+  const height = 470
+  return {width, height, total:height + band}
 }
-// 选择模式下触屏框选不得带动场景旋转；这一层必须独立于指针事件。
-installSelectionTouchGuard(viewerWrap, () => selectionModeActive)
 
+function resizeCanvas(canvas, width, height, scale) {
+  const w = Math.round(width*scale), h = Math.round(height*scale)
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+}
 
-async function showDraftCamera(nextCamera) {
-  draftCamera = normalizeCamera(nextCamera)
-  scheduleAxisOverlayRefresh(refreshAxisOverlay)
-  await Plotly.relayout(graph, {
-    "scene.camera": cloneCameraForPlotly(draftCamera),
+function render(exporting = false) {
+  if (!renderer || !scene) return
+  const {width, height, total} = layout()
+  const scale = exporting
+    ? Math.min(4, 4096 / Math.max(width, total))
+    : Math.min(moving && activeArgs.extreme_3d_interaction ? 1 : 2, window.devicePixelRatio || 1)
+  if (viewerWrap.style.height !== total + "px") {
+    viewerWrap.style.height = total + "px"
+    graph.style.height = height + "px"
+  }
+  resizeCanvas(graph, width, height, scale)
+  view = frame(bounds, draftCamera, crop, width, height)
+  projectedAtoms = projectAtoms(scene, view, width, height)
+  // A planar molecule has no distant layer. Do not fade the entire molecule.
+  let near = -Infinity, far = Infinity
+  for (const atom of projectedAtoms) {
+    near = Math.max(near, atom.depth)
+    far = Math.min(far, atom.depth)
+  }
+  view.fade = scene.fade * Math.max(0, Math.min(1, (near - far) * view.width / width / scene.fullDepth))
+  renderer.draw(view, scene, width, exporting && scene.transparent,
+                !exporting && moving && activeArgs.extreme_3d_interaction)
+  const target = exporting ? document.createElement("canvas") : annotations
+  resizeCanvas(target, width, total, scale)
+  const ctx = target.getContext("2d")
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  ctx.clearRect(0, 0, width, total)
+  if (exporting) {
+    if (!scene.transparent) {
+      ctx.fillStyle = "white"
+      ctx.fillRect(0, 0, width, total)
+    }
+    ctx.drawImage(graph, 0, 0, width, height)
+  }
+  drawAnnotations(ctx, width, height, draftCamera, axes, scene, projectedAtoms,
+                  new Set(exporting ? [] : draftSelectedIndices))
+  return target
+}
+
+function schedule() {
+  if (!scheduled) scheduled = requestAnimationFrame(() => {
+    scheduled = 0
+    render()
   })
+}
+
+function cameraMotion() {
+  moving = true
+  clearTimeout(restoreTimer)
+  restoreTimer = setTimeout(() => { moving = false; schedule(); persistViewerSession() }, 120)
+  schedule()
+}
+
+async function saveImage() {
+  if (!activeArgs.export_3d || !renderer) return
+  try {
+    let canvas
+    try {
+      canvas = render(true)
+    } finally {
+      render()
+    }
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"))
+    if (!blob) throw new Error("PNG")
+    const link = document.createElement("a")
+    link.download = activeArgs.export_name + ".png"
+    link.href = URL.createObjectURL(blob)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+  } catch (error) {
+    status.textContent = text("error.export", {detail:error.message})
+  }
+}
+
+function showDraftCamera(camera) {
+  draftCamera = normalizeCamera(camera)
   setDirtyState()
-  scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
+  schedule()
 }
 
-
-for (const eventName of [
-  "pointerdown",
-  "pointermove",
-  "pointerup",
-  "touchstart",
-  "touchmove",
-  "touchend",
-]) {
-  graph.addEventListener(eventName, event => {
-    if (shouldMarkCameraInteraction(selectionModeActive, event)) {
-      markUserInteraction()
-    }
-  }, {capture: true, passive: true})
-}
-// Plotly 的 canvas 在目标阶段同步发出 relayout；捕获阶段先记录滚动，
-// 才能把触控板/滚轮产生的 aspectratio 更新识别为用户缩放。
-graph.addEventListener("wheel", event => {
-  if (shouldMarkCameraInteraction(selectionModeActive, event)) {
-    markUserInteraction()
-  }
-}, {capture: true, passive: true})
-
-
-async function showDraftAspectRatio(nextAspectRatio) {
-  draftAspectRatio = normalizeAspectRatio(nextAspectRatio)
-  await Plotly.relayout(graph, {
-    "scene.aspectratio": draftAspectRatio,
-    "scene.aspectmode": "manual",
-  })
-  scheduleTraceStyleSync()
-  persistViewerSession()
-  scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
+function syncSelectionTrace() {
+  renderer.setAtoms(scene, draftSelectedIndices)
+  schedule()
 }
 
-
-viewerWrap.addEventListener("wheel", event => {
-  if (!selectionModeActive) {
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
-  markUserInteraction()
-  void showDraftAspectRatio(
-    zoomAspectRatioForWheel(draftAspectRatio, event.deltaY),
-  ).catch(reportError)
-}, {capture: true, passive: false})
-
-
-async function onRender(event) {
+function onRender(event) {
   try {
     const args = event.detail.args
-    scheduleFinalViewerTraceStyleSync.cancel()
-    scheduleInteractionLayerRestore.cancel()
-    // Plotly.react 会按新 figure 重置每条轨迹，所以先等挂起的图层隐藏或恢复
-    // 落地；否则迟到的 Plotly.update 会作用在新图上，把轨迹永久隐藏。
-    await layerQueue.settled()
-    hiddenLayers = null
     applyViewerMessages(args.locale, args.messages)
-    const nextApplied = normalizeCamera(args.applied_camera)
-    axisCameras = {
-      a: cameraFromAxisPreset(args.axis_cameras, "a"),
-      b: cameraFromAxisPreset(args.axis_cameras, "b"),
-      c: cameraFromAxisPreset(args.axis_cameras, "c"),
-    }
-    const structureChanged = args.structure_id !== structureId
-    const revisionChanged = args.view_revision !== viewRevision
-    const nextPythonSelection = normalizeAtomIndices(
-      args.selected_atom_indices ?? [],
-    )
-    const cachedState = structureChanged || revisionChanged
-      ? loadViewerSessionState(
-        browserSessionStorage(),
-        args.structure_id,
-        args.view_revision,
+    const next = normalizeCamera(args.applied_camera)
+    const changed = args.structure_id !== structureId || args.view_revision !== viewRevision
+    const selection = normalizeAtomIndices(args.selected_atom_indices ?? [])
+    const confirmed = pendingCameraId && args.applied_event_id === pendingCameraId
+      && args.structure_id === structureId && camerasEqual(next, draftCamera)
+    if (changed && !confirmed) {
+      const saved = loadViewerSessionState(
+        browserSessionStorage(), args.structure_id, args.view_revision, args.applied_event_id,
       )
-      : null
-    const restoredState = cachedState === null
-      ? null
-      : reconcileViewerSessionState(
-        cachedState,
-        nextPythonSelection,
-        waitingForSelection,
-      )
-    if (structureChanged || revisionChanged) {
-      if (restoredState === null) {
-        draftCamera = cloneCameraForPlotly(nextApplied)
-        baseAspectRatio = null
-        draftAspectRatio = null
-        selectionModeActive = false
-        pythonSelectedIndices = []
-        draftSelectedIndices = []
-        angleStepInput.value = String(DEFAULT_ANGLE_STEP)
-      } else {
-        draftCamera = cloneCameraForPlotly(restoredState.draftCamera)
-        baseAspectRatio = normalizeAspectRatio(restoredState.baseAspectRatio)
-        draftAspectRatio = normalizeAspectRatio(restoredState.draftAspectRatio)
-        selectionModeActive = restoredState.selectionModeActive
-        pythonSelectedIndices = restoredState.pythonSelectedIndices
-        draftSelectedIndices = restoredState.draftSelectedIndices
-        angleStepInput.value = String(restoredState.angleStep)
-      }
+      const state = saved && reconcileViewerSessionState(saved, selection, waitingForSelection)
+      const viewport = args.figure.viewport
+      crop = state?.crop ?? (viewport
+        ? {origin:viewport.origin, pan:viewport.pan, span:viewport.height, zoom:1}
+        : defaultCrop())
+      highlightPreset(crop.preset ?? null)
+      draftCamera = state?.draftCamera ?? next
+      selectionModeActive = state?.selectionModeActive ?? false
+      draftSelectedIndices = state?.draftSelectedIndices ?? selection
+      angleStepInput.value = String(state?.angleStep ?? 90)
+    } else if (waitingForSelection || !atomIndexSetsEqual(selection, pythonSelectedIndices)) {
+      draftSelectedIndices = selection
     }
+    activeArgs = args
     structureId = args.structure_id
     viewRevision = args.view_revision
-    appliedCamera = nextApplied
-    const pythonSelectionChanged = !atomIndexSetsEqual(
-      nextPythonSelection,
-      pythonSelectedIndices,
-    )
-    extreme3dInteraction = args.extreme_3d_interaction === true
-    axisVectors = args.axis_vectors ?? null
-    showAxes = args.show_axes === true
-    if (
-      (restoredState === null && (structureChanged || revisionChanged))
-      || pythonSelectionChanged
-      || waitingForSelection
-    ) {
-      draftSelectedIndices = nextPythonSelection
+    pythonSelectedIndices = selection
+    if (changed) pendingCameraId = null
+    waitingForPython = waitingForSelection = false
+    appliedCamera = next
+    axes = args.show_axes ? args.axis_vectors : null
+    axisCameras = args.axis_cameras
+    scene = args.figure
+    bounds = scene.bounds
+    if (!renderer) renderer = createRenderer(graph, text("error.webgl"))
+    renderer.setAtoms(scene, draftSelectedIndices)
+    renderer.setSurface(scene.surface)
+    download.hidden = !args.export_3d
+    hover.hidden = true
+    for (const control of presets) {
+      const mode = control.dataset.preset
+      control.disabled = mode !== "full" && !scene.views[mode]
+      control.title = control.disabled ? text("preset.unavailable") : control.textContent
     }
-    pythonSelectedIndices = nextPythonSelection
-    waitingForPython = false
-    waitingForSelection = false
-
-    const layout = structuredClone(args.figure.layout ?? {})
-    layout.scene = {
-      ...(layout.scene ?? {}),
-      camera: cloneCameraForPlotly(draftCamera),
-      uirevision: viewRevision,
-    }
-    if (draftAspectRatio !== null) {
-      layout.scene.aspectmode = "manual"
-      layout.scene.aspectratio = normalizeAspectRatio(draftAspectRatio)
-    }
-    const config = {
-      displaylogo: false,
-      responsive: true,
-      scrollZoom: true,
-      ...(args.figure.config ?? {}),
-    }
-    await Plotly.react(graph, args.figure.data ?? [], layout, config)
-    const renderedAspectRatio = normalizeAspectRatio(
-      graph?._fullLayout?.scene?.aspectratio,
-    )
-    draftAspectRatio = renderedAspectRatio
-    if (baseAspectRatio === null) {
-      baseAspectRatio = renderedAspectRatio
-    }
-    await syncViewerTraceStyles()
-    graph.removeAllListeners("plotly_relayout")
-    graph.on("plotly_relayout", update => {
-      if (!isUserInitiatedRelayout(lastUserInteractionAt, performance.now())) {
-        return
-      }
-      try {
-        const nextAspectRatio = mergeRelayoutAspectRatio(
-          draftAspectRatio,
-          update,
-        )
-        const zoomChanged = !aspectRatiosEqual(
-          draftAspectRatio,
-          nextAspectRatio,
-        )
-        draftCamera = mergeRelayoutCamera(draftCamera, update)
-        draftAspectRatio = nextAspectRatio
-        scheduleAxisOverlayRefresh(refreshAxisOverlay)
-        setDirtyState()
-        if (zoomChanged) {
-          scheduleTraceStyleSync()
-        }
-        scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
-      } catch (error) {
-        status.textContent = text("error.camera", {detail: error.message})
-        button.disabled = true
-      }
-    })
+    render()
     setDirtyState()
     setToolControlsEnabled(true)
     updateSelectionControls()
-    scheduleAxisOverlayRefresh(refreshAxisOverlay)
-    scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
+    if (args.export_3d && args.export_request && args.export_request !== lastRequest) {
+      lastRequest = args.export_request
+      void saveImage()
+    }
   } catch (error) {
-    void layerQueue.run(restoreInteractionLayers).catch(reportError)
-    reportError(error, "error.load")
-    button.disabled = true
-    selectionModeActive = false
-    // 画面没有加载成功，旧的方向指示不再可信。
-    updateAxisOverlay([])
-    updateSelectionControls()
+    status.textContent = viewerMessages ? text("error.load", {detail:error.message}) : error.message
     setToolControlsEnabled(false)
+    button.disabled = download.hidden = true
+    for (const preset of presets) preset.disabled = true
   } finally {
     Streamlit.setFrameHeight()
   }
 }
 
+function highlightPreset(mode) {
+  crop.preset = mode
+  for (const p of presets) p.setAttribute("aria-pressed", String(p.dataset.preset === mode))
+}
+
+for (const preset of presets) {
+  preset.addEventListener("click", () => {
+    const mode = preset.dataset.preset
+    const target = scene.views[mode]
+    crop = defaultCrop()
+    if (target) {
+      crop.origin = target.center
+      crop.span = target.span
+    }
+    highlightPreset(mode)
+    showDraftCamera(target ? closeupCamera(target) : appliedCamera)
+  })
+}
+
+installSelectionTouchGuard(viewerWrap, () => selectionModeActive)
+viewerWrap.addEventListener("contextmenu", event => event.preventDefault())
+viewerWrap.addEventListener("pointerdown", event => {
+  if (selectionModeActive || shouldBlockViewerGesture(event) || !view) return
+  hover.hidden = true
+  drag = {id:event.pointerId, x:event.clientX, y:event.clientY, pan:event.shiftKey || event.button === 1}
+  viewerWrap.setPointerCapture(event.pointerId)
+})
+
+function rotatePixels(camera, delta, negative, positive) {
+  if (Math.abs(delta) < .1) return camera
+  return orbitCamera(camera, delta < 0 ? negative : positive, Math.min(90, Math.abs(delta)))
+}
+
+viewerWrap.addEventListener("pointermove", event => {
+  if (!view) return
+  if (drag?.id !== event.pointerId) {
+    if (selectionGesture) { hover.hidden = true; return }
+    const {x,y} = pointerPosition(event)
+    const hit = y <= layout().height ? pickAtom(projectedAtoms, x, y, 1) : null
+    hover.hidden = !hit
+    if (hit) {
+      hover.textContent = scene.labels[hit.row]
+      hover.style.left = Math.max(0, Math.min(x + 12, viewerWrap.clientWidth - hover.offsetWidth - 4)) + "px"
+      hover.style.top = Math.max(0, y - 32) + "px"
+    }
+    return
+  }
+  const dx = event.clientX - drag.x, dy = event.clientY - drag.y
+  drag.x = event.clientX
+  drag.y = event.clientY
+  if (drag.pan) {
+    const unit = view.width / viewerWrap.clientWidth
+    crop.pan = [crop.pan[0] + dx*unit, crop.pan[1] - dy*unit]
+  } else {
+    if (!crop.span) crop.span = view.height * crop.zoom
+    draftCamera = rotatePixels(draftCamera, dx*.37, "right", "left")
+    draftCamera = rotatePixels(draftCamera, dy*.37, "down", "up")
+  }
+  highlightPreset(null)
+  cameraMotion()
+})
+
+viewerWrap.addEventListener("pointerleave", () => { hover.hidden = true })
+viewerWrap.addEventListener("lostpointercapture", event => {
+  if (drag?.id !== event.pointerId) return
+  drag = null
+  setDirtyState()
+})
+
+viewerWrap.addEventListener("wheel", event => {
+  if (!view) return
+  event.preventDefault()
+  const factor = Math.exp(Math.max(-.5, Math.min(.5, -event.deltaY * (event.deltaMode ? .03 : .0017))))
+  const next = Math.max(.05, Math.min(100, crop.zoom * factor))
+  const {x,y} = pointerPosition(event)
+  const {width, height} = layout()
+  const d = (crop.zoom / next - 1) * view.width / width
+  crop.pan = [crop.pan[0] + (x - width/2) * d, crop.pan[1] + (height/2 - y) * d]
+  crop.zoom = next
+  hover.hidden = true
+  highlightPreset(null)
+  setDirtyState()
+  cameraMotion()
+}, {passive:false})
+
+download.addEventListener("click", saveImage)
+graph.addEventListener("webglcontextlost", event => {
+  event.preventDefault()
+  renderer = null
+  status.textContent = text("error.webgl")
+})
+graph.addEventListener("webglcontextrestored", () => onRender({detail:{args:activeArgs}}))
+new ResizeObserver(() => {
+  if (!renderer) return
+  setDirtyState()
+  schedule()
+  Streamlit.setFrameHeight()
+}).observe(document.querySelector(".viewer-shell"))
 
 selectionModeButton.addEventListener("click", () => {
   if (selectionModeButton.disabled) {
@@ -724,18 +476,8 @@ selectionModeButton.addEventListener("click", () => {
   selectionModeActive = !selectionModeActive
   hideSelectionBox()
   selectionGesture = null
-  refreshProjectedAtoms()
   updateSelectionControls()
 })
-
-
-viewerWrap.addEventListener("click", event => {
-  if (!shouldConsumeSelectionClick(selectionModeActive, event)) {
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
-}, {capture: true})
 
 
 clearSelectionButton.addEventListener("click", () => {
@@ -769,8 +511,8 @@ viewerWrap.addEventListener("pointerdown", event => {
   }
   event.preventDefault()
   event.stopPropagation()
-  refreshProjectedAtoms()
   const start = pointerPosition(event)
+  if (start.y > layout().height) return
   selectionGesture = { pointerId: event.pointerId, start, end: start }
   viewerWrap.setPointerCapture?.(event.pointerId)
   showSelectionBox(start, start)
@@ -802,7 +544,7 @@ viewerWrap.addEventListener("pointerup", event => {
   viewerWrap.releasePointerCapture?.(event.pointerId)
   hideSelectionBox()
   if (dragDistance < DRAG_THRESHOLD) {
-    const atom = selectionSpatialIndex?.nearest(end, CLICK_HIT_RADIUS) ?? null
+    const atom = pickAtom(projectedAtoms, end.x, end.y)
     if (atom !== null) {
       draftSelectedIndices = toggleAtomIndex(
         draftSelectedIndices,
@@ -812,7 +554,7 @@ viewerWrap.addEventListener("pointerup", event => {
   } else {
     draftSelectedIndices = addAtomIndices(
       draftSelectedIndices,
-      selectionSpatialIndex?.insideRectangle({
+      new SelectionSpatialIndex(projectedAtoms).insideRectangle({
         x0: start.x,
         y0: start.y,
         x1: end.x,
@@ -826,7 +568,6 @@ viewerWrap.addEventListener("pointerup", event => {
 
 
 viewerWrap.addEventListener("pointercancel", event => {
-  void layerQueue.run(restoreInteractionLayers).catch(reportError)
   if (selectionGesture?.pointerId !== event.pointerId) {
     return
   }
@@ -836,14 +577,10 @@ viewerWrap.addEventListener("pointercancel", event => {
 }, { capture: true })
 
 
-new ResizeObserver(() => {
-  scheduleProjectedAtomsRefresh(refreshProjectedAtoms)
-}).observe(graph)
-
-
 for (const control of orbitButtons) {
   control.addEventListener("click", async () => {
     try {
+      highlightPreset(null)
       const step = normalizeAngleStep(angleStepInput.value)
       await showDraftCamera(orbitCamera(draftCamera, control.dataset.orbit, step))
     } catch (error) {
@@ -859,6 +596,8 @@ angleStepInput.addEventListener("change", persistViewerSession)
 for (const control of axisButtons) {
   control.addEventListener("click", async () => {
     try {
+      crop = defaultCrop()
+      highlightPreset(null)
       await showDraftCamera(cameraFromAxisPreset(axisCameras, control.dataset.axis))
     } catch (error) {
       status.textContent = text("error.adjust", {detail: error.message})
@@ -872,12 +611,14 @@ button.addEventListener("click", () => {
     return
   }
   waitingForPython = true
+  pendingCameraId = nextEventId()
   setDirtyState()
   Streamlit.setComponentValue(makeApplyCameraEvent(
     structureId,
-    nextEventId(),
+    pendingCameraId,
     draftCamera,
     viewRevision,
+    draftViewport(),
   ))
 })
 

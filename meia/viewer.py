@@ -1,19 +1,21 @@
-"""Plotly 3D Figure 生成与 AtomViewer 组件 seam。"""
+"""Build the shared atom and bond scene for the WebGL viewer."""
 
 from __future__ import annotations
 
 import numbers
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import numpy as np
 import plotly.graph_objects as go
 from matplotlib.colors import to_rgb
 
+from .depth_fade import ATOM_RANGE, FULL_DEPTH_ANGSTROM, SURFACE_RANGE, scene_bounds
+from .interface_surface import interface_views
 from .style import apply_color_strength
 from .geometry import clip_bond_to_spheres
 from .components.atom_viewer import render_atom_viewer as atom_viewer
-from .hydrogen_bonds import HYDROGEN_BOND_3D_WIDTH
+from .hydrogen_bonds import HYDROGEN_BOND_3D_WIDTH, HYDROGEN_BOND_COLOR
 from .view_state import CameraState
 
 if TYPE_CHECKING:
@@ -162,6 +164,29 @@ def create_3d_figure(
 
     highlighted = _normalized_selection(atoms, selected_atom_indices)
 
+    # Keep the trace API for Python clients. The browser consumes a compact,
+    # unshaded instance description, never the pre-whitened 2D trace colors.
+    row = {(a.source_atom_index, a.replica_translation): i for i, a in enumerate(visible_instances)}
+    legend = config.element_legend(symbols, three_d=True)
+    palette = {e["symbol"]: e["color"] for e in legend}
+    overrides = config.get_atom_color_overrides(len(atoms))
+    surface = render_context.surface
+    bounds_origin, bounds_span = scene_bounds(
+        positions, radii, atoms.cell.array, config.show_unit_cell,
+        surface.vertices if surface is not None and render_context.surface_settings.enabled else None,
+    )
+    webgl = dict(
+        bounds=dict(origin=bounds_origin.tolist(), span=bounds_span.tolist()),
+        atomRange=ATOM_RANGE, surfaceRange=SURFACE_RANGE, fullDepth=FULL_DEPTH_ANGSTROM,
+        radii=radii.tolist(), strengths=source_strengths[source_atom_indices].tolist(),
+        colors=[overrides.get(i, palette[source_symbols[i]]) for i in source_atom_indices],
+        protected=[config.protects_color(i, source_strengths[i]) for i in source_atom_indices],
+        bonds=[], lines=[], marks=[], legend=legend if config.show_legend else [],
+        bondRadius=float(radii.mean() * config.bond_width_ratio / 2) if len(radii) else 0.,
+        brightness=config.brightness_3d, fade=config.depth_fade, transparent=config.transparent,
+        views=interface_views(atoms, render_context),
+        viewport=asdict(config.viewport) if config.viewport else None,
+    )
     fig = go.Figure()
     atom_marker_sizes = radii * 15
     fig.add_trace(go.Scatter3d(
@@ -271,6 +296,8 @@ def create_3d_figure(
             )
             if segment is None:
                 continue
+            webgl["bonds"].append([row[bond_instance.atom_i_key], row[bond_instance.atom_j_key],
+                                   segment.midpoint.tolist()])
             identity = [
                 bond_instance.bond_instance_id,
                 int(bond.i),
@@ -369,6 +396,10 @@ def create_3d_figure(
                 [int(value) for value in hydrogen_instance.image_shift],
                 [int(value) for value in acceptor_instance.image_shift],
             ]
+            webgl["lines"].append([
+                segment.start.tolist(), segment.end.tolist(), HYDROGEN_BOND_COLOR,
+                hydrogen_bond.color_strength,
+            ])
             _append_segment(
                 hydrogen_by_color.setdefault(
                     hydrogen_bond.color, _empty_segments(),
@@ -417,6 +448,7 @@ def create_3d_figure(
         ]
         cell_x, cell_y, cell_z = [], [], []
         for start, end in edges:
+            webgl["lines"].append([vertices[start].tolist(), vertices[end].tolist(), "#848990", None])
             cell_x.extend([vertices[start, 0], vertices[end, 0], None])
             cell_y.extend([vertices[start, 1], vertices[end, 1], None])
             cell_z.extend([vertices[start, 2], vertices[end, 2], None])
@@ -445,6 +477,7 @@ def create_3d_figure(
         if settings.mark:
             members = set(surface.indices)
             mask = np.asarray([i in members for i in source_atom_indices], dtype=bool)
+            webgl["marks"] = np.flatnonzero(mask).tolist()
             centers = positions[mask]
             fig.add_trace(go.Scatter3d(
                 x=centers[:, 0], y=centers[:, 1], z=centers[:, 2], mode="markers",
@@ -455,6 +488,7 @@ def create_3d_figure(
     active_camera = camera or CameraState()
     background = "rgba(0,0,0,0)" if config.transparent else "#FFFFFF"
     fig.update_layout(
+        meta={"meia_webgl": webgl},
         scene=dict(
             aspectmode="data",
             camera=active_camera.to_plotly_dict(),

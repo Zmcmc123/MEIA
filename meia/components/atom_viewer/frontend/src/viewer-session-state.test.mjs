@@ -28,8 +28,7 @@ const state = {
     center: {x: 0, y: 0, z: 0},
     projection: {type: "orthographic"},
   },
-  baseAspectRatio: {x: 2, y: 1, z: 1},
-  draftAspectRatio: {x: 3, y: 1.5, z: 1.5},
+  crop: {origin:[1,2,3], span:15.5, zoom:1.5, pan:[-2,1]},
   selectionModeActive: true,
   pythonSelectedIndices: [1],
   draftSelectedIndices: [1, 3],
@@ -118,3 +117,14 @@ test("malformed or unavailable browser storage fails closed", () => {
 })
 
 
+
+test("only an acknowledged camera event carries its closeup through a revision change", () => {
+  const storage = memoryStorage()
+  const closeup = {...state, crop:{...state.crop, preset:"gas"}}
+  saveViewerSessionState(storage, "a", "revision-a", closeup, "apply-1")
+  assert.equal(loadViewerSessionState(storage, "a", "revision-b", "apply-2"), null)
+  assert.equal(loadViewerSessionState(storage, "b", "revision-b", "apply-1"), null)
+  assert.deepEqual(loadViewerSessionState(storage, "a", "revision-b", "apply-1"), closeup)
+  saveViewerSessionState(storage, "a", "revision-b", closeup)
+  assert.equal(loadViewerSessionState(storage, "a", "revision-c", "apply-1"), null)
+})

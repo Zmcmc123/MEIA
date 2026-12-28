@@ -82,6 +82,7 @@ def test_preview_is_exactly_two_device_pixels_per_css_pixel(sample_atoms, contex
     with Image.open(BytesIO(payload)) as image:
         assert image.format == "PNG"
         assert image.size == (1800, 1350)
+        assert image.getpixel((0, 0))[3] == 0  # The white backing belongs to HTML only.
     assert (PREVIEW_CSS_WIDTH, PREVIEW_CSS_HEIGHT) == (900, 675)
     assert (PREVIEW_PIXEL_WIDTH, PREVIEW_PIXEL_HEIGHT) == (1800, 1350)
 
@@ -101,6 +102,7 @@ def test_preview_html_preserves_two_x_source_without_streamlit_resampling():
     assert 'height="675"' in markup
     assert "data:image/png;base64,c3ludGhldGljLXBuZw==" in markup
     assert "meia-2d-preview" in markup
+    assert "background-color:#fff" in markup and "color-scheme:light" in markup
     assert 'alt="Flattened 2D atomic-structure preview"' in markup
 
 

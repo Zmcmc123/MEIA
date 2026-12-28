@@ -24,7 +24,7 @@ from .style import (AtomCellSettings, AtomColorOverride, AtomColorStrength, Atom
                     ViewSettings, compact_color_strengths, resolved_color_strengths, validate_atom_selection_settings)
 from .bond_rules import AtomBondOverride, BondPairRule, BondStrokeStyle, normalize_element_pair
 from .periodic_display import CellPeriodicSettings, PeriodicRange
-from .view_state import CameraState
+from .view_state import CameraState, Viewport
 from .state import VisualizationState, apply_portable_style
 from .i18n import LocalizedError
 from .interface_surface import SurfaceSettings
@@ -385,6 +385,11 @@ _STYLE = _Obj("preset", {
     "atoms": _Obj("atoms", {
         "outline_width": _Leaf("atoms.outline_width", _number),
         "element_colors": _Obj("atoms.element_colors", {}, strict=False, write=_ordered_element_mapping),
+        "element_colors_3d": _Leaf("atoms.element_colors_3d", _identity, _ordered_element_mapping,
+                                   optional=True, default={}),
+        "brightness_3d": _Leaf("atoms.brightness_3d", _number, optional=True, default=0.97),
+        "depth_fade": _Leaf("atoms.depth_fade", _number, optional=True, default=0.93),
+        "show_legend": _Leaf("atoms.show_legend", _boolean, optional=True, default=True),
     }, make=AtomCellSettings, attr="atom_cell"),
     "bonds": _Obj("bonds", {
         "draw_bonds": _Leaf("bonds.draw_bonds", _boolean),
@@ -474,6 +479,11 @@ def _atom_item(label: str, make: Callable[..., Any], **extra: Callable[[str], _S
 def _atom_selection(symbols: Sequence[str]) -> _Obj:
     return _Obj("atom_selection", {
         "selected_indices": _Arr(f"{_A}selected_indices", _raw),
+        "fade_exempt_indices": _Leaf(
+            f"{_A}fade_exempt_indices",
+            lambda value, label: tuple(_integer(i, label) for i in _array(value, label)),
+            list, optional=True, default=(),
+        ),
         "color_overrides": _Arr(f"{_A}color_overrides", lambda at: _atom_item(at, AtomColorOverride, color=_raw)),
         "color_strengths": _Arr(f"{_A}color_strengths", lambda at: _atom_item(at, AtomColorStrength, strength=_raw),
                                 check=partial(_check_strengths, symbols=symbols)),
@@ -494,6 +504,8 @@ def _selection_mapping(settings: AtomSelectionSettings, symbols: Sequence[str] |
                      for index, strength in enumerate(resolved_color_strengths(settings, len(symbols))) if strength != 1.0]
     mapping = {"selected_indices": list(settings.selected_atom_indices),
                "color_overrides": lists["color_overrides"].dump(settings.color_overrides)}
+    if settings.fade_exempt_indices:
+        mapping["fade_exempt_indices"] = list(settings.fade_exempt_indices)
     if symbols is None:
         mapping["default_color_strength"] = settings.default_color_strength
     mapping["color_strengths"] = lists["color_strengths"].dump(strengths)
@@ -694,6 +706,8 @@ def visual_state_fingerprint(state: VisualizationState) -> str:
         raise TypeError("可视化状态必须是 VisualizationState")
     payload = {"style": _STYLE.dump(state.style), "interface_surface": asdict(state.surface),
                "atom_selection": _selection_mapping(state.atom_selection, None)}
+    if state.viewport is not None:
+        payload["viewport"] = asdict(state.viewport)
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -717,6 +731,8 @@ def workspace_snapshot_to_json(snapshot: WorkspaceSnapshot) -> str:
     root = _METADATA.dump(snapshot.metadata) | _STYLE.dump(snapshot.state.style)
     if snapshot.state.surface != SurfaceSettings():  # 默认曲面不写出
         root["interface_surface"] = asdict(snapshot.state.surface)
+    if snapshot.state.viewport is not None:
+        root["viewport"] = asdict(snapshot.state.viewport)
     structure = snapshot.structure
     root["structure"] = {
         "source_name": structure.source_name,
@@ -767,8 +783,9 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
     is_snapshot = kind is PresetKind.WORKSPACE_SNAPSHOT
     try:
         # 只有工作状态快照可以携带结构与原子选择；interface_surface 对两者都是可选键。
+        optional = {"interface_surface", "viewport"} if is_snapshot else {"interface_surface"}
         root = _object(root_value, "preset", _ROOT_KEYS | ({"structure", "atom_selection"} if is_snapshot else set())
-                       | ({"interface_surface"} & root_value.keys()))
+                       | (optional & root_value.keys()))
         if not is_snapshot:
             return StylePreset(_METADATA.parse(root), _decode_style(root))  # 元数据先于风格校验
         style = _decode_style(root)
@@ -785,6 +802,7 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
             metadata=_METADATA.parse(root),
             structure=structure,
             state=VisualizationState(style=style, surface=surface,
+                                     viewport=Viewport.from_mapping(root["viewport"]) if "viewport" in root else None,
                                      atom_selection=_atom_selection(structure.symbols).parse(root["atom_selection"])),
         )
     except PresetError:

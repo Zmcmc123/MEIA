@@ -41,6 +41,8 @@ from matplotlib.transforms import Affine2D, Bbox
 
 from ase import Atoms
 
+from .depth_fade import SURFACE_RANGE
+
 from .projection import ProjectionResult, project_periodic_display
 from .geometry import BondGeometry, compute_bond_geometries
 from .state import RenderConfig
@@ -197,13 +199,59 @@ class _LatticeAxesArtist(PathCollection):
         return Bbox.union([path.get_extents(transform) for path in self.get_paths()])
 
 
+def _draw_element_legend(fig, entries, has_axes):
+    """A single editable legend group next to the lattice triad, outside the plot."""
+    if not entries:
+        return
+    ax = fig.axes[0]
+    ax.apply_aspect()
+    content = ax.get_tightbbox().transformed(fig.dpi_scale_trans.inverted())
+    largest = max(item["radius"] for item in entries)
+    columns = min(11, len(entries))
+    rows = (len(entries) + columns - 1) // columns
+    handles = [
+        Line2D([], [], linestyle="none", marker="o", markeredgewidth=.45,
+               markerfacecolor=e["color"], markeredgecolor="#333942",
+               markersize=13 * e["radius"] / largest, label=e["symbol"])
+        for e in entries
+    ]
+    legend = fig.legend(handles=handles, loc="center left", frameon=False, ncol=columns,
+                        fontsize=9, columnspacing=1, handletextpad=.4, handlelength=1.5,
+                        borderpad=0, borderaxespad=0, labelspacing=.85)
+    legend.set_gid("meia-element-legend")
+    reserve = LATTICE_RESERVE_PT + 5 if has_axes else 0
+    legend_width = legend.get_window_extent().width * 72 / fig.dpi
+    # A tall slab can be narrower than the legend. Center the expanded footer.
+    extra = max(0, reserve + legend_width - content.width * 72) / 2
+    fig._meia_legend = (legend, content, has_axes, rows, extra, ax.get_position(original=True).frozen())
+    place_lattice_axes(fig, "export")
+
+
 def place_lattice_axes(fig: plt.Figure, layout: str) -> None:
     """放置晶轴指示：``"export"`` 用结构下方的预留方形，``"preview"`` 用画布左下角。"""
+    extra = 0
+    if hasattr(fig, "_meia_legend"):
+        legend, content, has_axes, rows, extra, original = fig._meia_legend
+        w, h = fig.get_size_inches() * 72
+        rect = original
+        if layout == "preview":
+            x, top = LATTICE_PREVIEW_MARGIN_PT, LATTICE_PREVIEW_MARGIN_PT + max(
+                18 * rows, LATTICE_RESERVE_PT if has_axes else 0)
+            bottom = max(original.y0, (top + 4) / h)
+            if bottom < original.y1:
+                rect = Bbox.from_extents(original.x0, bottom, original.x1, original.y1)
+        else:
+            x, top = 72 * content.x0 - extra, 72 * content.y0 - LATTICE_EXPORT_GAP_PT
+        if has_axes:
+            x += LATTICE_RESERVE_PT + 5
+        y = top - max(9 * rows, LATTICE_RESERVE_PT / 2 if has_axes else 0)
+        fig.axes[0].set_position(rect)
+        legend.set_bbox_to_anchor((x / w, y / h), transform=fig.transFigure)
     overlay: LatticeAxesOverlay | None = getattr(fig, "_meia_lattice_axes", None)
     if overlay is None:
         return
     if layout == "export":
-        origin = overlay.export_origin
+        origin = (overlay.export_origin[0] - extra / 72, overlay.export_origin[1])
     elif layout == "preview":
         margin = (LATTICE_PREVIEW_MARGIN_PT + LATTICE_RESERVE_PT / 2) / 72.0
         origin = (margin, margin)
@@ -301,8 +349,22 @@ def render(
     ax.set_aspect("equal")
     ax.set_axis_off()
 
+    rows = range(proj.natoms)
+    if config.viewport is not None:
+        # Keep complete editable groups for intersecting objects. Clip only at
+        # the viewport edge, without removing an offscreen endpoint needed by a bond.
+        def intersects(a, b, pad=0.):
+            return (max(a[0], b[0]) >= -pad and min(a[0], b[0]) <= proj.width + pad
+                    and max(a[1], b[1]) >= -pad and min(a[1], b[1]) <= proj.height + pad)
+
+        rows = [i for i, p in enumerate(proj.positions_2d) if intersects(p, p, 1.12 * proj.radii_2d[i])]
+        bond_geoms = [g for g in bond_geoms if intersects(
+            g.pos_a, g.pos_b, max(g.ellipse_a_width, g.ellipse_b_width) / 2)]
+        hydrogen_bond_geoms = [g for g in hydrogen_bond_geoms if intersects(g.start, g.end)]
+        ax.set_position([.05, .10, .9, .86])
+
     items = []
-    for i in range(proj.natoms):
+    for i in rows:
         z = proj.depths[i] * _DEPTH_SCALE + 4
         items.append((z, "atom", i))
     for k, geom in enumerate(bond_geoms):
@@ -322,8 +384,8 @@ def render(
                 fig._meia_svg_surface_layers = (layers, svg_layers)
         if surface_settings.mark:
             members = set(surface.indices)
-            for i, source in enumerate(proj.source_atom_indices):
-                if source in members:
+            for i in rows:
+                if proj.source_atom_indices[i] in members:
                     ring = Circle(proj.positions_2d[i], 1.12 * proj.radii_2d[i], fill=False,
                                   edgecolor="#B26917", linewidth=1.2,
                                   zorder=proj.depths[i] * _DEPTH_SCALE + 5)
@@ -347,7 +409,7 @@ def render(
     }
     fig._meia_atom_manifest = {
         _atom_instance_id(proj, index): _atom_metadata(proj, index)
-        for index in range(proj.natoms)
+        for index in rows
     }
     fig._meia_hydrogen_bond_manifest = {
         geom.hydrogen_bond.instance_id: _hydrogen_bond_metadata(geom)
@@ -355,13 +417,32 @@ def render(
     }
     ax.set_xlim(0, proj.width)
     ax.set_ylim(0, proj.height)
+    if config.viewport is not None:
+        # All structure layers share one clipping rectangle. Figure-level
+        # annotations are added later, outside the clipped data area.
+        for artist in (*ax.patches, *ax.lines, *ax.collections):
+            artist.set_clip_path(ax.patch)
+            artist.set_clip_on(True)
     return fig
 
 
 def _draw_surface(ax, proj, surface, opacity, layer_depths):
     vertices = surface.vertices @ proj.rotation_matrix * proj.scale - proj.offset
     triangles = vertices[surface.faces]
-    depth = triangles[:, :, 2].mean(axis=1) * _DEPTH_SCALE
+    xy = triangles[:, :, :2]
+    visible = ((xy.max(axis=1) >= 0) & (xy.min(axis=1) <= [proj.width, proj.height])).all(axis=1)
+    if not visible.any():
+        return []
+    triangles = triangles[visible]
+    colors = surface.colors[visible]
+    z = triangles[:, :, 2].mean(axis=1)
+    if proj.depth_fade is not None and proj.depth_fade.amount:
+        # One color per editable triangle, sampled at its centroid.
+        fog = proj.depth_fade.fog(z / proj.scale, SURFACE_RANGE)
+        colors = colors + (np.array([.99, .99, 1.]) - colors) * (.49 * fog[:, None])
+        colors = np.column_stack((colors, opacity * (1 - .32 * fog)))
+        opacity = None
+    depth = z * _DEPTH_SCALE
     order = np.argsort(depth, kind="stable")
     # Keep faces with no intervening atom or bond in one editable SVG group.
     layers = np.searchsorted(layer_depths, depth[order])
@@ -369,7 +450,7 @@ def _draw_surface(ax, proj, surface, opacity, layer_depths):
     collections = []
     for group, indices in enumerate(np.split(order, cuts)):
         collection = PolyCollection(
-            triangles[indices, :, :2], facecolors=surface.colors[indices], edgecolors="none",
+            triangles[indices, :, :2], facecolors=colors[indices], edgecolors="none",
             alpha=opacity, antialiaseds=False, zorder=float(depth[indices[0]]),
         )
         collection.set_gid(f"meia-interface-surface-{group}")
@@ -664,4 +745,8 @@ def render_2d(
             proj.rotation_matrix,
             effective_config.stroke_color,
         )
+    if effective_config.show_legend:
+        symbols = atoms.get_chemical_symbols()
+        entries = effective_config.element_legend(symbols[i] for i in proj.source_atom_indices)
+        _draw_element_legend(fig, entries, render_context.lattice_axes is not None)
     return fig

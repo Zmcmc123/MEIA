@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from math import sqrt
+from math import isfinite, sqrt
 from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
@@ -215,6 +215,38 @@ def camera_for_lattice_axis(
 
 
 @dataclass(frozen=True)
+class Viewport:
+    """Applied orthographic window in Å, excluding toolbars and the legend."""
+
+    origin: Vector3
+    pan: tuple[float, float]
+    width: float
+    height: float
+
+    def __post_init__(self) -> None:
+        def number(value):
+            return type(value) in (int, float) and abs(value) <= 1e12 and isfinite(value)
+
+        for name, size in (("origin", 3), ("pan", 2)):
+            values = getattr(self, name)
+            if (not isinstance(values, (tuple, list)) or len(values) != size
+                    or not all(map(number, values))):
+                raise CameraValidationError(f"invalid viewport {name}")
+            object.__setattr__(self, name, tuple(map(float, values)))
+        for name in ("width", "height"):
+            value = getattr(self, name)
+            if not number(value) or value <= 1e-9:
+                raise CameraValidationError(f"invalid viewport {name}")
+            object.__setattr__(self, name, float(value))
+
+    @classmethod
+    def from_mapping(cls, value):
+        if not isinstance(value, Mapping) or set(value) != {"origin", "pan", "width", "height"}:
+            raise CameraValidationError("invalid viewport fields")
+        return cls(**value)
+
+
+@dataclass(frozen=True)
 class ApplyCameraEvent:
     """浏览器点击“应用当前视角”后提交的规范化事件。"""
 
@@ -222,6 +254,7 @@ class ApplyCameraEvent:
     structure_id: str
     view_revision: str
     camera: CameraState
+    viewport: Viewport | None = None
 
 
 @dataclass(frozen=True)
@@ -248,6 +281,7 @@ class AcceptedCameraEvent:
     event_id: str
     camera: CameraState
     rotation_matrix: np.ndarray
+    viewport: Viewport | None = None
 
 
 @dataclass(frozen=True)
@@ -312,6 +346,7 @@ def parse_apply_camera_event(value: object) -> ApplyCameraEvent | None:
     try:
         raw_camera = value["camera"]
         camera = CameraState.from_mapping(raw_camera)
+        viewport = Viewport.from_mapping(value["viewport"]) if "viewport" in value else None
     except (KeyError, CameraValidationError, TypeError) as exc:
         raise ViewerEventError(f"invalid viewer camera: {exc}") from exc
     return ApplyCameraEvent(
@@ -319,6 +354,7 @@ def parse_apply_camera_event(value: object) -> ApplyCameraEvent | None:
         structure_id=structure_id,
         view_revision=view_revision,
         camera=camera,
+        viewport=viewport,
     )
 
 
@@ -384,6 +420,7 @@ def accept_apply_camera_event(
         event_id=event.event_id,
         camera=event.camera,
         rotation_matrix=camera_to_rotation_matrix(event.camera),
+        viewport=event.viewport,
     )
 
 

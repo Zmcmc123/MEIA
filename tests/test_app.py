@@ -781,3 +781,87 @@ def test_download_json_bytes_are_cached_until_the_state_changes(monkeypatch):
     assert real(session_state, active, selected, "n", "0.11.0")[1] != first
     style_n = real(session_state, active, state, "n", "0.11.0")[0]
     assert real(session_state, active, state, "other", "0.11.0")[0] != style_n
+
+
+def test_export_view_switches_gate_images_independently():
+    app, _active = _loaded_app()
+    assert app.checkbox(key="meia_export_form_3d").value
+    assert app.checkbox(key="meia_export_form_2d").value
+    app.checkbox(key="meia_export_form_2d").uncheck().run()
+    assert not app.exception
+    assert len(app.get("download_button")) == 2  # preset and workspace
+    assert app.button(key="meia_download_3d")
+    app.checkbox(key="meia_export_form_2d").check()
+    app.checkbox(key="meia_export_form_3d").uncheck().run()
+    assert not app.exception
+    assert len(app.get("download_button")) == 3
+    assert all(b.key != "meia_download_3d" for b in app.button)
+
+
+def test_atom_controls_apply_independent_colors_and_restore_only_3d():
+    app, _ = _loaded_app()
+    app.color_picker(key="meia_atom_cell_3d_color_O").set_value("#336699")
+    app.color_picker(key="meia_atom_cell_color_O").set_value("#996633")
+    app.slider(key="meia_atom_cell_brightness").set_value(86)
+    app.slider(key="meia_atom_cell_fade").set_value(24)
+    next(b for b in app.button if b.label == "应用原子设置").click().run()
+    assert not app.exception
+    settings = app.session_state[VISUAL_STATE_KEY].style.atom_cell
+    assert settings.element_colors["O"] == "#996633"
+    assert settings.element_colors_3d["O"] == "#336699"
+    assert (settings.brightness_3d, settings.depth_fade) == (.86, .24)
+    # Streamlit 1.38 AppTest may retain the pre-rerun form alongside the new
+    # one. Reconcile the widget tree before targeting the next submit button.
+    app.run()
+    next(b for b in app.button if b.label == "恢复 3D 配色和光照").click().run()
+    assert not app.exception
+    restored = app.session_state[VISUAL_STATE_KEY].style.atom_cell
+    assert restored.element_colors["O"] == "#996633"
+    assert restored.element_colors_3d == {}
+    assert (restored.brightness_3d, restored.depth_fade) == (.97, .24)
+
+
+def test_exclude_3d_selection_from_fade_then_clear_and_restore_by_number():
+    app, active = _loaded_app()
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_type="select_atoms", atom_indices=[1])
+    app.run(timeout=30)
+
+    def key(field):
+        return atom_selection_draft_widget_key(
+            "meia_atom_selection_" + field, app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY])
+
+    def submit():
+        next(b for b in app.button if b.label == "应用原子操作").click().run(timeout=30)
+        assert not app.exception
+        app.run(timeout=30)
+        assert not app.exception
+        return app.session_state[VISUAL_STATE_KEY].atom_selection
+
+    app.selectbox(key=key("fade")).select("exempt")
+    assert submit().fade_exempt_indices == (1,)
+    assert app.selectbox(key=key("fade")).value == "unchanged"
+    app.checkbox(key=key("clear")).check()
+    cleared = submit()
+    assert cleared.selected_atom_indices == () and cleared.fade_exempt_indices == (1,)
+    assert any("免远景淡化共 1 个原子（O #2）" in c.value for c in app.caption)
+    app.text_input(key=key("range")).input("2")
+    app.selectbox(key=key("fade")).select("restore")
+    assert submit().fade_exempt_indices == ()
+
+
+def test_applying_only_a_zoom_keeps_the_selection_and_updates_2d():
+    app, active = _loaded_app()
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_type="select_atoms", atom_indices=[1])
+    app.run(timeout=30)
+    camera = app.session_state["meia_applied_camera"]
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_type="apply_camera", camera=camera.to_plotly_dict(),
+        viewport=dict(origin=[0,0,0], pan=[.2,-.15], width=1.8, height=1.2))
+    app.run(timeout=30)
+    assert not app.exception
+    state = app.session_state[VISUAL_STATE_KEY]
+    assert state.viewport.pan == (.2, -.15)
+    assert state.atom_selection.selected_atom_indices == (1,)
+    assert state.style.view.camera == camera

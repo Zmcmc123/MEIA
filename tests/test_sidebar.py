@@ -68,6 +68,9 @@ class FakeStreamlit:
             return self.session_state[key]
         return self.values.get(label, default)
 
+    def columns(self, count):
+        return [nullcontext() for _ in range(count)]
+
     def form(self, key, clear_on_submit=False):
         self.form_calls.append((key, clear_on_submit))
         return nullcontext()

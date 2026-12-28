@@ -29,7 +29,7 @@ from .periodic_display import (CellPeriodicSettings, PeriodicRange, estimate_per
                                normalize_periodic_settings)
 from .style import (LIMITS, AtomCellSettings, AtomSelectionSettings, BondModuleSettings, ExportSettings,
                    HydrogenBondSettings, NumericLimit, RadiusMode, SizeProfileSettings,
-                   apply_size_profile_edits, replace_active_bond_width, resolve_active_bond_width,
+                   illustrated_color, apply_size_profile_edits, replace_active_bond_width, resolve_active_bond_width,
                    resolve_display_radii, validate_atom_selection_settings)
 
 VISUAL_STATE_KEY = "meia_visual_state"
@@ -250,7 +250,9 @@ def _atom_cell_state_token(
                 getattr(profile, "reference_radius_angstrom", None), overrides)
 
     return (size_profiles.active_mode.value, items(size_profiles.covalent), items(size_profiles.uniform),
-            settings.outline_width, tuple(sorted(settings.element_colors.items())))
+            settings.outline_width, tuple(sorted(settings.element_colors.items())),
+            tuple(sorted(settings.element_colors_3d.items())), settings.brightness_3d,
+            settings.depth_fade, settings.show_legend)
 
 
 def _synchronize_atom_cell_drafts(
@@ -301,7 +303,7 @@ def render_atom_cell_form(
         return dict(zip(elements, resolve_display_radii(draft, elements)))
 
     with _Form("meia_atom_cell_form", "atom.apply", i18n, error_key="atom.apply_failed",
-               extra={"restore": "atom.restore_colors"}) as form:
+               extra={"restore": "atom.restore_colors", "restore_3d": "atom.restore_3d"}) as form:
         global_scale = _slider(
             i18n.text("atom.global_radius_scale"), LIMITS.GLOBAL_SCALE, profile.global_scale,
             key=f"meia_atom_cell_{prefix}_global_scale",
@@ -336,11 +338,34 @@ def render_atom_cell_form(
             i18n.text("atom.outline_width"), LIMITS.OUTLINE_WIDTH, current.outline_width,
             key="meia_atom_cell_outline_width",
         )
-        selected_colors = {
-            symbol: _color(i18n.text("atom.element_color", symbol=symbol), f"meia_atom_cell_color_{symbol}",
-                           current.element_colors[symbol])
-            for symbol in elements
-        }
+        show_legend = _checkbox(i18n.text("atom.legend"), "meia_atom_cell_legend", current.show_legend)
+        def percent(label, limits, value, key):
+            return st.slider(i18n.text(label), limits.minimum, limits.maximum, round(value * 100),
+                             limits.step, format="%d%%", key=key)
+
+        brightness = percent("atom.brightness", LIMITS.BRIGHTNESS_3D_PERCENT,
+                             current.brightness_3d, "meia_atom_cell_brightness")
+        fade = percent("atom.fade", LIMITS.DEPTH_FADE_PERCENT, current.depth_fade, "meia_atom_cell_fade")
+        st.caption(i18n.text("atom.fade_help"))
+        selected_colors = {}
+        colors_3d = dict(current.element_colors_3d)
+        for symbol in elements:
+            left, right = st.columns(2)
+            with left:
+                selected_colors[symbol] = _color(
+                    i18n.text("atom.element_color", symbol=symbol),
+                    f"meia_atom_cell_color_{symbol}", current.element_colors[symbol])
+            with right:
+                base = illustrated_color(symbol)
+                color = _color(i18n.text("atom.element_color_3d", symbol=symbol),
+                               f"meia_atom_cell_3d_color_{symbol}", colors_3d.get(symbol, base))
+                if color.upper() == base:
+                    colors_3d.pop(symbol, None)
+                else:
+                    colors_3d[symbol] = color
+
+    if "restore_3d" in form.clicked:
+        return AtomFormSubmission(replace(current, element_colors_3d={}, brightness_3d=.97), size_profiles)
 
     if "restore" in form.clicked:
         return AtomFormSubmission(
@@ -352,7 +377,9 @@ def render_atom_cell_form(
         colors = dict(current.element_colors)
         colors.update(selected_colors)
         return AtomFormSubmission(
-            atom_cell=replace(current, outline_width=outline_width, element_colors=colors),
+            atom_cell=replace(current, outline_width=outline_width, element_colors=colors,
+                              element_colors_3d=colors_3d, brightness_3d=brightness / 100,
+                              depth_fade=fade / 100, show_legend=show_legend),
             size_profiles=apply_size_profile_edits(
                 size_profiles, mode=draft_mode, global_scale=global_scale,
                 uniform_reference_radius_angstrom=uniform_reference,
@@ -669,6 +696,17 @@ def render_atom_selection_form(
             i18n.text("selection.target_strength"), 0, 100, 30, 5, format="%d%%",
             key=dk("meia_atom_selection_strength"),
         )
+        fade_choice = _choice(
+            i18n.text("selection.fade"), ("unchanged", "exempt", "restore"),
+            dk("meia_atom_selection_fade"), _option_text(i18n, "selection.fade"),
+        )
+        st.caption(i18n.text("selection.fade.help"))
+        if current.fade_exempt_indices:
+            summary = ", ".join(atom_label(index) for index in current.fade_exempt_indices[:12])
+            st.caption(i18n.text(
+                "selection.fade.summary", count=len(current.fade_exempt_indices),
+                atoms=summary + (" …" if len(current.fade_exempt_indices) > 12 else ""),
+            ))
         change_visibility = _checkbox(
             i18n.text("selection.change_visibility"), dk("meia_atom_selection_change_visibility"))
         visibility_choice = _choice(
@@ -705,6 +743,7 @@ def render_atom_selection_form(
             color_action=color_choice if change_color else "unchanged",
             color=color if change_color and color_choice == "set" else None,
             strength=strength_percent / 100.0 if change_strength else None,
+            fade_exempt={"unchanged": None, "exempt": True, "restore": False}[fade_choice],
             visibility_action=visibility_choice if change_visibility else "unchanged",
             hydrogen_bond_visibility=PAIR_VISIBILITY_VALUES[hydrogen_bond_choice],
             bond_visibility={pair: PAIR_VISIBILITY_VALUES[label] for pair, label in pair_choices.items()},

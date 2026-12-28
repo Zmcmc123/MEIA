@@ -6,6 +6,7 @@ from dataclasses import replace
 from hashlib import sha256
 import os
 import tempfile
+from uuid import uuid4
 
 import matplotlib
 
@@ -370,15 +371,15 @@ def _render_json_imports(active, visual_state, style_upload, snapshot_upload, co
                 st.rerun()
 
 
-def _view_control_token(structure_id: str, style) -> tuple:
+def _view_control_token(structure_id: str, style, viewport=None) -> tuple:
     """决定“预设视角”身份的字段；它们变化时已应用视角回到预设。"""
     view = style.view
-    return (structure_id, view.rotation, view.camera.eye, view.camera.up, view.camera.center)
+    return (structure_id, view.rotation, view.camera.eye, view.camera.up, view.camera.center, viewport)
 
 
 def _initialize_applied_view(structure_id: str, visual_state) -> AppliedViewState:
     """控制令牌变化时重置已应用视角，并让此前处理过的事件 ID 失效。"""
-    control_token = _view_control_token(structure_id, visual_state.style)
+    control_token = _view_control_token(structure_id, visual_state.style, visual_state.viewport)
     required = ("meia_applied_camera", "meia_applied_rotation_matrix", "meia_processed_viewer_event_id", "meia_view_revision")
     if st.session_state.get("meia_view_control_token") != control_token or not all(map(st.session_state.__contains__, required)):
         applied = AppliedViewState(
@@ -418,9 +419,11 @@ def _apply_viewer_event(raw_event, active, visual_state, applied_view, component
         if accepted is None:
             return
         store_applied_view_state(session_state, update_applied_view(applied_view, accepted))
-        visual_state = apply_camera_only(visual_state, accepted.camera)
+        visual_state = apply_camera_only(visual_state, accepted.camera, accepted.viewport)
         store_visual_state(session_state, visual_state)
-        session_state["meia_view_control_token"] = _view_control_token(active.structure_id, visual_state.style)
+        session_state["meia_view_control_token"] = _view_control_token(
+            active.structure_id, visual_state.style, visual_state.viewport
+        )
         st.rerun()
     except ViewerEventError as exc:
         st.error(i18n.error_text(exc, "viewer.event_failed"))
@@ -459,14 +462,28 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                 )
                 if submitted is not None:
                     visual_state = commit(replace_atom_selection(visual_state, submitted))
+                    # Refresh the list and consume one-shot operations before another selection.
+                    revision = _selection_draft_revision(st.session_state)
+                    fade_key = atom_selection_draft_widget_key("meia_atom_selection_fade", revision)
+                    clear_key = atom_selection_draft_widget_key("meia_atom_selection_clear", revision)
+                    if st.session_state[fade_key] != "unchanged" or st.session_state[clear_key]:
+                        st.session_state["meia_pending_atom_selection_indices"] = submitted.selected_atom_indices
+                        st.rerun()
             surface_state = render_surface_controls(active, visual_state, i18n)
             if surface_state is not visual_state:
                 visual_state = commit(surface_state)
         with st.expander(i18n.text("sidebar.export"), expanded=False):
+            c3, c2 = st.columns(2)
+            include_3d = c3.checkbox(i18n.text("export.include_3d"), value=True, key="meia_export_form_3d")
+            include_2d = c2.checkbox(i18n.text("export.include_2d"), value=True, key="meia_export_form_2d")
+            st.caption(i18n.text("export.hint"))
             submitted = render_export_form(style.export, i18n)
             if submitted is not None:
                 visual_state = commit(replace_export(visual_state, submitted))
             export_name = st.text_input(i18n.text("export.name"), value=DEFAULT_EXPORT_STEM, key="meia_preset_name")
+            request = None
+            if include_3d and active is not None and st.button(i18n.text("viewer.download"), key="meia_download_3d"):
+                request = uuid4().hex
             download_container = st.container()
 
         # 基准是最近应用的风格（预设或快照），否则是默认风格。
@@ -485,7 +502,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                 st.session_state[RESET_WIDGET_REINITIALIZE_KEY] = True
                 st.session_state["meia_notice"] = i18n.text("sidebar.reset_done")
                 st.rerun()
-    return visual_state, export_name, download_container
+    return visual_state, export_name, download_container, include_3d, include_2d, request
 
 
 def _render_structure_notices(render_context, visual_state, i18n: I18n) -> None:
@@ -526,9 +543,15 @@ def main() -> None:
     _consume_reset_widget_reinitialize(st.session_state)
     pending_selection = st.session_state.pop("meia_pending_atom_selection_indices", None)
     if pending_selection is not None:
-        st.session_state[
-            atom_selection_draft_widget_key("meia_atom_selection_indices", _selection_draft_revision(st.session_state))
-        ] = list(pending_selection)
+        revision = _selection_draft_revision(st.session_state)
+        for field, value in (
+            ("indices", list(pending_selection)), ("fade", "unchanged"), ("range", ""),
+            ("elements", []), ("invert", False), ("clear", False),
+        ):
+            st.session_state[atom_selection_draft_widget_key("meia_atom_selection_" + field, revision)] = value
+        for key in list(st.session_state):
+            if key.startswith("meia_atom_selection_page_indices_"):
+                st.session_state[key] = []
     _render_main_title(i18n)
     st.caption(i18n.text("app.subtitle"))
     st.caption(i18n.text("app.author"))
@@ -561,7 +584,9 @@ def main() -> None:
     _render_json_imports(active, visual_state, style_upload, snapshot_upload, file_module, i18n)
     with file_module:
         _offer_upload_restore(active, upload_sha256, i18n)
-    visual_state, export_name, download_container = _render_global_forms(active, visual_state, default_style, i18n)
+    visual_state, export_name, download_container, include_3d, include_2d, request = _render_global_forms(
+        active, visual_state, default_style, i18n
+    )
     if active is None:
         with st.sidebar:
             st.caption(i18n.text("file.empty_sidebar_help"))
@@ -601,6 +626,7 @@ def main() -> None:
         structure_id=active.structure_id,
         view_revision=component_revision,
         applied_camera=applied_view.camera,
+        applied_event_id=applied_view.event_id,
         locale=i18n.locale,
         messages=i18n.bundle("viewer"),
         axis_cameras={axis: camera_for_lattice_axis(atoms.cell.array, axis) for axis in ("a", "b", "c")},
@@ -608,11 +634,16 @@ def main() -> None:
         extreme_3d_interaction=complexity.extreme_3d_interaction,
         axis_vectors=None if output_context.lattice_axes is None else output_context.lattice_axes.tolist(),
         show_axes=visual_state.style.cell_periodic.show_axes,
+        export_3d=include_3d,
+        export_name=os.path.splitext(active.source_name)[0] + "_meia_3d",
+        export_request=request,
         key="meia_3d_viewer",
     )
     _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n)
-    export_record = render_2d_section(atoms, output_context, active.structure_id, visual_state, complexity, i18n=i18n)
-    render_export_downloads(download_container, export_record, active, visual_state, export_name, i18n)
+    export_record = render_2d_section(atoms, output_context, active.structure_id, visual_state,
+                                      complexity, i18n=i18n, include_2d=include_2d)
+    render_export_downloads(download_container, export_record, active, visual_state,
+                            export_name, i18n, include_2d=include_2d)
 
 
 if __name__ == "__main__":

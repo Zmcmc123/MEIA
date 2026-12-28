@@ -32,6 +32,11 @@
           <button class="tool-button axis-button" type="button" data-axis="b" disabled>b <span>(010)</span></button>
           <button class="tool-button axis-button" type="button" data-axis="c" disabled>c <span>(001)</span></button>
         </div>
+        <div id="closeups" class="axis-presets">
+          <button class="tool-button" type="button" data-preset="full" disabled></button>
+          <button class="tool-button" type="button" data-preset="gas" disabled></button>
+          <button class="tool-button" type="button" data-preset="solid" disabled></button>
+        </div>
       </div>
       <div id="selection-tools" class="selection-tools">
         <button
@@ -52,16 +57,9 @@
         <button id="confirm-selection" type="button" disabled></button>
       </div>
       <div id="viewer-wrap">
-        <div id="viewer"></div>
-        <svg
-          id="axis-overlay"
-          class="axis-overlay"
-          width="88"
-          height="92"
-          viewBox="0 0 88 92"
-          aria-hidden="true"
-          hidden
-        ></svg>
+        <canvas id="viewer"></canvas>
+        <canvas id="annotations" aria-hidden="true"></canvas>
+        <span id="hover" hidden></span>
         <svg
           id="selection-overlay"
           aria-hidden="true"
@@ -71,6 +69,7 @@
       </div>
       <div class="viewer-controls">
         <button id="apply-camera" type="button" disabled></button>
+        <button id="download" type="button" class="tool-button" hidden></button>
         <span id="status" role="status" aria-live="polite"></span>
       </div>
     </main>

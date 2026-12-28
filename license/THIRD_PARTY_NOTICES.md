@@ -72,7 +72,7 @@ The archived text in each “License copy” link is copied verbatim from the in
 | `wordwrapjs` | 4.0.1 | MIT | [text](THIRD_PARTY_LICENSES/frontend/wordwrapjs@4.0.1.txt) |
 | `typical` (nested under `wordwrapjs`) | 5.2.0 | MIT | [text](THIRD_PARTY_LICENSES/frontend/wordwrapjs__node_modules__typical@5.2.0.txt) |
 
-The Plotly bundle's retained comment points to `plotly.min.js.LICENSE.txt`. An exact source copy is kept at `meia/components/atom_viewer/frontend/public/assets/plotly.min.js.LICENSE.txt`; Vite copies it to `meia/components/atom_viewer/frontend/dist/assets/plotly.min.js.LICENSE.txt` on every build. Both files have the same SHA-256 as the npm package's `LICENSE` file.
+The WebGL viewer no longer bundles Plotly.js. The Plotly.js row above and `plotly.min.js.LICENSE.txt` are retained for historical builds. An exact source copy is kept at `meia/components/atom_viewer/frontend/public/assets/plotly.min.js.LICENSE.txt`; Vite copies it to `meia/components/atom_viewer/frontend/dist/assets/plotly.min.js.LICENSE.txt` on every build. Both files have the same SHA-256 as the npm package's `LICENSE` file.
 
 ## Build-only frontend dependencies
 

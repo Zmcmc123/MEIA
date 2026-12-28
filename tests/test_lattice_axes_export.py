@@ -15,7 +15,7 @@ from meia.export import export_figure
 from meia.periodic_display import CellPeriodicSettings
 from meia.renderer import LATTICE_EXPORT_GAP_PT, LATTICE_RESERVE_PT, render_2d
 from meia.state import RenderConfig, VisualizationState, resolve_render_context
-from meia.style import PortableStyle
+from meia.style import AtomCellSettings, PortableStyle
 
 
 PAD_IN = rcParams["savefig.pad_inches"]
@@ -23,9 +23,12 @@ DPI = 96
 CELL = [5.43] * 3
 
 
-def _render(show_axes, cell=CELL):
+def _render(show_axes, cell=CELL, *, legend=False):
     atoms = Atoms("Si2", positions=[[0, 0, 0], [1.36, 1.36, 1.36]], cell=cell, pbc=True)
-    state = VisualizationState(style=PortableStyle(cell_periodic=CellPeriodicSettings(show_axes=show_axes)))
+    state = VisualizationState(style=PortableStyle(
+        atom_cell=AtomCellSettings(show_legend=legend),
+        cell_periodic=CellPeriodicSettings(show_axes=show_axes),
+    ))
     return render_2d(atoms, resolve_render_context(atoms, state))
 
 
@@ -100,3 +103,22 @@ def test_export_is_unchanged_when_lattice_axes_are_switched_off(fmt):
     finally:
         for fig in figs:
             plt.close(fig)
+
+
+@pytest.mark.parametrize("fmt", ["svg", "png", "pdf"])
+def test_legend_shares_lattice_row_in_tight_exports(fmt):
+    fig = _render(True, legend=True)
+    try:
+        crop, content, ink = _geometry(fig)
+        legend = fig.legends[0]
+        assert [s.get_text() for s in legend.texts] == ["Si"]
+        bbox = legend.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+        assert ink[0] + ink[2] < bbox.x0 < bbox.x1 < crop[0] + crop[2]
+        assert ink[1] < bbox.y1 and bbox.y0 < ink[1] + ink[3]
+        assert crop[1] <= bbox.y0 < bbox.y1 < content[1]
+        data = export_figure(fig, fmt, RenderConfig(dpi=DPI))
+        assert _exported_size_pt(fmt, data) == pytest.approx((crop[2]*72, crop[3]*72), abs=1)
+        if fmt == "svg":
+            assert b'meia-element-legend' in data and b'meia-lattice-axes' in data
+    finally:
+        plt.close(fig)
