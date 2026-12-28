@@ -46,5 +46,6 @@ pnpm-debug.log*
 *.log
 
 # Local-only internal project documentation
+/AGENTS.md
 docs/agents/
 docs/superpowers/
