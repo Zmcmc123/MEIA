@@ -2,6 +2,8 @@ import { axisDirections } from "./axis-indicator.mjs"
 import { axisOverlayPrimitives, OVERLAY_SIZE } from "./axis-overlay.mjs"
 import { cameraToRotationMatrix } from "./camera-state.mjs"
 
+const FIGURE_FONT = '700 14px Arial, "Liberation Sans", "DejaVu Sans", sans-serif'
+
 function circle(ctx, x, y, radius) {
   ctx.beginPath()
   ctx.arc(x, y, radius, 0, 2 * Math.PI)
@@ -15,29 +17,72 @@ export function annotationLayout(width, axes, count) {
   return {height, cols, rows}
 }
 
+// Match the fill and ink of the editable 2D triad. Use the same lighting
+// direction as the molecular scene for the central sphere.
+const axisColors = {
+  a: ["#E88678", "#A63D39"],
+  b: ["#60B79E", "#186D5C"],
+  c: ["#75A6E3", "#305E9E"],
+}
+
 function drawAxes(ctx, directions) {
   ctx.save()
-  ctx.fillStyle = ctx.strokeStyle = "#303747"
   ctx.textAlign = "center"
   ctx.textBaseline = "middle"
-  ctx.font = "italic 13px sans-serif"
+  ctx.font = FIGURE_FONT
+  ctx.lineJoin = "round"
   for (const p of axisOverlayPrimitives(directions)) {
-    if (p.type === "line") {
+    if (p.part === "origin") {
+      const light = ctx.createRadialGradient(p.cx - 1.5, p.cy - 1.7, 0, p.cx, p.cy, p.r)
+      light.addColorStop(0, "#FFFFFF")
+      light.addColorStop(.45, "#C1D0E0")
+      light.addColorStop(1, "#8395AE")
+      circle(ctx, p.cx, p.cy, p.r)
+      ctx.fillStyle = light
+      ctx.fill()
+      ctx.strokeStyle = "#344154"
+      ctx.lineWidth = 1
+      ctx.stroke()
+      continue
+    }
+    const [fill, ink] = axisColors[p.axis ?? p.text]
+    if (p.part === "shaft") {
       ctx.beginPath()
       ctx.moveTo(p.x1, p.y1)
       ctx.lineTo(p.x2, p.y2)
-      ctx.lineWidth = 1.5
+      ctx.lineWidth = 4
+      ctx.strokeStyle = ink
+      ctx.stroke()
+      ctx.lineWidth = 2.5
+      ctx.strokeStyle = fill
       ctx.stroke()
     } else if (p.type === "polygon") {
       ctx.beginPath()
-      p.points.forEach(([x,y]) => ctx.lineTo(x,y))
+      for (const [x, y] of p.points) ctx.lineTo(x, y)
+      ctx.closePath()
+      ctx.fillStyle = ink
+      if (p.part === "head") {
+        ctx.strokeStyle = ink
+        ctx.lineWidth = 1
+        ctx.stroke()
+        ctx.fillStyle = fill
+      }
       ctx.fill()
-    } else if (p.type === "circle") {
+    } else if (p.part === "ring") {
       circle(ctx, p.cx, p.cy, p.r)
-      ctx.lineWidth = 1.2
-      if (p.part === "ring") ctx.stroke()
-      else ctx.fill()
-    } else ctx.fillText(p.text, p.x, p.y)
+      ctx.fillStyle = ink
+      ctx.fill()
+      circle(ctx, p.cx, p.cy, p.r * .77)
+      ctx.fillStyle = "#FFF"
+      ctx.fill()
+    } else if (p.part === "dot") {
+      circle(ctx, p.cx, p.cy, p.r)
+      ctx.fillStyle = ink
+      ctx.fill()
+    } else {
+      ctx.fillStyle = ink
+      ctx.fillText(p.text, p.x, p.y)
+    }
   }
   ctx.restore()
 }
@@ -71,7 +116,7 @@ export function drawAnnotations(ctx, width, top, camera, axes, scene, projected,
   }
   ctx.save()
   ctx.translate(axes ? OVERLAY_SIZE.width + 28 : 24, top + (height - rows*34)/2 + 17)
-  ctx.font = "500 14px sans-serif"
+  ctx.font = FIGURE_FONT
   ctx.textBaseline = "middle"
   const largest = Math.max(.01, ...scene.legend.map(item => item.radius))
   scene.legend.forEach(({radius, symbol, color}, i) => {

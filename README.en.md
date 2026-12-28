@@ -21,7 +21,8 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 - Edit 2D and 3D element colors side by side in the atom settings. Brightness affects 3D only. A single slider controls depth fade in both views. Set it to 0% to turn fading off. Per-atom color overrides and reduced strengths bypass depth fade on the atom and its half-bonds.
 - Confirm a selection in 3D or specify atoms in the sidebar. Choose “Exclude from depth fade” under “Depth fade for selected atoms (2D and 3D)” and click “Apply Atom Operations”. The exclusion covers periodic copies and half-bonds, survives clearing the selection and is saved in workspace snapshots. Re-select the atoms and apply “Remove exclusion” to undo it.
 - The 2D preview uses a white canvas in both themes. Exported images retain the chosen background transparency.
-- The element legend shares a row with the a/b/c lattice indicator. Toggle them separately in the atom and unit cell settings.
+- The element legend shares a row with the a/b/c lattice indicator. Toggle them separately in the atom and unit cell settings. Red, green and blue indicate a, b and c. For an axis seen end-on, ⊙ means the positive direction points toward the viewer and ⊗ means it points away.
+- Axis letters and element symbols use Arial Bold in 2D and 3D. If Arial is unavailable, the preferred fallbacks are Liberation Sans Bold and DejaVu Sans Bold.
 - Generate large-system 2D previews on demand, with paged atom selection and interaction-only layer simplification.
 - Import and export style presets and workspace snapshots, or batch-render multiple structures.
 - Full view fits the structure. Gas–liquid and solid–liquid close-ups use estimated water and substrate heights along c in orthogonal cells. These controls only change framing.

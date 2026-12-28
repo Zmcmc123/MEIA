@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { annotationLayout } from "./annotations.mjs"
+import { annotationLayout, drawAnnotations } from "./annotations.mjs"
 import {
   closeupCamera, frame, instanceBuffers, materialStrength,
   pickAtom, projectAtoms, surfaceBuffers, viewportForFrame, viewportMatches,
@@ -73,4 +73,20 @@ test("excluding one endpoint after clearing a selection protects only its half-b
   assert.equal(rods[38], -1)
   model.strengths[0] = .45
   assert.equal(materialStrength(model, 0, new Set()), .45)
+})
+
+test("the canvas draws axis labels and element symbols in upright Arial Bold", () => {
+  const labels = []
+  const ctx = {
+    save() {}, restore() {}, translate() {}, beginPath() {}, closePath() {}, rect() {}, clip() {},
+    lineTo() {}, moveTo() {}, fill() {}, stroke() {}, arc() {},
+    createRadialGradient() { return {addColorStop() {}} },
+    fillText(text) { labels.push([text, this.font]) },
+  }
+  const camera = {eye:{x:0,y:0,z:-1}, center:{x:0,y:0,z:0}, up:{x:0,y:1,z:0}}
+  const legend = [{symbol:"Si", radius:1, color:"#5386C6"}]
+  drawAnnotations(ctx, 640, 430, camera, [[1,0,0],[0,1,0],[0,0,1]],
+                  {legend, marks:[], brightness:1}, [], new Set())
+  assert.deepEqual(labels.map(([label]) => label), ["a","b","c","Si"])
+  for (const [, font] of labels) assert.match(font, /^700 14px Arial,/)
 })

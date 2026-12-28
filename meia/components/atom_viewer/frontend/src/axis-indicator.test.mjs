@@ -49,6 +49,9 @@ for (const fixtureCase of fixture.cases) {
       const expected = fixtureCase.expected[index]
       assert.equal(direction.label, expected.label)
       assert.equal(direction.kind, expected.kind)
+      if (direction.kind === "normal") {
+        assert.equal(direction.facing, expected.projected[2] > 0 ? "toward" : "away")
+      }
       assertCloseVector([direction.dx, direction.dy], expected.direction, `${fixtureCase.id} ${expected.label}`)
     })
     assert.deepEqual(directions.map(direction => direction.label), [...AXIS_LABELS])
@@ -80,9 +83,9 @@ test("an axis turns into the normal marker below 12% of its rotated length", () 
   )
 
   assert.deepEqual(directions, [
-    { label: "a", kind: "normal", dx: 0, dy: 0 },
+    { label: "a", kind: "normal", dx: 0, dy: 0, facing: "toward" },
     { label: "b", kind: "arrow", dx: 0, dy: 1 },
-    { label: "c", kind: "normal", dx: 0, dy: 0 },
+    { label: "c", kind: "normal", dx: 0, dy: 0, facing: "toward" },
   ])
 })
 
@@ -100,16 +103,16 @@ test("arrows are unit screen vectors that follow the camera", () => {
   assert.deepEqual(front, [
     { label: "a", kind: "arrow", dx: 1, dy: 0 },
     { label: "b", kind: "arrow", dx: 0, dy: 1 },
-    { label: "c", kind: "normal", dx: 0, dy: 0 },
+    { label: "c", kind: "normal", dx: 0, dy: 0, facing: "toward" },
   ])
   front.filter(direction => direction.kind === "arrow").forEach(direction => {
     assert.ok(Math.abs(Math.hypot(direction.dx, direction.dy) - 1) <= TOLERANCE)
   })
 
-  // 从 -y 方向观察：a 仍向右，c 向上，b 正对观察者。
+  // 从 -y 方向观察：a 仍向右，c 向上，b 正轴背向观察者。
   assert.deepEqual(axisDirections(towardsViewer, vectors), [
     { label: "a", kind: "arrow", dx: 1, dy: 0 },
-    { label: "b", kind: "normal", dx: 0, dy: 0 },
+    { label: "b", kind: "normal", dx: 0, dy: 0, facing: "away" },
     { label: "c", kind: "arrow", dx: 0, dy: 1 },
   ])
 })

@@ -2,24 +2,18 @@
 //
 // 输入是 axis-indicator.mjs 中 axisDirections() 的结果（屏幕坐标：x 向右、
 // y 向上），输出是局部像素坐标的 SVG 图元（原点在面板左上角，y 向下）。
-// 画法与 Python 二维指示 renderer.lattice_axes_paths 一致：三个箭头等长、
-// 共用原点；存在退化轴时原点画“指向观察者”标记（圆圈内一个点），退化轴
-// 的标签沿斜向排在圆圈之外，否则原点只是一个圆点；标签为斜体 a、b、c。
+// 晶轴沿视线时绘制带深度符号的端视标记。布局与 Python renderer.lattice_axes_paths 一致。
 
 export const OVERLAY_SIZE = Object.freeze({ width: 88, height: 92 })
 
 const LABEL_MARGIN = 4
-// 标签保守占位框（12px 斜体字母）及其与箭头尖端/标记外缘的间隙。
+// 标签占位框（14px Arial Bold 小写字母）及其与箭头尖端/标记外缘的间隙。
 const LABEL_HALF_WIDTH = 4.5
 const LABEL_HALF_HEIGHT = 6
 const LABEL_GAP = 4
-const HEAD_LENGTH = 6
-const HEAD_HALF_WIDTH = 2.4
-const ORIGIN_RADIUS = 1.5
-const END_ON_RING_RADIUS = 3.4
-const END_ON_RING_STROKE = 1.2
-const END_ON_DOT_RADIUS = 0.9
-const END_ON_LABEL_DEGREES = [45, 135, -45]
+const HEAD_LENGTH = 8
+const HEAD_HALF_WIDTH = 4.9
+const END_ON_RING_RADIUS = 8
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
@@ -61,7 +55,7 @@ export function axisOverlayLayout(size = OVERLAY_SIZE) {
     labelHalfWidth: LABEL_HALF_WIDTH,
     labelHalfHeight: LABEL_HALF_HEIGHT,
     labelGap: LABEL_GAP,
-    endOnRadius: END_ON_RING_RADIUS + END_ON_RING_STROKE / 2,
+    scale: Math.min(1, arrowLength / 24),
   }
 }
 
@@ -76,7 +70,8 @@ function normalizeAxis(direction) {
     return null
   }
   if (direction.kind === "normal") {
-    return { label, kind: "normal" }
+    if (direction.facing !== "toward" && direction.facing !== "away") return null
+    return { label, kind: "normal", facing: direction.facing }
   }
   const { dx, dy } = direction
   if (direction.kind !== "arrow" || !isFiniteNumber(dx) || !isFiniteNumber(dy)) {
@@ -139,50 +134,76 @@ function labelPrimitive(text, [ux, uy], reach, layout) {
 }
 
 
-// 返回按绘制顺序排列的图元：原点标记、箭杆与箭头、最后是标签。
-// 没有可用方向、输入非法或面板小到画不下箭头时返回空数组（叠加层隐藏）。
-export function axisOverlayPrimitives(directions, size = OVERLAY_SIZE) {
-  if (!Array.isArray(directions)) {
-    return []
-  }
-  const layout = axisOverlayLayout(size)
-  if (layout.arrowLength <= HEAD_LENGTH) {
-    return []
-  }
-  const axes = directions.map(normalizeAxis).filter(Boolean)
-  if (axes.length === 0) {
-    return []
-  }
+// Keep the end-on label on the open side of the triad. A skew cell can have
+// more than one end-on axis, in which case each needs its own signed marker.
+function normalUnits(arrows, count) {
+  const sx = -arrows.reduce((sum, axis) => sum + axis.dx, 0)
+  const sy = -arrows.reduce((sum, axis) => sum + axis.dy, 0)
+  const length = Math.hypot(sx, sy)
+  if (count === 1 && length > 1e-8) return [[sx / length, sy / length]]
+  const angle = arrows.length ? Math.atan2(arrows[0].dy, arrows[0].dx) : 0
+  return Array.from({length: count}, (_, i) => {
+    const theta = angle + Math.PI / 2 + 2 * Math.PI * i / count
+    return [Math.cos(theta), Math.sin(theta)]
+  })
+}
 
-  const { origin, arrowLength, endOnRadius } = layout
-  const endOn = axes.filter(axis => axis.kind === "normal")
+function arrowLabel(axis, arrows, layout) {
+  const {dx, dy} = axis
+  const label = labelPrimitive(axis.label, [dx, dy], layout.arrowLength, layout)
+  // Separate labels tangentially without changing the projected arrow directions.
+  for (const other of arrows) {
+    if (other === axis || dx * other.dx + dy * other.dy <= 0) continue
+    const separation = dx * other.dy - dy * other.dx
+    const side = Math.abs(separation) > 1e-8 ? Math.sign(separation) : (other.label > axis.label ? 1 : -1)
+    const shift = side * Math.max(0, 7.2 - 16.4 * Math.abs(separation)) * layout.scale
+    label.x += dy * shift
+    label.y += dx * shift
+  }
+  return label
+}
+
+function normalMark(axis, center, scale) {
+  const ring = circle("ring", center, END_ON_RING_RADIUS * scale)
+  if (axis.facing === "toward") return [ring, circle("dot", center, 2.85 * scale)]
+  const points = [[0,-1.5], [2.4,-3.9], [3.9,-2.4], [1.5,0], [3.9,2.4], [2.4,3.9],
+    [0,1.5], [-2.4,3.9], [-3.9,2.4], [-1.5,0], [-3.9,-2.4], [-2.4,-3.9]]
+  return [ring, {type: "polygon", part: "cross",
+    points: points.map(([x, y]) => [center.x + scale * x, center.y + scale * y])}]
+}
+
+// The opaque hub covers the shaft ends, so the front/back mark stays legible.
+export function axisOverlayPrimitives(directions, size = OVERLAY_SIZE) {
+  if (!Array.isArray(directions)) return []
+  const layout = axisOverlayLayout(size)
+  if (layout.arrowLength <= HEAD_LENGTH) return []
+  const axes = directions.map(normalizeAxis).filter(Boolean)
+  if (!axes.length) return []
+
+  const {origin, scale} = layout
+  const arrows = axes.filter(axis => axis.kind === "arrow")
+  const normals = axes.filter(axis => axis.kind === "normal")
   const primitives = []
-  if (endOn.length === 0) {
-    primitives.push(circle("origin", origin, ORIGIN_RADIUS))
-  } else {
-    primitives.push(circle("ring", origin, END_ON_RING_RADIUS))
-    primitives.push(circle("dot", origin, END_ON_DOT_RADIUS))
-  }
-  for (const axis of axes) {
-    if (axis.kind === "arrow") {
-      primitives.push(...arrowPrimitives(axis, layout))
+  const labels = new Map()
+  for (const axis of arrows) {
+    for (const part of arrowPrimitives(axis, layout)) {
+      primitives.push({...part, axis: axis.label})
     }
+    labels.set(axis, arrowLabel(axis, arrows, layout))
   }
-  let endOnSlot = 0
-  // 标签最后画且按轴序排列：退化轴标签沿 45°、135°、-45° 排在标记外缘之外。
-  for (const axis of axes) {
-    if (axis.kind === "arrow") {
-      primitives.push(labelPrimitive(axis.label, [axis.dx, axis.dy], arrowLength, layout))
-    } else {
-      const degrees = END_ON_LABEL_DEGREES[endOnSlot % END_ON_LABEL_DEGREES.length]
-      endOnSlot += 1
-      const angle = (degrees * Math.PI) / 180
-      primitives.push(
-        labelPrimitive(axis.label, [Math.cos(angle), Math.sin(angle)], endOnRadius, layout),
-      )
+  if (!normals.length) primitives.push(circle("origin", origin, 4.6 * scale))
+  const units = normalUnits(arrows, normals.length)
+  normals.forEach((axis, index) => {
+    const [ux, uy] = units[index]
+    const offset = normals.length > 1 ? 10 * scale : 0
+    const center = {x: origin.x + ux * offset, y: origin.y - uy * offset}
+    for (const part of normalMark(axis, center, scale)) {
+      primitives.push({...part, axis: axis.label})
     }
-  }
-  return primitives
+    labels.set(axis, {type: "text", part: "label", text: axis.label,
+      x: center.x + 16.8 * scale * ux, y: center.y - 16.8 * scale * uy})
+  })
+  return [...primitives, ...axes.map(axis => labels.get(axis))]
 }
 
 

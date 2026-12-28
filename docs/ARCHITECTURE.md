@@ -50,6 +50,7 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 
 ## 三维显示和导出
 
+- 晶轴指示使用原子的旋转矩阵。面内投影长度低于轴长的 12% 时，旋转后的深度正值画 ⊙，负值画 ⊗。晶轴和元素图例统一使用正体 Arial Bold。2D 由 `meia/renderer.py` 生成可编辑的 `meia-lattice-axes` 矢量分组，3D 的屏幕和 PNG 由 `annotations.mjs` 使用相同的标记和配色。
 - `interface_surface.build_surface` 对源晶胞中的参与原子计算高度场。保留 v7 字段 `svg_detail`，由它决定 `RenderContext.surface` 的网格精度。2D、WebGL 和导出共用这份网格，简化时保留穿点位置和等密度面空洞边界。覆盖率和穿点残差按简化前的高度场计算。
 - Python 的 `create_3d_figure` 保留图对象接口。组件从同一份 `RenderContext` 取得原子副本、源编号、球面裁剪后的键中点、氢键、晶胞与曲面。只向前端发送绘制需要的数据。浏览器使用 WebGL 2 的实例球、分色圆柱和按深度排序的半透明网格。
 - 3D 基础色与 2D 分开。具体原子颜色在两套元素色之上生效。着色完成后，原子及其半键只进行一次向白色的混合。已降低强度的原子使用其绝对强度，手动改色或选中时保留原色，其余按相机深度淡化。氢键有手动强度时沿用参与原子的最小强度。2D 预览缓存忽略仅影响 3D 的字段。

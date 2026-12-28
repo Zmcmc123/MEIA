@@ -23,14 +23,14 @@ Z-order 策略（v8）：
 """
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, List, Optional, Sequence
+from typing import TYPE_CHECKING, List, Literal, Optional, Sequence
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.patches import Circle, Polygon, Ellipse
 from matplotlib.lines import Line2D
 from matplotlib.collections import PolyCollection
@@ -53,29 +53,27 @@ if TYPE_CHECKING:
 
 _DEPTH_SCALE = 100000
 
+# 图中晶轴与元素标签共用正体 Arial Bold。仅在运行环境缺字库时按顺序回退。
+_FIGURE_FONT = FontProperties(
+    family=next((name for name in ("Arial", "Liberation Sans") if name in fontManager.get_font_names()),
+                "DejaVu Sans"),
+    style="normal", weight="bold", size=9,
+)
+
 # ── 晶轴方向指示（与 3D 叠加层共用同一套定义）──────────────────────
-# 方向：d = v @ R（与原子坐标同一旋转），屏幕方向取 (d_x, d_y) 归一化，
-# x 向右、y 向上；三个箭头等长，共用原点；某轴几乎沿视线方向时改画
-# “指向观察者”的圆圈点标记。全部尺寸以 pt 计，与 |v| 和缩放无关。
 LATTICE_AXES_GID = "meia-lattice-axes"
 LATTICE_AXIS_LABELS = ("a", "b", "c")
 AXIS_END_ON_RATIO = 0.12
 """投影长度低于旋转后三维长度的该比例时，视为沿视线方向。"""
-LATTICE_ARROW_LENGTH_PT = 16.0
+LATTICE_ARROW_LENGTH_PT = 15.0
 LATTICE_RESERVE_PT = 54.0
 """导出时围绕指示原点预留的方形边长；窄带高度 = 边长 + 间隙。"""
 LATTICE_EXPORT_GAP_PT = 2.0
 """预留方形与结构内容之间的最小间隙。"""
 LATTICE_PREVIEW_MARGIN_PT = 8.0
 """预览画布中指示方形与画布左下角的边距。"""
-_LATTICE_LABEL_PT = 8.0
-_LATTICE_LABEL_GAP_PT = 2.0
-_LATTICE_SHAFT_HALF_WIDTH_PT = 0.45
-_LATTICE_HEAD_LENGTH_PT = 4.0
-_LATTICE_HEAD_HALF_WIDTH_PT = 1.5
-_LATTICE_ORIGIN_RADIUS_PT = 0.9
-_LATTICE_END_ON_RADII_PT = (2.6, 1.9, 0.6)  # 圆圈外径、内径、圆点半径
-_LATTICE_END_ON_LABEL_DEGREES = (45.0, 135.0, -45.0)  # 退化轴标签的斜向位置
+# 与前端 annotations.mjs 的 a、b、c 对应，依次为填色和深色描边／标签。
+_AXIS_COLORS = (("#E88678", "#A63D39"), ("#60B79E", "#186D5C"), ("#75A6E3", "#305E9E"))
 
 
 @dataclass(frozen=True)
@@ -89,105 +87,101 @@ class LatticeAxesOverlay:
     """导出布局下的指示原点：结构左下角下方的预留方形中心。"""
 
 
+AxisDirection = tuple[float, float] | Literal["toward", "away"] | None
+
+
 def lattice_axis_directions(
     lattice_axes: np.ndarray, rotation_matrix: np.ndarray
-) -> list[tuple[float, float] | None]:
-    """晶格矢量 a、b、c 在屏幕上的单位方向；几乎沿视线方向的轴返回 ``None``。"""
-    rotated = np.asarray(lattice_axes, dtype=float) @ np.asarray(
-        rotation_matrix, dtype=float
-    )
-    directions: list[tuple[float, float] | None] = []
+) -> list[AxisDirection]:
+    """和原子共用行向量投影。沿视线的正轴保留朝向，深度为正时指向观察者。"""
+    rotated = np.asarray(lattice_axes, dtype=float) @ np.asarray(rotation_matrix, dtype=float)
+    directions: list[AxisDirection] = []
     for dx, dy, dz in rotated:
-        length_3d = float(np.sqrt(dx * dx + dy * dy + dz * dz))
-        length_2d = float(np.hypot(dx, dy))
-        if length_3d > 0 and length_2d >= AXIS_END_ON_RATIO * length_3d:
-            directions.append((dx / length_2d, dy / length_2d))
+        length = np.hypot(dx, dy)
+        if length == 0 and dz == 0:
+            directions.append(None)  # 部分晶胞没有定义的晶轴无朝向
+        elif length < AXIS_END_ON_RATIO * np.hypot(length, dz):
+            directions.append("toward" if dz > 0 else "away")
         else:
-            directions.append(None)
+            directions.append((dx / length, dy / length))
     return directions
 
 
-def _glyph_path(label: str) -> Path:
-    """斜体字母轮廓，以墨迹包围盒中心为原点（pt）。"""
-    path = TextPath(
-        (0, 0), label, size=_LATTICE_LABEL_PT, prop=FontProperties(style="italic")
-    )
-    center = path.get_extents().get_points().mean(axis=0)
-    return Path(path.vertices - center, path.codes)
+def _glyph_path(label: str, center: np.ndarray) -> Path:
+    glyph = TextPath((0, 0), label, prop=_FIGURE_FONT)
+    return Path(glyph.vertices - glyph.get_extents().get_points().mean(axis=0) + center, glyph.codes)
 
 
-def _label_center(
-    unit: tuple[float, float], reach: float, glyph: Path
-) -> tuple[float, float]:
-    """箭头尖端（或标记外缘）之外、沿方向留出间隙的标签中心。"""
+def _arrow_path(unit: np.ndarray, inset: float) -> Path:
+    """实色箭杆和箭头连成单一路径，内外两层形成与球棍一致的细描边。"""
+    tip = LATTICE_ARROW_LENGTH_PT - 2 * inset
+    base = LATTICE_ARROW_LENGTH_PT - 5 + inset
+    shaft, wing = 1.25 - inset, 3.05 - 1.7 * inset
+    points = [(0, shaft), (base, shaft), (base, wing), (tip, 0),
+              (base, -wing), (base, -shaft), (0, -shaft), (0, shaft)]
     ux, uy = unit
-    width, height = glyph.get_extents().size
-    support = abs(ux) * width / 2 + abs(uy) * height / 2
-    distance = reach + _LATTICE_LABEL_GAP_PT + support
-    return ux * distance, uy * distance
+    return Path(np.asarray(points) @ [[ux, uy], [-uy, ux]], closed=True)
 
 
-def _arrow_path(unit: tuple[float, float]) -> Path:
-    """从原点指向 ``unit`` 的等长箭头：细长矩形箭杆 + 三角箭头。"""
-    ux, uy = unit
-    nx, ny = -uy, ux
-    base = (LATTICE_ARROW_LENGTH_PT - _LATTICE_HEAD_LENGTH_PT) * np.array([ux, uy])
-    tip = LATTICE_ARROW_LENGTH_PT * np.array([ux, uy])
-    normal = np.array([nx, ny])
-    shaft = _LATTICE_SHAFT_HALF_WIDTH_PT * normal
-    head = _LATTICE_HEAD_HALF_WIDTH_PT * normal
-    vertices = np.array(
-        [shaft, base + shaft, base - shaft, -shaft, base + head, tip, base - head]
-    )
-    codes = np.array(
-        [Path.MOVETO, Path.LINETO, Path.LINETO, Path.CLOSEPOLY,
-         Path.MOVETO, Path.LINETO, Path.CLOSEPOLY]
-    )
-    return Path(vertices, codes)
+def _cross_path(center: np.ndarray) -> Path:
+    # 两条对角线合成实心叉，SVG 中只占一个可编辑路径。
+    arm = np.array([[-2.75, -.65], [2.75, -.65], [2.75, .65], [-2.75, .65], [-2.75, -.65]])
+    return Path.make_compound_path(*(
+        Path(Affine2D().rotate_deg(angle).transform(arm) + center, closed=True) for angle in (45, -45)
+    ))
 
 
-def _ring_path(outer: float, inner: float, segments: int = 36) -> Path:
-    """nonzero 填充的圆环：外圈逆时针、内圈顺时针。"""
-    angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
-    unit = np.column_stack([np.cos(angles), np.sin(angles)])
-    vertices = np.vstack(
-        [outer * unit, [0.0, 0.0], inner * unit[::-1], [0.0, 0.0]]
-    )
-    codes = np.array(
-        [Path.MOVETO]
-        + [Path.LINETO] * (segments - 1)
-        + [Path.CLOSEPOLY]
-        + [Path.MOVETO]
-        + [Path.LINETO] * (segments - 1)
-        + [Path.CLOSEPOLY]
-    )
-    return Path(vertices, codes)
+def _normal_label_units(arrows: dict[int, np.ndarray], count: int):
+    """标签放在两个可见箭头之间更宽的空隙中。斜晶胞的多个端视标记分开绘制。"""
+    if not count:
+        return
+    ux, uy = next(iter(arrows.values()), (1, 0))
+    bisector = -sum(arrows.values(), start=np.zeros(2))
+    if count == 1 and np.linalg.norm(bisector) > 1e-8:
+        yield bisector / np.linalg.norm(bisector)
+        return
+    for slot in range(count):
+        angle = np.arctan2(uy, ux) + np.pi / 2 + slot * 2 * np.pi / count
+        yield np.array([np.cos(angle), np.sin(angle)])
 
 
-def _append_label(
-    paths: list[Path], index: int, unit: tuple[float, float], reach: float
-) -> None:
-    glyph = _glyph_path(LATTICE_AXIS_LABELS[index])
-    center = _label_center(unit, reach, glyph)
-    paths.append(Path(glyph.vertices + center, glyph.codes))
+def _arrow_label_center(index, arrows):
+    unit = arrows[index]
+    tangent = np.array([-unit[1], unit[0]])
+    center = 20.5 * unit
+    # 两个轴几乎投影到同一方向时，只错开字母，保留箭头的真实方向。
+    for other_index, other in arrows.items():
+        if other_index == index or unit @ other <= 0:
+            continue
+        separation = other @ tangent
+        side = np.sign(separation) if abs(separation) > 1e-8 else np.sign(other_index - index)
+        center -= tangent * side * max(0, 4.5 - 10.25 * abs(separation))
+    return center
 
 
-def lattice_axes_paths(directions: Sequence[tuple[float, float] | None]) -> list[Path]:
-    """按屏幕方向生成指示的全部图元（相对原点，pt）：箭头、标记与斜体标签。"""
-    paths: list[Path] = []
-    end_on = [index for index, unit in enumerate(directions) if unit is None]
-    if end_on:
-        paths.append(_ring_path(*_LATTICE_END_ON_RADII_PT[:2]))
-        paths.append(Path.circle((0, 0), _LATTICE_END_ON_RADII_PT[2]))
-    else:
-        paths.append(Path.circle((0, 0), _LATTICE_ORIGIN_RADIUS_PT))
-    for slot, index in enumerate(end_on):
-        angle = np.deg2rad(_LATTICE_END_ON_LABEL_DEGREES[slot % 3])
-        _append_label(paths, index, (float(np.cos(angle)), float(np.sin(angle))), _LATTICE_END_ON_RADII_PT[0])
-    for index, unit in enumerate(directions):
-        if unit is not None:
-            paths.append(_arrow_path(unit))
-            _append_label(paths, index, unit, LATTICE_ARROW_LENGTH_PT)
+def lattice_axes_paths(directions: Sequence[AxisDirection]) -> list[tuple[Path, str]]:
+    """按绘制顺序给出相对原点的矢量图元和填色。全部尺寸以 pt 计。"""
+    paths = []
+    arrows = {i: np.asarray(d) for i, d in enumerate(directions) if isinstance(d, tuple)}
+    end_on = [i for i, d in enumerate(directions) if isinstance(d, str)]
+    labels = {}
+    for i, unit in arrows.items():
+        fill, ink = _AXIS_COLORS[i]
+        paths.extend([(_arrow_path(unit, 0), ink), (_arrow_path(unit, .46), fill)])
+        labels[i] = _arrow_label_center(i, arrows)
+
+    if not end_on:
+        paths.extend([(Path.circle((0, 0), 2.9), "#344154"),
+                      (Path.circle((0, 0), 2.35), "#A7B8CB"),
+                      (Path.circle((-.8, .85), .8), "#FFFFFF")])
+    for i, unit in zip(end_on, _normal_label_units(arrows, len(end_on))):
+        ink = _AXIS_COLORS[i][1]
+        center = (6.2 if len(end_on) > 1 else 0) * unit
+        mark = Path.circle(center, 1.78) if directions[i] == "toward" else _cross_path(center)
+        paths.extend([(Path.circle(center, 5), ink), (Path.circle(center, 3.85), "#FFFFFF"), (mark, ink)])
+        labels[i] = center + 10.5 * unit
+    for i, center in labels.items():
+        paths.append((_glyph_path(LATTICE_AXIS_LABELS[i], center), _AXIS_COLORS[i][1]))
     return paths
 
 
@@ -216,7 +210,7 @@ def _draw_element_legend(fig, entries, has_axes):
         for e in entries
     ]
     legend = fig.legend(handles=handles, loc="center left", frameon=False, ncol=columns,
-                        fontsize=9, columnspacing=1, handletextpad=.4, handlelength=1.5,
+                        prop=_FIGURE_FONT, columnspacing=1, handletextpad=.4, handlelength=1.5,
                         borderpad=0, borderaxespad=0, labelspacing=.85)
     legend.set_gid("meia-element-legend")
     reserve = LATTICE_RESERVE_PT + 5 if has_axes else 0
@@ -289,16 +283,16 @@ def _draw_lattice_axes(
     ax: Axes,
     lattice_axes: np.ndarray,
     rotation_matrix: np.ndarray,
-    stroke_color: str,
 ) -> None:
     """在结构内容左下方预留方形中绘制晶轴指示；一个集合对应 SVG 的一个可编辑分组。"""
     ax.apply_aspect()
     content = ax.get_tightbbox().transformed(fig.dpi_scale_trans.inverted())
     half = LATTICE_RESERVE_PT / 72.0 / 2
     gap = LATTICE_EXPORT_GAP_PT / 72.0
+    paths, colors = zip(*lattice_axes_paths(lattice_axis_directions(lattice_axes, rotation_matrix)))
     artist = _LatticeAxesArtist(
-        lattice_axes_paths(lattice_axis_directions(lattice_axes, rotation_matrix)),
-        facecolors=stroke_color,
+        paths,
+        facecolors=colors,
         edgecolors="none",
         linewidths=0,
     )
@@ -752,7 +746,6 @@ def render_2d(
             fig.axes[0],
             render_context.lattice_axes,
             proj.rotation_matrix,
-            effective_config.stroke_color,
         )
     if effective_config.show_legend:
         symbols = atoms.get_chemical_symbols()

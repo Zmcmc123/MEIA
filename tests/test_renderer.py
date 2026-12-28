@@ -159,13 +159,15 @@ def test_rotated_preview_tight_bbox_matches_reference_without_per_ellipse_querie
 
 
 def test_lattice_axis_directions_share_the_atom_rotation_and_flag_end_on_axes():
-    """屏幕方向与原子坐标同一旋转（v @ R）并归一化；几乎沿视线方向的轴得到 None。"""
+    """屏幕方向与原子坐标同一旋转（v @ R）并归一化；沿视线方向的正轴保留深度符号。"""
     from meia.renderer import lattice_axis_directions
 
     vectors = np.diag([2.0, 3.0, 4.0])
-    assert lattice_axis_directions(vectors, np.eye(3)) == [(1.0, 0.0), (0.0, 1.0), None]
+    assert lattice_axis_directions(vectors, np.eye(3)) == [(1.0, 0.0), (0.0, 1.0), "toward"]
     tilted = lambda ratio: (ratio, 0.0, np.sqrt(1.0 - ratio * ratio))
-    assert lattice_axis_directions([tilted(0.11)], np.eye(3)) == [None]
+    assert lattice_axis_directions([tilted(0.11)], np.eye(3)) == ["toward"]
+    assert lattice_axis_directions([-np.asarray(tilted(0.11))], np.eye(3)) == ["away"]
+    assert lattice_axis_directions([[0, 0, 0]], np.eye(3)) == [None]
     assert lattice_axis_directions([tilted(0.13)], np.eye(3)) == [(1.0, 0.0)]
     # 沿 a、b、c 各放一个原子：指示方向必须等于这些原子相对原点的屏幕方向。
     atoms = Atoms("Si4", positions=[[0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 4]], cell=[6, 7, 8], pbc=True)
@@ -174,7 +176,7 @@ def test_lattice_axis_directions_share_the_atom_rotation_and_flag_end_on_axes():
         step = proj.positions_2d[axis + 1] - proj.positions_2d[0]
         direction = lattice_axis_directions(vectors, proj.rotation_matrix)[axis]
         if np.hypot(*step) < 1e-9:
-            assert direction is None
+            assert direction == ("toward" if proj.rotation_matrix[axis, 2] > 0 else "away")
         else:
             np.testing.assert_allclose(direction, step / np.hypot(*step))
 
@@ -203,7 +205,7 @@ def test_render_2d_draws_lattice_axes_only_when_enabled_with_a_cell(context_for)
                 assert not fig.artists
         finally:
             plt.close(fig)
-    paths = lattice_axes_paths([(1.0, 0.0), (0.0, 1.0), None])
-    assert len(paths) == 7  # 圆圈 + 圆点 + 退化轴标签 + 两支箭头 + 两个标签
+    paths = lattice_axes_paths([(1.0, 0.0), (0.0, 1.0), "toward"])
+    assert len(set(color for _, color in paths)) >= 3
     # 指示可指向任意方向：全部图元都落在围绕原点的预留方形内。
-    assert np.abs(np.vstack([path.vertices for path in paths])).max() <= LATTICE_RESERVE_PT / 2
+    assert np.abs(np.vstack([path.vertices for path, _ in paths])).max() <= LATTICE_RESERVE_PT / 2

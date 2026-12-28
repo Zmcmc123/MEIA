@@ -113,6 +113,11 @@ def test_legend_shares_lattice_row_in_tight_exports(fmt):
         crop, content, ink = _geometry(fig)
         legend = fig.legends[0]
         assert [s.get_text() for s in legend.texts] == ["Si"]
+        from matplotlib.font_manager import fontManager
+        font = legend.texts[0].get_fontproperties()
+        assert font.get_style() == "normal" and font.get_weight() == "bold"
+        if "Arial" in fontManager.get_font_names():
+            assert font.get_name() == "Arial"
         bbox = legend.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
         assert ink[0] + ink[2] < bbox.x0 < bbox.x1 < crop[0] + crop[2]
         assert ink[1] < bbox.y1 and bbox.y0 < ink[1] + ink[3]
@@ -152,5 +157,37 @@ def test_zoomed_preview_key_follows_actual_viewport_and_preserves_export(width, 
         place_lattice_axes(fig, "export")
         assert ax.get_position().bounds == pytest.approx(original.bounds)
         assert _stable(export_figure(fig, "svg", RenderConfig(dpi=DPI))) == before
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("axis", "abc")
+@pytest.mark.parametrize("sign", [1, -1])
+def test_signed_lattice_marker_in_vector_export(axis, sign):
+    from dataclasses import replace
+    from matplotlib.path import Path
+    from meia.view_state import camera_for_lattice_axis
+    from meia.renderer import lattice_axis_directions
+
+    atoms = Atoms("Si", positions=[[0, 0, 0]], cell=CELL, pbc=True)
+    camera = camera_for_lattice_axis(atoms.cell, axis)
+    camera = replace(camera, eye=tuple(sign * v for v in camera.eye))
+    state = VisualizationState(style=PortableStyle(cell_periodic=CellPeriodicSettings(show_axes=True)))
+    ctx = resolve_render_context(atoms, state)
+    rotation = camera.rotation_matrix()
+    directions = lattice_axis_directions(atoms.cell, rotation)
+    assert directions["abc".index(axis)] == ("toward" if sign > 0 else "away")
+    fig = render_2d(atoms, replace(ctx, config=replace(ctx.config, rotation_matrix=rotation)))
+    try:
+        artist = fig._meia_lattice_axes.artist
+        # The white disk and signed symbol sit above the arrows, followed by the labels.
+        symbol = artist.get_paths()[-4]
+        assert np.array_equal(artist.get_facecolors()[-5], [1, 1, 1, 1])
+        assert (Path.CURVE4 in symbol.codes) == (sign > 0)
+        assert sum(symbol.codes == Path.MOVETO) == (1 if sign > 0 else 2)
+        root = ET.fromstring(export_figure(fig, "svg", ctx.config))
+        group = next(tag for tag in root.iter() if tag.get("id") == "meia-lattice-axes")
+        assert ("C" in group[-4].get("d")) == (sign > 0)
+        assert len(set(e.get("style") for e in group[-3:])) == 3
     finally:
         plt.close(fig)

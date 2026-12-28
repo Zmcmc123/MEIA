@@ -37,7 +37,7 @@ function rotateRowVector(vector, matrix) {
 // 每个晶轴返回 { label, kind: "arrow" | "normal", dx, dy }：
 // - arrow：屏幕上的单位方向 (dx, dy)，三个箭头因此等长；
 // - normal：投影长度不足旋转后三维长度的 NORMAL_MARKER_FRACTION，
-//   轴几乎沿视线方向，(dx, dy) 固定为 (0, 0)。
+//   轴几乎沿视线方向，(dx, dy) 固定为 (0, 0)，facing 区分正轴朝向和背向观察者。
 // 非法输入或零长度晶轴一律隐藏（返回空数组）。
 export function axisDirections(rotationMatrix, vectors) {
   if (!isFiniteMatrix(rotationMatrix, 3, 3) || !isFiniteMatrix(vectors, 3, 3)) {
@@ -54,8 +54,7 @@ export function axisDirections(rotationMatrix, vectors) {
       return []
     }
     if (screenLength < NORMAL_MARKER_FRACTION * length) {
-      // 投影方向被舍入噪声支配，只报告“指向观察者”。
-      directions.push({ label, kind: "normal", dx: 0, dy: 0 })
+      directions.push({ label, kind: "normal", dx: 0, dy: 0, facing: depth > 0 ? "toward" : "away" })
     } else {
       // 三个箭头等长：只保留屏幕上的单位方向；`|| 0` 把 -0 归一成 0。
       directions.push({ label, kind: "arrow", dx: x / screenLength || 0, dy: y / screenLength || 0 })

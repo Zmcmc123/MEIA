@@ -414,6 +414,7 @@ def render_cell_periodic_form(
             current.unwrap_bonded_groups,
         )
         show_axes = _checkbox(i18n.text("periodic.show_axes"), "meia_cell_periodic_show_axes", current.show_axes)
+        st.caption(i18n.text("periodic.axes_key"))
         ranges: dict[str, tuple[int, int]] = {}
         axes = (("a", current.a), ("b", current.b), ("c", current.c))
         for axis_index, (axis, axis_range) in enumerate(axes):
