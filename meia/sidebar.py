@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import math
 import re
@@ -630,7 +631,8 @@ def render_atom_selection_form(
     i18n = _resolved_i18n(i18n)
     symbols = atoms.get_chemical_symbols()
     atom_indices = list(range(len(atoms)))
-    elements = sorted(set(symbols), key=lambda symbol: atomic_numbers[symbol])
+    counts = Counter(symbols)
+    elements = sorted(counts, key=atomic_numbers.__getitem__)
     pairs = tuple(sorted(set(available_pairs)))
     hidden = {item.atom_index for item in current.hidden_atoms}
     raw_revision = st.session_state.get(ATOM_SELECTION_DRAFT_REVISION_KEY, 0)
@@ -676,8 +678,12 @@ def render_atom_selection_form(
             placeholder=i18n.text("selection.by_index_placeholder"), key=dk("meia_atom_selection_range"),
         )
         selected_elements = st.multiselect(
-            i18n.text("selection.by_element"), elements, key=dk("meia_atom_selection_elements")
+            i18n.text("selection.by_element"), elements, key=dk("meia_atom_selection_elements"),
+            format_func=lambda symbol: f"{symbol} ({counts[symbol]})",
+            help=i18n.text("selection.elements_help"),
         )
+        only_elements = _checkbox(
+            i18n.text("selection.only_elements"), dk("meia_atom_selection_only_elements"))
         invert_final = _checkbox(i18n.text("selection.invert"), dk("meia_atom_selection_invert"))
         clear_selection = _checkbox(i18n.text("selection.clear"), dk("meia_atom_selection_clear"))
 
@@ -725,20 +731,29 @@ def render_atom_selection_form(
             for pair in pairs
         }
 
-    def candidate() -> AtomSelectionSettings:
-        if active_page is None:
-            final = set(searchable)
-        else:
-            final = set(apply_page_selection(
-                current.selected_atom_indices, page_selected, page_action,
-                allowed_indices=active_page.indices,
-            ))
-        final.update(parse_atom_index_expression(index_expression, len(atoms)))
-        final.update(index for index, symbol in enumerate(symbols) if symbol in set(selected_elements))
-        if invert_final:
-            final = set(atom_indices) - final
+    def selected_indices() -> set[int]:
         if clear_selection:
-            final = set()
+            return set()
+        chosen = set()
+        if only_elements:
+            if not selected_elements:
+                raise LocalizedError("No elements selected", message_key="selection.elements_required")
+        else:
+            if active_page is None:
+                chosen.update(searchable)
+            else:
+                chosen.update(apply_page_selection(
+                    current.selected_atom_indices, page_selected, page_action,
+                    allowed_indices=active_page.indices,
+                ))
+            chosen.update(parse_atom_index_expression(index_expression, len(atoms)))
+        if selected_elements:
+            selected_symbols = set(selected_elements)
+            chosen.update(i for i, symbol in enumerate(symbols) if symbol in selected_symbols)
+        return set(atom_indices) - chosen if invert_final else chosen
+
+    def candidate() -> AtomSelectionSettings:
+        final = selected_indices()
         operation = AtomSelectionOperation(
             color_action=color_choice if change_color else "unchanged",
             color=color if change_color and color_choice == "set" else None,
@@ -777,8 +792,7 @@ def parse_indices(text, count):
 def session_surface(active, settings):
     if not (settings.enabled or settings.mark):
         return None
-    # 每个会话只缓存一组几何（结构 + 形状参数）；相机、外观、透明度、标记与 SVG
-    # 细节都不改变几何。SVG 抽稀网格按细节级别惰性缓存，切换级别不重算密度或拟合。
+    # 每个会话仅缓存当前结构和形状参数下已使用的精度。相机、透明度和标记共用网格。
     geometry = replace(settings, enabled=True, mark=False, opacity=1.0, svg_detail="editable")
     key = (active.structure_id, geometry)
     cached = st.session_state.get(SURFACE_CACHE_KEY)

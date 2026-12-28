@@ -466,12 +466,16 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                     revision = _selection_draft_revision(st.session_state)
                     fade_key = atom_selection_draft_widget_key("meia_atom_selection_fade", revision)
                     clear_key = atom_selection_draft_widget_key("meia_atom_selection_clear", revision)
-                    if st.session_state[fade_key] != "unchanged" or st.session_state[clear_key]:
+                    elements_key = atom_selection_draft_widget_key("meia_atom_selection_elements", revision)
+                    if (st.session_state[fade_key] != "unchanged" or st.session_state[clear_key]
+                            or st.session_state[elements_key]):
                         st.session_state["meia_pending_atom_selection_indices"] = submitted.selected_atom_indices
                         st.rerun()
             surface_state = render_surface_controls(active, visual_state, i18n)
-            if surface_state is not visual_state:
-                visual_state = commit(surface_state)
+            if surface_state.surface != visual_state.surface:
+                commit(surface_state)
+                # Streamlit 会按更新后的控件默认值重新分配 ID。立即同步，避免吞掉下一次精度切换。
+                st.rerun()
         with st.expander(i18n.text("sidebar.export"), expanded=False):
             c3, c2 = st.columns(2)
             include_3d = c3.checkbox(i18n.text("export.include_3d"), value=True, key="meia_export_form_3d")
@@ -510,9 +514,14 @@ def _render_structure_notices(render_context, visual_state, i18n: I18n) -> None:
     surface = render_context.surface
     if surface is not None:
         if visual_state.surface.mode == "density":
-            st.caption(i18n.text("surface.density_status", count=len(surface.indices), coverage=f"{surface.coverage:.1%}"))
+            status = i18n.text("surface.density_status", count=len(surface.indices), coverage=f"{surface.coverage:.1%}")
         else:
-            st.caption(i18n.text("surface.fit_status", count=len(surface.indices), residual=f"{surface.max_residual:.2g}"))
+            status = i18n.text("surface.fit_status", count=len(surface.indices), residual=f"{surface.max_residual:.2g}")
+        if visual_state.surface.enabled:
+            status += " · " + i18n.text("surface.mesh_status", faces=len(surface.faces))
+        st.caption(status)
+        if visual_state.surface.enabled and not len(surface.faces):
+            st.warning(i18n.text("surface.no_mesh"))
     diagnostic = _periodic_diagnostic_notice(render_context, i18n)
     if diagnostic is not None:
         st.warning(diagnostic)
@@ -546,7 +555,7 @@ def main() -> None:
         revision = _selection_draft_revision(st.session_state)
         for field, value in (
             ("indices", list(pending_selection)), ("fade", "unchanged"), ("range", ""),
-            ("elements", []), ("invert", False), ("clear", False),
+            ("elements", []), ("only_elements", False), ("invert", False), ("clear", False),
         ):
             st.session_state[atom_selection_draft_widget_key("meia_atom_selection_" + field, revision)] = value
         for key in list(st.session_state):

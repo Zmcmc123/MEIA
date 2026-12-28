@@ -29,6 +29,10 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 
 The gas–liquid interface panel can render a number-density isosurface or interpolate through selected atoms. Both modes support 3D preview and projected figure export.
 
+The 2D and 3D views and all exports share the selected mesh detail. Choose Editable for fewer SVG paths in Illustrator, Fine for more detail or Original for the full mesh.
+
+In the atom selection panel, select elements to extend the current selection or check the replacement option to select just those elements. Apply the atom operations to update the selection. To use these atoms for the interface, choose custom atoms and copy the current 3D selection.
+
 ## Download the project without Git
 
 1. On the GitHub repository page, click the green **Code** button and select **Download ZIP**.

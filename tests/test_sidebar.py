@@ -587,7 +587,7 @@ def test_atom_selection_form_uses_deterministic_union_then_invert_algorithm(
         values={
             "当前选择（可搜索）": [0],
             "按序号加入选择": "2",
-            "按元素加入选择": ["Ca"],
+            "按元素选择（可多选）": ["Ca"],
             "反选最终集合": True,
         },
     )
@@ -617,7 +617,7 @@ def test_large_atom_selection_combines_page_index_and_element_union(monkeypatch)
             "当前页原子（最多 200 个）": [5],
             "当前页操作": "add",
             "按序号加入选择": "250",
-            "按元素加入选择": ["Ca"],
+            "按元素选择（可多选）": ["Ca"],
         },
     )
     monkeypatch.setattr("meia.sidebar.st", fake)
@@ -698,8 +698,8 @@ def test_surface_atom_list_parses_ranges_and_rejects_out_of_range_indices():
         parse_indices("1-99999", 4)
 
 
-def test_session_surface_reuses_geometry_across_svg_detail_changes(monkeypatch):
-    """切换 SVG 细节只按级别补充抽稀网格，不重算同一几何的密度或拟合。"""
+def test_session_surface_caches_each_mesh_detail(monkeypatch):
+    """每档精度首次选用时才生成网格，切回已用过的精度时复用。"""
     calls = []
     monkeypatch.setattr("meia.sidebar.build_surface", lambda atoms, settings: calls.append(settings.svg_detail) or settings)
     monkeypatch.setattr("meia.sidebar.st", SimpleNamespace(session_state={}))

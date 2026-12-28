@@ -36,6 +36,7 @@ class SurfaceSettings:
     length: float = 3.0
     opacity: float = 0.51
     mark: bool = False
+    # Retain the v7 snapshot key for the mesh shared by all views and exports.
     svg_detail: str = "editable"
 
     def __post_init__(self):
@@ -69,7 +70,6 @@ class InterfaceSurface(SurfaceMesh):
     indices: tuple[int, ...]
     coverage: float
     max_residual: float | None
-    svg_mesh: SurfaceMesh | None = None
 
 
 def _water_indices(atoms):
@@ -226,14 +226,15 @@ def build_surface(atoms, settings):
     else:
         x, y, h = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold)
         h += settings.offset
-    mesh = _grid_mesh(x, y, h, basis)
-    svg_mesh = None
-    if settings.svg_detail != "original" and len(mesh.faces):
+    mesh = None
+    if settings.svg_detail != "original" and np.isfinite(h).any():
         intervals = 18 if settings.svg_detail == "editable" else 36
         sites = points[:, :2] if settings.mode == "fit" else None
-        svg_mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
+        mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
+    if mesh is None:
+        mesh = _grid_mesh(x, y, h, basis)
     return InterfaceSurface(mesh.vertices, mesh.faces, mesh.colors, tuple(map(int, indices)),
-                            float(np.isfinite(h).mean()), residual, svg_mesh)
+                            float(np.isfinite(h).mean()), residual)
 
 
 def _sample_axis(axis, transitions, spacing):

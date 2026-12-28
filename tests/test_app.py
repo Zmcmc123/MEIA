@@ -865,3 +865,65 @@ def test_applying_only_a_zoom_keeps_the_selection_and_updates_2d():
     assert state.viewport.pan == (.2, -.15)
     assert state.atom_selection.selected_atom_indices == (1,)
     assert state.style.view.camera == camera
+
+
+def test_element_selection_can_be_copied_to_existing_custom_surface():
+    atoms = Atoms("O3Si", positions=[[1, 1, 3], [1, 4, 3], [4, 1, 3], [2, 2, 1]], cell=[6, 6, 12], pbc=True)
+    app, _ = _loaded_app(atoms)
+    group = app.selectbox(key="meia_surface_group_density")
+    assert group.options == ["全部水氧", "表层水氧", "自定义原子"]
+    elements = next(w for w in app.multiselect if w.label == "按元素选择（可多选）")
+    assert elements.options == ["O (3)", "Si (1)"]
+    elements.set_value(["O"])
+    next(b for b in app.button if b.label == "应用原子操作").click().run(timeout=30)
+    assert _selected(app) == (0, 1, 2)
+    app.selectbox(key="meia_surface_mode").select("fit").run(timeout=30)
+    app.selectbox(key="meia_surface_group_fit").select("custom").run(timeout=30)
+    app.button(key="meia_action_surface_copy").click().run(timeout=30)
+    assert app.text_input(key="meia_surface_ids").value == "1, 2, 3"
+    app.checkbox(key="meia_surface_show").check()
+    detail = app.selectbox(key="meia_surface_svg_detail")
+    assert "2D / 3D" in detail.label
+    detail.select("fine")
+    next(b for b in app.button if b.label == "应用曲面设置").click().run(timeout=30)
+    assert not app.exception
+    surface = app.session_state[VISUAL_STATE_KEY].surface
+    assert surface.enabled and surface.group == "custom" and surface.indices == (0, 1, 2)
+    assert surface.svg_detail == "fine"
+    assert any("三角面片" in caption.value for caption in app.caption)
+    app.selectbox(key="meia_surface_svg_detail").select("editable")
+    next(b for b in app.button if b.label == "应用曲面设置").click().run(timeout=30)
+    assert not app.exception
+    assert app.session_state[VISUAL_STATE_KEY].surface == replace(surface, svg_detail="editable")
+
+
+def test_select_by_element_replaces_or_extends_the_selection():
+    app, active = _loaded_app(Atoms("HOH", positions=[[0, 0, 0], [1, 0, 0], [1, 1, 0]]))
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_type="select_atoms", atom_indices=[1])
+    app.run(timeout=30)
+    assert _selected(app) == (1,)
+
+    def key(field):
+        return atom_selection_draft_widget_key(
+            "meia_atom_selection_" + field, app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY])
+
+    def submit():
+        next(b for b in app.button if b.label == "应用原子操作").click().run(timeout=30)
+        assert not app.exception
+        app.run(timeout=30)
+        assert not app.exception
+
+    app.checkbox(key=key("only_elements")).check()
+    next(b for b in app.button if b.label == "应用原子操作").click().run(timeout=30)
+    assert any("至少选择一种元素" in msg.value for msg in app.error)
+    assert _selected(app) == (1,)
+    app.multiselect(key=key("elements")).set_value(["H"])
+    submit()
+    assert _selected(app) == (0, 2)
+    assert app.multiselect(key=key("indices")).value == [0, 2]
+    assert not app.checkbox(key=key("only_elements")).value
+    assert app.multiselect(key=key("elements")).value == []
+    app.multiselect(key=key("elements")).set_value(["O"])
+    submit()
+    assert _selected(app) == (0, 1, 2)

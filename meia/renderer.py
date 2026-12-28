@@ -393,12 +393,7 @@ def render(
     if surface is not None:
         if surface_settings.enabled and len(surface.faces):
             depths = [z for z, _, _ in items]
-            layers = _draw_surface(ax, proj, surface, surface_settings.opacity, depths)
-            if surface.svg_mesh is not None:
-                svg_layers = _draw_surface(ax, proj, surface.svg_mesh, surface_settings.opacity, depths)
-                for layer in svg_layers:
-                    layer.set_visible(False)
-                fig._meia_svg_surface_layers = (layers, svg_layers)
+            _draw_surface(ax, proj, surface, surface_settings.opacity, depths)
         if surface_settings.mark:
             members = set(surface.indices)
             for i in rows:
@@ -449,7 +444,7 @@ def _draw_surface(ax, proj, surface, opacity, layer_depths):
     xy = triangles[:, :, :2]
     visible = ((xy.max(axis=1) >= 0) & (xy.min(axis=1) <= [proj.width, proj.height])).all(axis=1)
     if not visible.any():
-        return []
+        return
     triangles = triangles[visible]
     colors = surface.colors[visible]
     z = triangles[:, :, 2].mean(axis=1)
@@ -464,7 +459,6 @@ def _draw_surface(ax, proj, surface, opacity, layer_depths):
     # Keep faces with no intervening atom or bond in one editable SVG group.
     layers = np.searchsorted(layer_depths, depth[order])
     cuts = np.flatnonzero(np.diff(layers)) + 1
-    collections = []
     for group, indices in enumerate(np.split(order, cuts)):
         collection = PolyCollection(
             triangles[indices, :, :2], facecolors=colors[indices], edgecolors="none",
@@ -472,8 +466,6 @@ def _draw_surface(ax, proj, surface, opacity, layer_depths):
         )
         collection.set_gid(f"meia-interface-surface-{group}")
         ax.add_collection(collection)
-        collections.append(collection)
-    return collections
 
 
 def _draw_atom(ax, proj, i, config, zorder):
