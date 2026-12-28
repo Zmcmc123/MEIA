@@ -43,7 +43,7 @@ The archived text in each “License copy” link is copied verbatim from the in
 | `command-line-args` | 5.2.1 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-args@5.2.1.txt) |
 | `command-line-usage` | 6.1.3 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-usage@6.1.3.txt) |
 | `array-back` (nested under `command-line-usage`) | 4.0.2 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-usage__node_modules__array-back@4.0.2.txt) |
-| `fflate` | 0.8.2 | MIT | [text](THIRD_PARTY_LICENSES/frontend/fflate@0.8.2.txt) |
+| `fflate` | 0.8.4 | MIT | [text](THIRD_PARTY_LICENSES/frontend/fflate@0.8.4.txt) |
 | `pako` | 1.0.11 | (MIT AND Zlib) | [text](THIRD_PARTY_LICENSES/frontend/pako@1.0.11.txt) |
 | `pdf-lib` | 1.17.1 | MIT | [text](THIRD_PARTY_LICENSES/frontend/pdf-lib@1.17.1.txt) |
 | `tslib` (nested under `pdf-lib`) | 1.14.1 | 0BSD | [text](THIRD_PARTY_LICENSES/frontend/pdf-lib__node_modules__tslib@1.14.1.txt) |

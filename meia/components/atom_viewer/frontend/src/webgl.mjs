@@ -263,7 +263,7 @@ export function createRenderer(graph, unavailable) {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, sorted, gl.DYNAMIC_DRAW)
     orderKey = token
   }
-  function draw(camera, scene, cssWidth, transparent = false, interacting = false) {
+  function draw(camera, scene, cssWidth, transparent = false, interacting = false, capture = null) {
     function bind(shader) {
       const u = shader.u
       gl.useProgram(shader.p)
@@ -286,15 +286,29 @@ export function createRenderer(graph, unavailable) {
     gl.uniform1f(molecule.u.brightness, scene.brightness)
     gl.enable(gl.CULL_FACE)
     // Expanded back faces leave a fine ink contour around the lit geometry.
-    for (const contour of [true, false]) {
-      if (interacting && contour) continue
+    function drawGeometry(geometry, contour) {
       gl.cullFace(contour ? gl.FRONT : gl.BACK)
-      for (const geometry of [rods, spheres]) {
-        const thickness = (geometry === rods ? .64 : .94) * Math.min(1, 22 / (camera.fullHeight ?? camera.height))
-        gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
-        gl.bindVertexArray(geometry.vao)
-        const count = geometry === rods && (contour || interacting) ? ordinary : geometry.length
-        gl.drawElementsInstanced(gl.TRIANGLES, geometry.count, gl.UNSIGNED_SHORT, 0, count)
+      const thickness = (geometry === rods ? .64 : .94) * Math.min(1, 22 / (camera.fullHeight ?? camera.height))
+      gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
+      gl.bindVertexArray(geometry.vao)
+      const count = geometry === rods && (contour || interacting) ? ordinary : geometry.length
+      gl.drawElementsInstanced(gl.TRIANGLES, geometry.count, gl.UNSIGNED_SHORT, 0, count)
+    }
+    if (capture) {
+      // Hybrid SVG: isolate each layer without discarding earlier depth.
+      // Only the visible parts of bonds and translucent faces survive.
+      for (const geometry of [spheres, rods]) {
+        if (!geometry.length) continue
+        drawGeometry(geometry, true)
+        drawGeometry(geometry, false)
+        capture(geometry === spheres ? "atoms" : "bonds")
+        gl.clear(gl.COLOR_BUFFER_BIT)
+      }
+    } else {
+      for (const contour of [true, false]) {
+        if (interacting && contour) continue
+        drawGeometry(rods, contour)
+        drawGeometry(spheres, contour)
       }
     }
     gl.disable(gl.CULL_FACE)
@@ -309,6 +323,7 @@ export function createRenderer(graph, unavailable) {
       gl.drawElements(gl.TRIANGLES, meshSize, gl.UNSIGNED_INT, 0)
       gl.depthMask(true);
       gl.disable(gl.BLEND)
+      if (capture) capture("surface")
     }
     gl.bindVertexArray(null)
   }

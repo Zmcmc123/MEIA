@@ -5,7 +5,7 @@ import { DEFAULT_CAMERA } from "./camera-state.mjs"
 import { projectAtoms } from "./scene.mjs"
 import { imageSize, packImages, setPngDpi, tileCamera } from "./image-export.mjs"
 import { svgImage } from "./svg-export.mjs"
-import { clipSegment, clipPolygon } from "./svg-clip.mjs"
+import { splitAtomTile, splitLight, visibleRect } from "./svg-lighting.mjs"
 
 const view = {width:10,height:5,right:[1,0,0],up:[0,1,0],eye:[0,0,1],
               origin:[0,0,0],pan:[0,0],depthRange:10,fade:.7}
@@ -18,7 +18,7 @@ test("each image downloads directly or together under different ZIP entries", ()
     assert.equal(packImages("film",format,null,b).name,"film_2d."+format)
     const zip = packImages("a/b",format,a,b)
     assert.equal(zip.name,"a_b.zip")
-    assert.deepEqual(unzipSync(zip.bytes),{["a_b_3d."+format]:a,["a_b_2d."+format]:b})
+    assert.deepEqual({...unzipSync(zip.bytes)},{["a_b_3d."+format]:a,["a_b_2d."+format]:b})
   }
   assert.throws(()=>packImages("film","svg",null,null))
 })
@@ -46,27 +46,77 @@ test("PNG physical density is inserted once and replaced on subsequent export", 
   assert.equal(out[i+12],1)
 })
 
-test("crop removes offscreen objects and trims crossing atoms, bonds, mesh and cell", () => {
+test("shadow and highlight textures reconstruct saturated, white and faded colors", () => {
+  for (const base of [[255,0,0],[255,255,255],[0,0,0],[229,180,184]]) {
+    for (const rgb of [[255,89,103],[12,13,32],[221,168,183],base]) {
+      const dark = new Uint8ClampedArray(4), light = new Uint8ClampedArray(4)
+      splitLight(rgb,0,base,dark,light,0)
+      assert.ok(!dark[3] || !light[3])
+      const layer = dark[3] ? dark : light
+      for (let c=0; c<3; c++) {
+        const blended = base[c]+(layer[c]-base[c])*layer[3]/255
+        assert.ok(Math.abs(rgb[c]-blended)<=1)
+      }
+    }
+  }
+})
+
+test("overlapping spheres assign pixels once, retaining partial alpha across tiles", () => {
+  const pixels = new Uint8ClampedArray([12,23,34,80, 24,34,50,255, 0,0,0,0])
+  const front = {x:11,y:5,outer:4,r:2,base:[60,70,80]}
+  const ids = []
+  splitAtomTile(pixels,{x:8,y:5,width:3,height:1},[front,{...front}],(a,tile,layers)=>{
+    ids.push(a)
+    assert.equal(tile.x,8)
+    assert.equal(layers.outline[3],80)
+    assert.deepEqual(visibleRect(layers.outline,3,1),{x:0,y:0,width:2,height:1})
+    assert.equal(visibleRect(layers.highlights,3,1),null)
+  })
+  assert.deepEqual(ids,[front])
+})
+
+test("hybrid export crops the base and every texture and leaves the legend editable", t => {
   const points = [[-8,0,0],[8,0,0],[5.1,1,0],[0,0,0],[-8,1,0]]
   const scene = {points,source:[0,1,2,3,4],radii:points.map(()=>.5),colors:points.map(()=>"#fab432"),
-    protected:[],strengths:points.map(()=>1),marks:[0,2],brightness:.97,bondRadius:.08,
-    surfaceRange:[-.4,.4],atomRange:[-.3,.6],legend:[{symbol:"Si",radius:.5,color:"#2062af"}],
-    bonds:[[0,1,[0,0,0]],[0,4,[-8,.5,0]]],lines:[[[1,-25,0],[1,25,0],"#999999",null]],
-    surface:{vertices:[[-8,0,0],[0,5,0],[4,0,0],[-9,1,0],[-9,-1,0]],faces:[[0,1,2],[0,3,4]],opacity:.6}}
+    protected:[],strengths:points.map(()=>1),marks:[0,2],brightness:.97,atomRange:[-.3,.6],
+    legend:[{symbol:"Si",radius:.5,color:"#2062af"}],transparent:true}
+  // Emulate the WebGL layer readback only. The production crop, lighting,
+  // annotation and SVG serialization code runs unchanged.
+  let data
+  const ctx = {drawImage(){},putImageData(){},getImageData(){return {data}}}
+  globalThis.document = {createElement:()=>({getContext:()=>ctx,toDataURL:()=>"data:image/png;base64,AA=="})}
+  globalThis.ImageData = class {}
+  t.after(()=>{delete globalThis.document;delete globalThis.ImageData})
+  const graph = {}
+  const renderer = {draw(cam,s,css,transparent,moving,capture) {
+    assert.ok(transparent)
+    assert.equal(graph.width,400)
+    assert.equal(graph.height,200)
+    for (const layer of ["atoms","bonds","surface"]) {
+      data = new Uint8ClampedArray(400*200*4)
+      const set = (x,y,v)=>data.set([v,v,v,255],(y*400+x)*4)
+      set(200,100,255)
+      set(201,100,35)
+      set(399,60,47)
+      capture(layer)
+    }
+  }}
   const svg = svgImage({scene,view,selection:new Set(),projected:projectAtoms(scene,view,400,200),
-    camera:DEFAULT_CAMERA,width:400,height:200,total:246,axes:null})
-  assert.doesNotMatch(svg, /<image|NaN|undefined|id="atom-[014]"|id="bond-1"/)
-  assert.match(svg,/id="atom-2"/)
-  assert.match(svg,/id="atom-3"/)
-  assert.match(svg,/id="bond-0"/)
-  assert.match(svg,/meia-element-legend/)
-  assert.match(svg,/meia-surface-/)
-  assert.match(svg,/stroke-dashoffset=/)
+    graph,renderer,dpi:50,camera:DEFAULT_CAMERA,width:400,height:200,total:246,axes:null})
+  assert.doesNotMatch(svg,/NaN|undefined|id="atom-[014]"|<rect width="100%"/)
+  assert.match(svg,/id="atom-2-base"><polygon/)
+  assert.match(svg,/id="atom-3-base"><circle[^>]*fill="#[a-f0-9]{6}"/)
+  assert.match(svg,/id="atom-3-highlights"/)
+  assert.match(svg,/id="atom-3-shadows"/)
+  assert.match(svg,/id="meia-bonds"/)
+  assert.match(svg,/id="meia-surface"/)
+  assert.match(svg,/meia-element-legend[^]*>Si<\/text>/)
+  assert.match(svg,/xlink:href="data:image\/png;base64,/)
   const body = svg.split('id="meia-3d"')[1].split('<g font-family')[0]
   for (const [,x,y] of body.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)) {
     assert.ok(Number(x)>=0 && Number(x)<=400 && Number(y)>=0 && Number(y)<=200)
   }
-  assert.equal(clipPolygon([{x:-1,y:0},{x:0,y:-1},{x:-2,y:-2}],100,100).length,0)
-  assert.deepEqual(clipSegment({x:20,y:-10},{x:20,y:120},100,100),
-    {a:{x:20,y:0},b:{x:20,y:100},offset:10})
+  for (const [,x,y,w,h] of body.matchAll(/<image [^>]*x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/g)) {
+    assert.ok(Number(x)+Number(w)<=400 && Number(y)+Number(h)<=200)
+  }
 })

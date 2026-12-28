@@ -1,8 +1,9 @@
-// Serialize the current orthographic WebGL scene as editable vector primitives.
-// Gradients and depth-sorted objects approximate shader lighting and occlusion.
+// Hybrid SVG keeps a vector base under each atom's transparent WebGL lighting.
 import {annotationGeometry, axisColors} from "./annotations.mjs"
-import {clipPolygon, clipSegment, clippedDisk, diskLocation} from "./svg-clip.mjs"
-import {dot, minus, materialStrength, surfaceBuffers, unit} from "./scene.mjs"
+import {drawTiles, printSize} from "./image-export.mjs"
+import {clippedDisk, diskLocation} from "./svg-clip.mjs"
+import {splitAtomTile, visibleRect} from "./svg-lighting.mjs"
+import {materialStrength} from "./scene.mjs"
 
 const n = x => Math.round(1000 * x) / 1000
 const clamp = x => Math.min(1, Math.max(0, x))
@@ -12,8 +13,6 @@ const smooth = (lo, hi, x) => {
 }
 const rgb = hex => [1,3,5].map(i => parseInt(hex.slice(i, i+2),16))
 const color = channels => "#" + channels.map(x => Math.round(clamp(x) * 255).toString(16).padStart(2, "0")).join("")
-const mix = (a, b, f) => a.map((v, i) => v + (b[i]-v)*f)
-const white = [1,1,1]
 const path = points => points.map(p => n(p.x)+","+n(p.y)).join(" ")
 const circle = (x, y, r, fill, extra="") => `<circle cx="${n(x)}" cy="${n(y)}" r="${n(r)}" fill="${fill}" ${extra}/>`
 const line = (a,b,stroke,w,extra="") => `<path d="M${path([a,b])}" stroke="${stroke}" stroke-width="${n(w)}" ${extra}/>`
@@ -46,116 +45,114 @@ function footer(geometry, gradient, brightness) {
     + (key.length ? `<g id="meia-element-legend">${key.join("")}</g>` : "") + "</g>"
 }
 
-function addSurface(scene, view, project, fog, add, width, height) {
-  if (!scene.surface) return
-  const {vertices, faces, opacity} = scene.surface
-  const {points} = surfaceBuffers(scene.surface)
-  const light = unit([.45,-.71,.57])
-  const mesh = vertices.map((p,i) => {
-    const normal = points.subarray(i*6+3,i*6+6)
-    return {...project(p), light:dot(normal,light), facing:dot(normal,view.eye)}
-  })
-  for (const [i,j,k] of faces) {
-    const triangle = clipPolygon([mesh[i],mesh[j],mesh[k]],width,height)
-    if (triangle.length < 3) continue
-    const avg = key => (mesh[i][key] + mesh[j][key] + mesh[k][key])/3
-    const z = avg("z"), facing = avg("facing"), l = smooth(.3,.84,avg("light"))
-    const top = mix([.18,.188,.52],[.611,.615,.899],l)
-    const bottom = mix([.18,.18,.30],[.43,.44,.68],l)
-    const f = fog(z, scene.surfaceRange)
-    const fill = color(mix(mix(bottom,top,smooth(-.035,.035,facing)),white,f*.49))
-    const alpha = opacity * (1-.32*f) * (.94+.06*smooth(.01,.26,Math.abs(facing)))
-    add(z, "surface", `<polygon points="${path(triangle)}" fill="${fill}" fill-opacity="${n(alpha)}"/>`)
-  }
-}
 
-export function svgImage({scene, view, projected, selection, width, height, total, camera, axes}) {
-  const scale = width/view.width
-  const project = p => {
-    const rel = minus(p, view.origin)
-    return {x:width/2+(dot(rel,view.right)+view.pan[0])*scale,
-            y:height/2-(dot(rel,view.up)+view.pan[1])*scale, z:dot(rel,view.eye)}
-  }
-  const fog = (z,range) => view.fade * (1-smooth(range[0], range[1], z/view.depthRange))
-  const defs = [], gradients = new Map(), layers = []
-  function gradient(stops, p) {
-    // A clipped atom has a smaller bounding box. Keep its original shading.
-    const coords = p
-      ? `gradientUnits="userSpaceOnUse" cx="${n(p.x)}" cy="${n(p.y)}" r="${n(1.06*p.radius)}" fx="${n(p.x-.38*p.radius)}" fy="${n(p.y-.54*p.radius)}"`
-      : 'cx=".5" cy=".5" r=".53" fx=".31" fy=".23"'
-    const key = coords+stops.join()
+function gradientFactory(defs) {
+  const gradients = new Map()
+  return stops => {
+    const key = stops.join()
     if (gradients.has(key)) return gradients.get(key)
     const id = "meia-shade-"+defs.length
-    const offsets = stops.length === 3 ? [0,.35,1] : [0,.12,.4,.72,.88,1]
-    defs.push(`<radialGradient id="${id}" ${coords}>`
-      + stops.map((s,i) => `<stop offset="${offsets[i]}" stop-color="${s}"/>`).join("") + "</radialGradient>")
+    defs.push(`<radialGradient id="${id}" cx=".5" cy=".5" r=".53" fx=".31" fy=".23">`
+      + stops.map((s,i) => `<stop offset="${[0,.35,1][i]}" stop-color="${s}"/>`).join("") + "</radialGradient>")
     gradients.set(key,"url(#"+id+")")
     return gradients.get(key)
   }
-  const add = (z,type,element) => layers.push({z,type,element})
-  const outline = Math.min(1,22/view.height)
-  const polygon = (points,fill) => points.length < 3 ? "" : `<polygon points="${path(points)}" fill="${fill}"/>`
-  function atomShape(p,ink,border,stops) {
-    const r = p.radius
-    const location = diskLocation(p,r+border/2,width,height)
-    if (location === "outside") return ""
-    if (location === "inside") return circle(p.x,p.y,r,gradient(stops),
-      `stroke="${ink}" stroke-width="${n(border)}"`)
-    // Two clipped fills avoid drawing a new stroke across the cut.
-    return polygon(clippedDisk(p,r+border/2,width,height),ink)
-         + polygon(clippedDisk(p,Math.max(0,r-border/2),width,height),gradient(stops,p))
+}
+
+function imageWriter(sx, sy) {
+  const patch = document.createElement("canvas")
+  const ctx = patch.getContext("2d")
+  return (pixels, tile, role) => {
+    const box = visibleRect(pixels,tile.width,tile.height)
+    if (!box) return ""
+    patch.width = box.width
+    patch.height = box.height
+    ctx.putImageData(new ImageData(pixels,tile.width,tile.height),-box.x,-box.y)
+    const url = patch.toDataURL("image/png")
+    if (!url.startsWith("data:image/png;base64,")) throw new Error("PNG")
+    const x = (tile.x+box.x)/sx, y = (tile.y+box.y)/sy
+    return `<image data-meia-layer="${role}" x="${n(x)}" y="${n(y)}" width="${n(box.width/sx)}" height="${n(box.height/sy)}" preserveAspectRatio="none" xlink:href="${url}"/>`
   }
-  function bondLine(a,b,ink,w) {
-    const inside = p => diskLocation(p,w/2,width,height) === "inside"
-    if (inside(a) && inside(b)) return line(a,b,ink,w)
-    const dx = b.x-a.x, dy = b.y-a.y, d = Math.hypot(dx,dy)
-    if (!d) return ""
-    const edge = (p,k) => ({x:p.x-k*dy*w/(2*d), y:p.y+k*dx*w/(2*d)})
-    return polygon(clipPolygon([edge(a,1),edge(b,1),edge(b,-1),edge(a,-1)],width,height),ink)
+}
+
+function visibleAtoms({projected,scene,view,selection,width,height}, sx, sy) {
+  const atoms = []
+  const contour = .94*Math.min(1,22/view.height)
+  for (const p of projected) {
+    if (diskLocation(p,p.radius+contour+1/sx,width,height) === "outside") continue
+    const strength = materialStrength(scene,p.row,selection)
+    const depth = p.depth * view.width / width
+    const fade = strength < 0
+      ? view.fade*(1-smooth(...scene.atomRange,depth/view.depthRange))
+      : 1-strength
+    const base = rgb(scene.colors[p.row]).map(v=>Math.round(v+(255-v)*fade))
+    const radius = .94*p.radius
+    atoms.push({p,base,radius,x:p.x*sx,y:p.y*sy,r:radius*Math.min(sx,sy),
+      outer:(p.radius+contour)*Math.max(sx,sy)+1,
+      layers:{outline:[],shadows:[],highlights:[]}})
   }
-  const materials = projected.map((p,i) => {
-    const z = p.depth / scale
-    const base = rgb(scene.colors[i]).map(v => v/255)
-    const strength = materialStrength(scene, i, selection)
-    const f = strength < 0 ? fog(z,scene.atomRange) : 1-strength
-    const paint = (light,gloss=0) => color(mix(base.map(v => (v*light+.025)*scene.brightness+gloss),white,f))
-    const ink = color(mix(mix([.085,.078,.105],base.map(v=>v*.29),.34),white,f))
-    const atom = atomShape(p,ink,1.4*outline,[paint(1,.29),paint(1,.13),paint(.98,.04),paint(.87),paint(.6),paint(.38)])
-    if (atom) add(z, "atoms", `<g id="atom-${i}" data-meia-source-atom-index="${p.atomIndex}">${atom}</g>`)
-    return {ink, fill:paint(.85), z}
+  return atoms.sort((a,b)=>(b.p.depth+b.p.radius)-(a.p.depth+a.p.radius))
+}
+
+function atomGroup({p,base,radius,layers}, width, height) {
+  const fill = color(base.map(v=>v/255))
+  const location = diskLocation(p,radius,width,height)
+  let disk = ""
+  if (location === "inside") disk = circle(p.x,p.y,radius,fill)
+  else if (location === "crossing") {
+    const points = clippedDisk(p,radius,width,height)
+    if (points.length >= 3) disk = `<polygon points="${path(points)}" fill="${fill}"/>`
+  }
+  const id = "atom-"+p.row
+  const effects = Object.entries(layers).filter(([,images])=>images.length)
+    .map(([role,images])=>`<g id="${id}-${role}">${images.join("")}</g>`).join("")
+  return `<g id="${id}" data-meia-source-atom-index="${p.atomIndex}">`
+    + (disk ? `<g id="${id}-base">${disk}</g>` : "") + effects + "</g>"
+}
+
+function hybridBody(options) {
+  const {graph,renderer,scene,view,width,height,total,dpi} = options
+  const size = printSize(width,height,total,dpi)
+  const sx = size.width/width, sy = size.bodyHeight/height
+  const atoms = visibleAtoms(options,sx,sy)
+  const images = {bonds:[],surface:[]}
+  const read = document.createElement("canvas")
+  const ctx = read.getContext("2d",{willReadFrequently:true})
+  const writeImage = imageWriter(sx,sy)
+  drawTiles(graph,view,width,size,(camera,cssWidth,x,y) => {
+    const tile = {x,y,width:graph.width,height:graph.height}
+    read.width = tile.width
+    read.height = tile.height
+    ctx.globalCompositeOperation = "copy"
+    renderer.draw(camera,scene,cssWidth,true,false,role => {
+      ctx.drawImage(graph,0,0)
+      const pixels = ctx.getImageData(0,0,tile.width,tile.height).data
+      if (role !== "atoms") {
+        const image = writeImage(pixels,tile,role)
+        if (image) images[role].push(image)
+        return
+      }
+      splitAtomTile(pixels,tile,atoms,(atom,rect,layers)=>{
+        atom.visible = true
+        for (const [key,patch] of Object.entries(layers)) {
+          const image = writeImage(patch,rect,key)
+          if (image) atom.layers[key].push(image)
+        }
+      })
+    })
   })
-  const diameter = 2*scene.bondRadius*scale
-  scene.bonds.forEach(([i,j,mid],k) => {
-    const a = projected[i], b = projected[j], m = project(mid)
-    const left = materials[i], right = materials[j]
-    const body = bondLine(a,b,left.ink,diameter+1.2*outline)
-      + bondLine(a,m,left.fill,diameter) + bondLine(m,b,right.fill,diameter)
-    if (body) add(Math.min(left.z,right.z)-1e-6, "bonds", `<g id="bond-${k}" data-atom-a="${a.atomIndex}" data-atom-b="${b.atomIndex}">${body}</g>`)
-  })
-  for (const [start,end,hex,strength] of scene.lines) {
-    const a = project(start), b = project(end), z = (a.z+b.z)/2
-    const part = clipSegment(a,b,width,height)
-    if (!part) continue
-    const hydrogen = strength !== null
-    const f = !hydrogen ? .15 : strength < 1 ? 1-strength : fog(z,scene.atomRange)
-    const step = (hydrogen ? .23 : .6)*scale
-    const ink = color(mix(rgb(hex).map(v=>v/255),white,f))
-    add(z, hydrogen ? "hydrogen-bonds" : "cell", line(part.a,part.b,ink,(hydrogen ? .036 : .028)*scale,
-      `stroke-dasharray="${n(step*.53)} ${n(step*.47)}" stroke-dashoffset="${n(part.offset%step)}"`))
+  const body = atoms.reverse().filter(a=>a.visible).map(a=>atomGroup(a,width,height))
+  const content = [`<g id="meia-atoms">${body.join("")}</g>`]
+  for (const [role,tiles] of Object.entries(images)) {
+    if (tiles.length) content.push(`<g id="meia-${role}">${tiles.join("")}</g>`)
   }
-  addSurface(scene,view,project,fog,add,width,height)
-  layers.sort((a,b) => a.z - b.z)
-  const content = []
-  let last = "", group = 0
-  for (const {type,element} of layers) {
-    if (type !== last) {
-      if (last) content.push("</g>")
-      content.push(`<g id="meia-${type}-${group++}">`)
-      last = type
-    }
-    content.push(element)
-  }
-  if (last) content.push("</g>")
+  return content
+}
+
+export function svgImage(options) {
+  const {scene,projected,width,height,total,camera,axes} = options
+  const defs = [], gradient = gradientFactory(defs)
+  const content = hybridBody(options)
   for (const row of scene.marks) {
     const p = projected[row]
     if (!p) continue
@@ -171,7 +168,7 @@ export function svgImage({scene, view, projected, selection, width, height, tota
   }
   const key = footer(annotationGeometry(width,height,camera,axes,scene.legend),gradient,scene.brightness)
   const inches = 8 / Math.max(width,total)
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${n(width*inches)}in" height="${n(total*inches)}in" viewBox="0 0 ${width} ${total}">`
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${n(width*inches)}in" height="${n(total*inches)}in" viewBox="0 0 ${width} ${total}">`
     + `<defs><clipPath id="meia-view"><rect width="${width}" height="${height}"/></clipPath>${defs.join("")}</defs>`
     + (scene.transparent ? "" : '<rect width="100%" height="100%" fill="white"/>')
     + `<g id="meia-3d" clip-path="url(#meia-view)">${content.join("")}</g>${key}</svg>`

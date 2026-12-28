@@ -21,24 +21,6 @@ export function clipPolygon(points, width, height) {
   return polygon
 }
 
-// Parametric clipping preserves the dash phase of a partially visible line.
-export function clipSegment(a, b, width, height) {
-  const dx = b.x - a.x, dy = b.y - a.y
-  let start = 0, end = 1
-  for (const [x, delta, bound] of [[a.x,dx,width],[a.y,dy,height]]) {
-    if (!delta) {
-      if (x < 0 || x > bound) return null
-      continue
-    }
-    const t0 = -x/delta, t1 = (bound-x)/delta
-    start = Math.max(start, Math.min(t0,t1))
-    end = Math.min(end, Math.max(t0,t1))
-    if (start >= end) return null
-  }
-  const at = t => ({x:a.x + t*dx, y:a.y + t*dy})
-  return {a:at(start), b:at(end), offset:start*Math.hypot(dx,dy)}
-}
-
 export function diskLocation({x,y}, r, w, h) {
   if (x-r >= 0 && y-r >= 0 && x+r <= w && y+r <= h) return "inside"
   const dx = Math.max(-x, 0, x-w), dy = Math.max(-y, 0, y-h)

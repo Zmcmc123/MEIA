@@ -19,10 +19,28 @@ export function tileCamera(view, x, y, width, height, fullWidth, fullHeight) {
           view.pan[1] - (fullHeight - height - 2*y) * sy / 2]}
 }
 
-export function printCanvas(graph, renderer, scene, view, width, height, total, dpi) {
+export function printSize(width, height, total, dpi) {
   const size = imageSize(width, total, dpi)
-  const bodyHeight = Math.max(1, Math.round(height * size.scale))
   if (size.width * size.height > 100_000_000) throw new RangeError("DPI / dimensions")
+  return {...size, bodyHeight:Math.max(1, Math.round(height * size.scale))}
+}
+
+export function drawTiles(graph, view, width, size, draw) {
+  const {bodyHeight} = size
+  const tile = 2048
+  for (let y = 0; y < bodyHeight; y += tile) {
+    for (let x = 0; x < size.width; x += tile) {
+      const w = Math.min(tile, size.width - x), h = Math.min(tile, bodyHeight - y)
+      if (graph.width !== w) graph.width = w
+      if (graph.height !== h) graph.height = h
+      const camera = tileCamera(view, x, y, w, h, size.width, bodyHeight)
+      draw(camera, w * width / size.width, x, y)
+    }
+  }
+}
+
+export function printCanvas(graph, renderer, scene, view, width, height, total, dpi) {
+  const size = printSize(width, height, total, dpi)
   const canvas = document.createElement("canvas")
   canvas.width = size.width
   canvas.height = size.height
@@ -32,17 +50,10 @@ export function printCanvas(graph, renderer, scene, view, width, height, total, 
     ctx.fillStyle = "white"
     ctx.fillRect(0, 0, canvas.width, canvas.height)
   }
-  const tile = 2048
-  for (let y = 0; y < bodyHeight; y += tile) {
-    for (let x = 0; x < size.width; x += tile) {
-      const w = Math.min(tile, size.width - x), h = Math.min(tile, bodyHeight - y)
-      if (graph.width !== w) graph.width = w
-      if (graph.height !== h) graph.height = h
-      const camera = tileCamera(view, x, y, w, h, size.width, bodyHeight)
-      renderer.draw(camera, scene, w * width / size.width, scene.transparent, false)
-      ctx.drawImage(graph, x, y)
-    }
-  }
+  drawTiles(graph, view, width, size, (camera, cssWidth, x, y) => {
+    renderer.draw(camera, scene, cssWidth, scene.transparent, false)
+    ctx.drawImage(graph, x, y)
+  })
   ctx.setTransform(size.scale, 0, 0, size.scale, 0, 0)
   return canvas
 }

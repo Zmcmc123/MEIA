@@ -277,9 +277,14 @@ function cameraMotion() {
 async function image3d(format) {
   if (format === "svg") {
     render()
-    const xml = svgImage({...layout(), view, scene, camera:draftCamera, axes,
-      projected:projectedAtoms, selection:new Set(draftSelectedIndices)})
-    return new TextEncoder().encode(xml)
+    try {
+      const xml = svgImage({...layout(), view, scene, camera:draftCamera, axes,
+        projected:projectedAtoms, selection:new Set(draftSelectedIndices),
+        graph, renderer, dpi:activeArgs.export_dpi})
+      return new TextEncoder().encode(xml)
+    } finally {
+      render()
+    }
   }
   let canvas
   try {
