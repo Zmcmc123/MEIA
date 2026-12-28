@@ -290,7 +290,7 @@ export function createRenderer(graph, unavailable) {
       if (interacting && contour) continue
       gl.cullFace(contour ? gl.FRONT : gl.BACK)
       for (const geometry of [rods, spheres]) {
-        const thickness = (geometry === rods ? .64 : .94) * Math.min(1, 22 / camera.height)
+        const thickness = (geometry === rods ? .64 : .94) * Math.min(1, 22 / (camera.fullHeight ?? camera.height))
         gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
         gl.bindVertexArray(geometry.vao)
         const count = geometry === rods && (contour || interacting) ? ordinary : geometry.length

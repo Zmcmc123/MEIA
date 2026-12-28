@@ -290,8 +290,8 @@ def _bonds(**changes):
 @pytest.mark.parametrize(
     ("form", "applied", "label"),
     [
-        ("export", ExportSettings(dpi=2400), "PNG 分辨率 (DPI)"),
-        ("export", ExportSettings(dpi=50), "PNG 分辨率 (DPI)"),
+        ("export", ExportSettings(dpi=2400), "导出分辨率 (DPI)"),
+        ("export", ExportSettings(dpi=50), "导出分辨率 (DPI)"),
         ("bond", _bonds(hydrogen_bonds=HydrogenBondSettings(True, 0.01, 120.0)), "H···O 最大距离 / Å"),
         ("bond", _bonds(pair_rules=(BondPairRule("H", "O", 0.0, 60.0),)), "H–O 最大距离 / Å"),
     ],
@@ -502,7 +502,7 @@ def test_export_form_is_buffered_and_returns_complete_settings(monkeypatch):
     current = ExportSettings()
     fake = FakeStreamlit(
         submitted={"应用导出设置"},
-        values={"导出格式": "PNG", "PNG 分辨率 (DPI)": 900, "透明背景": False},
+        values={"导出格式": "PNG", "导出分辨率 (DPI)": 900, "透明背景": False},
     )
     monkeypatch.setattr("meia.sidebar.st", fake)
 

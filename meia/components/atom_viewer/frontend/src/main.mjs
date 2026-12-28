@@ -9,6 +9,8 @@ import { loadViewerSessionState, reconcileViewerSessionState, saveViewerSessionS
 import { closeupCamera, frame, pickAtom, projectAtoms, viewportForFrame, viewportMatches } from "./scene.mjs"
 import { annotationLayout, drawAnnotations } from "./annotations.mjs"
 import { createRenderer } from "./webgl.mjs"
+import {downloadFile, encodeRaster, packImages, printCanvas} from "./image-export.mjs"
+import {svgImage} from "./svg-export.mjs"
 import "./styles.css"
 
 const graph = document.querySelector("#viewer")
@@ -32,7 +34,7 @@ const selectionOverlay = document.querySelector("#selection-overlay")
 const selectionBox = document.querySelector("#selection-box")
 const annotations = document.querySelector("#annotations")
 const hover = document.querySelector("#hover")
-const download = document.querySelector("#download")
+const downloads = [...document.querySelectorAll("button[data-format]")]
 const presets = [...document.querySelectorAll("[data-preset]")]
 const DRAG_THRESHOLD = 5
 const defaultCrop = () => ({origin:null, pan:[0,0], span:null, zoom:1})
@@ -71,7 +73,13 @@ function text(key, params = {}) {
 function applyViewerMessages(locale, messages) {
   viewerLocale = normalizeViewerLocale(locale)
   viewerMessages = normalizeViewerMessages(messages)
-  download.textContent = text("download")
+  for (const control of downloads) {
+    control.textContent = text("download", {format:control.dataset.format.toUpperCase()})
+    if (control.dataset.format === "svg") {
+      control.title = text("download.svg_hint")
+      control.setAttribute("aria-description", control.title)
+    }
+  }
   for (const control of presets) {
     control.textContent = text("preset." + control.dataset.preset)
   }
@@ -221,9 +229,7 @@ function resizeCanvas(canvas, width, height, scale) {
 function render(exporting = false) {
   if (!renderer || !scene) return
   const {width, height, total} = layout()
-  const scale = exporting
-    ? Math.min(4, 4096 / Math.max(width, total))
-    : Math.min(moving && activeArgs.extreme_3d_interaction ? 1 : 2, window.devicePixelRatio || 1)
+  const scale = Math.min(moving && activeArgs.extreme_3d_interaction ? 1 : 2, window.devicePixelRatio || 1)
   if (viewerWrap.style.height !== total + "px") {
     viewerWrap.style.height = total + "px"
     graph.style.height = height + "px"
@@ -238,20 +244,17 @@ function render(exporting = false) {
     far = Math.min(far, atom.depth)
   }
   view.fade = scene.fade * Math.max(0, Math.min(1, (near - far) * view.width / width / scene.fullDepth))
-  renderer.draw(view, scene, width, exporting && scene.transparent,
-                !exporting && moving && activeArgs.extreme_3d_interaction)
-  const target = exporting ? document.createElement("canvas") : annotations
-  resizeCanvas(target, width, total, scale)
-  const ctx = target.getContext("2d")
-  ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  ctx.clearRect(0, 0, width, total)
+  let target = annotations
   if (exporting) {
-    if (!scene.transparent) {
-      ctx.fillStyle = "white"
-      ctx.fillRect(0, 0, width, total)
-    }
-    ctx.drawImage(graph, 0, 0, width, height)
+    target = printCanvas(graph, renderer, scene, view, width, height, total, activeArgs.export_dpi)
+  } else {
+    renderer.draw(view, scene, width, false, moving && activeArgs.extreme_3d_interaction)
+    resizeCanvas(target, width, total, scale)
+    const ctx = target.getContext("2d")
+    ctx.setTransform(scale, 0, 0, scale, 0, 0)
+    ctx.clearRect(0, 0, width, total)
   }
+  const ctx = target.getContext("2d")
   drawAnnotations(ctx, width, height, draftCamera, axes, scene, projectedAtoms,
                   new Set(exporting ? [] : draftSelectedIndices))
   return target
@@ -271,27 +274,41 @@ function cameraMotion() {
   schedule()
 }
 
-async function saveImage() {
-  if (!activeArgs.export_3d || !renderer) return
+async function image3d(format) {
+  if (format === "svg") {
+    render()
+    const xml = svgImage({...layout(), view, scene, camera:draftCamera, axes,
+      projected:projectedAtoms, selection:new Set(draftSelectedIndices)})
+    return new TextEncoder().encode(xml)
+  }
+  let canvas
   try {
-    let canvas
-    try {
-      canvas = render(true)
-    } finally {
-      render()
-    }
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"))
-    if (!blob) throw new Error("PNG")
-    const link = document.createElement("a")
-    link.download = activeArgs.export_name + ".png"
-    link.href = URL.createObjectURL(blob)
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    canvas = render(true)
+  } finally {
+    render()
+  }
+  return encodeRaster(canvas, format, activeArgs.export_dpi)
+}
+
+async function saveImage(args, format, three, two = null) {
+  try {
+    if (three && (!args.export_3d || !renderer)) throw new Error("WebGL")
+    for (const control of downloads) control.disabled = true
+    const data = three ? await image3d(format) : null
+    downloadFile(packImages(args.export_name, format, data, two))
   } catch (error) {
     status.textContent = text("error.export", {detail:error.message})
+  } finally {
+    for (const control of downloads) control.disabled = false
+    Streamlit.setFrameHeight()
   }
+}
+
+function dispatchDownload(args) {
+  const request = args.export_request
+  if (!request || request.id === lastRequest) return
+  lastRequest = request.id
+  void saveImage(args, request.format, request.three_d, args.export_2d_bytes)
 }
 
 function showDraftCamera(camera) {
@@ -309,6 +326,8 @@ function onRender(event) {
   try {
     const args = event.detail.args
     applyViewerMessages(args.locale, args.messages)
+    // A 2D-only download does not need a working WebGL context.
+    if (args.export_request && !args.export_request.three_d) dispatchDownload(args)
     const next = normalizeCamera(args.applied_camera)
     const changed = args.structure_id !== structureId || args.view_revision !== viewRevision
     const selection = normalizeAtomIndices(args.selected_atom_indices ?? [])
@@ -345,7 +364,7 @@ function onRender(event) {
     if (!renderer) renderer = createRenderer(graph, text("error.webgl"))
     renderer.setAtoms(scene, draftSelectedIndices)
     renderer.setSurface(scene.surface)
-    download.hidden = !args.export_3d
+    for (const control of downloads) control.hidden = !args.export_3d
     hover.hidden = true
     for (const control of presets) {
       const mode = control.dataset.preset
@@ -356,14 +375,12 @@ function onRender(event) {
     setDirtyState()
     setToolControlsEnabled(true)
     updateSelectionControls()
-    if (args.export_3d && args.export_request && args.export_request !== lastRequest) {
-      lastRequest = args.export_request
-      void saveImage()
-    }
+    dispatchDownload(args)
   } catch (error) {
     status.textContent = viewerMessages ? text("error.load", {detail:error.message}) : error.message
     setToolControlsEnabled(false)
-    button.disabled = download.hidden = true
+    button.disabled = true
+    for (const control of downloads) control.hidden = true
     for (const preset of presets) preset.disabled = true
   } finally {
     Streamlit.setFrameHeight()
@@ -455,7 +472,9 @@ viewerWrap.addEventListener("wheel", event => {
   cameraMotion()
 }, {passive:false})
 
-download.addEventListener("click", saveImage)
+for (const control of downloads) {
+  control.addEventListener("click", () => saveImage(activeArgs, control.dataset.format, true))
+}
 graph.addEventListener("webglcontextlost", event => {
   event.preventDefault()
   renderer = null

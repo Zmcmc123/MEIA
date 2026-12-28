@@ -19,19 +19,19 @@ export function annotationLayout(width, axes, count) {
 
 // Match the fill and ink of the editable 2D triad. Use the same lighting
 // direction as the molecular scene for the central sphere.
-const axisColors = {
+export const axisColors = {
   a: ["#E88678", "#A63D39"],
   b: ["#60B79E", "#186D5C"],
   c: ["#75A6E3", "#305E9E"],
 }
 
-function drawAxes(ctx, directions) {
+function drawAxes(ctx, primitives) {
   ctx.save()
   ctx.textAlign = "center"
   ctx.textBaseline = "middle"
   ctx.font = FIGURE_FONT
   ctx.lineJoin = "round"
-  for (const p of axisOverlayPrimitives(directions)) {
+  for (const p of primitives) {
     if (p.part === "origin") {
       const light = ctx.createRadialGradient(p.cx - 1.5, p.cy - 1.7, 0, p.cx, p.cy, p.r)
       light.addColorStop(0, "#FFFFFF")
@@ -87,6 +87,22 @@ function drawAxes(ctx, directions) {
   ctx.restore()
 }
 
+// Share placement with the vector writer, including multi-row legends.
+export function annotationGeometry(width, top, camera, axes, legend) {
+  const {height, rows, cols} = annotationLayout(width, axes, legend.length)
+  const largest = Math.max(.01, ...legend.map(item => item.radius))
+  const x0 = axes ? OVERLAY_SIZE.width + 28 : 24
+  const y0 = top + (height - rows*34)/2 + 17
+  return {
+    origin: [8, top + (height - OVERLAY_SIZE.height)/2],
+    primitives: axes ? axisOverlayPrimitives(axisDirections(cameraToRotationMatrix(camera), axes)) : [],
+    items: legend.map(({radius, symbol, color}, i) => ({
+      symbol, color, x: x0 + 64 * (i % cols), y: y0 + 34 * Math.floor(i / cols),
+      r: Math.max(1.5, 13 * radius / largest),
+    })),
+  }
+}
+
 // The same routine paints the screen and high-resolution export. The key sits
 // in a reserved band, so neither axes nor symbols obscure the molecular scene.
 export function drawAnnotations(ctx, width, top, camera, axes, scene, projected, selected) {
@@ -107,21 +123,17 @@ export function drawAnnotations(ctx, width, top, camera, axes, scene, projected,
     ctx.stroke()
   }
   ctx.restore()
-  const {height, rows, cols} = annotationLayout(width, axes, scene.legend.length)
+  const {origin, primitives, items} = annotationGeometry(width, top, camera, axes, scene.legend)
   if (axes) {
     ctx.save()
-    ctx.translate(8, top + (height - OVERLAY_SIZE.height)/2)
-    drawAxes(ctx, axisDirections(cameraToRotationMatrix(camera), axes))
+    ctx.translate(...origin)
+    drawAxes(ctx, primitives)
     ctx.restore()
   }
   ctx.save()
-  ctx.translate(axes ? OVERLAY_SIZE.width + 28 : 24, top + (height - rows*34)/2 + 17)
   ctx.font = FIGURE_FONT
   ctx.textBaseline = "middle"
-  const largest = Math.max(.01, ...scene.legend.map(item => item.radius))
-  scene.legend.forEach(({radius, symbol, color}, i) => {
-    const x = 64 * (i % cols), y = 34 * Math.floor(i / cols)
-    const r = Math.max(1.5, 13 * radius / largest)
+  items.forEach(({x, y, r, symbol, color}) => {
     circle(ctx, x, y, r)
     const gradient = ctx.createRadialGradient(x-.34*r, y-.36*r, 0, x, y, r)
     gradient.addColorStop(0, "#ffffff")

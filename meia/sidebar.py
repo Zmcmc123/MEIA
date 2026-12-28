@@ -146,11 +146,11 @@ def _slider(label: str, limit: NumericLimit, applied: float, *, key: str):
     return st.slider(label, minimum, maximum, float(applied), limit.step, key=key)
 
 
-def _number_input(label, limit, applied, *, key, i18n, integer=False, format=None, disabled=False):
+def _number_input(label, limit, applied, *, key, i18n, integer=False, format=None, disabled=False, initial=None):
     """数值输入框：边界来自 LIMITS；清空或非有限时回退到已应用值并提示。"""
-    minimum, maximum = _bounds_including_values(limit, applied, st.session_state.get(key))
+    minimum, maximum = _bounds_including_values(limit, applied, st.session_state.get(key), initial)
     raw = st.number_input(
-        label, min_value=minimum, max_value=maximum, value=applied,
+        label, min_value=minimum, max_value=maximum, value=applied if initial is None else initial,
         step=limit.step if limit is not None else 1,
         format=format, key=key, disabled=disabled,
     )
@@ -464,21 +464,24 @@ def render_cell_periodic_form(
 def render_export_form(
     current: ExportSettings,
     i18n: I18n | None = None,
+    *,
+    initial: ExportSettings | None = None,
 ) -> ExportSettings | None:
     """缓冲导出格式、DPI 和背景，仅在提交后返回。"""
     i18n = _resolved_i18n(i18n)
+    initial = initial or current
     formats = ["SVG", "PNG", "PDF"]
     with _Form("meia_export_form", "export.apply", i18n, error_key="export.apply_failed") as form:
         export_format = _choice(
             i18n.text("export.format"), formats, "meia_export_form_format",
-            index=formats.index(current.format.upper()),
+            index=formats.index(initial.format.upper()),
         )
         dpi = _number_input(
             i18n.text("export.png_dpi"), LIMITS.EXPORT_DPI, int(current.dpi),
-            key="meia_export_form_dpi", i18n=i18n, integer=True,
+            key="meia_export_form_dpi", i18n=i18n, integer=True, initial=initial.dpi,
         )
         transparent = _checkbox(
-            i18n.text("export.transparent"), "meia_export_form_transparent", current.transparent
+            i18n.text("export.transparent"), "meia_export_form_transparent", initial.transparent
         )
     return form.result(lambda: ExportSettings(export_format.lower(), int(dpi), transparent))
 

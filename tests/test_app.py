@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from dataclasses import replace
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ from meia.periodic_display import CellPeriodicSettings, PeriodicDisplayDiagnosti
 from meia.presets import load_default_style, style_preset_to_json, workspace_snapshot_to_json
 import meia.preview as meia_preview
 import meia.render_topology as meia_render_topology
-from meia.preview import EXPORT_RECORD_KEY, PREVIEW_ARTIFACT_KEY, ExportRecord, PreviewKey, render_export_downloads
+from meia.preview import EXPORT_RECORD_KEY, PREVIEW_ARTIFACT_KEY, render_export_downloads
 from meia.sidebar import VISUAL_STATE_KEY
 from meia.view_state import CameraState
 from meia.state import VisualizationState, replace_atom_selection, reset_visual_modules_from_style
@@ -449,8 +450,15 @@ def test_loaded_app_renders_3d_2d_preview_and_downloads():
     assert len(app.get("component_instance")) == 1
     assert any('class="meia-2d-preview"' in item.value for item in app.markdown)
     assert [button.label for button in app.get("download_button")] == [
-        "下载 SVG", "下载通用风格预设", "下载工作状态快照",
+        "下载通用风格预设", "下载工作状态快照",
     ]
+    assert app.button(key="meia_download_images").label == "下载图片"
+    assert app.button(key="meia_download_2d_svg").label == "下载 2D SVG"
+    assert app.button(key="meia_download_2d_png").label == "下载 2D PNG"
+    assert app.button(key="meia_download_2d_pdf").label == "下载 2D PDF"
+    assert EXPORT_RECORD_KEY not in app.session_state
+    app.button(key="meia_download_images").click().run(timeout=30)
+    assert not app.exception
     assert app.session_state[EXPORT_RECORD_KEY].export_bytes.startswith(b"<?xml")
     assert app.session_state[PREVIEW_ARTIFACT_KEY].preview_png.startswith(b"\x89PNG")
 
@@ -469,6 +477,8 @@ def test_failed_export_keeps_the_preview_and_waits_for_a_retry(monkeypatch):
     monkeypatch.setattr(meia_export, "_export_figure_unchecked", failing_export)
     app, _active = _loaded_app(Atoms("HO", positions=[[0, 0, 0], [0.9, 0, 0]]), "water.xyz")
     assert any('class="meia-2d-preview"' in item.value for item in app.markdown)
+    app.button(key="meia_download_images").click().run(timeout=30)
+    assert json.loads(app.get("component_instance")[0].proto.json_args)["export_request"] is None
     assert [item.value for item in app.error] == [
         "无法生成 memory 的 SVG 导出（RuntimeError）：RuntimeError: svg writer exploded。"
     ]
@@ -727,7 +737,7 @@ class _DownloadStreamlit:
         pass
 
 
-def test_export_downloads_need_a_current_image_but_always_offer_json(monkeypatch):
+def test_sidebar_json_downloads_are_independent_of_images(monkeypatch):
     active = ActiveWorkspace.from_upload(
         Atoms("HO", positions=[[0, 0, 0], [1.0, 0, 0]]),
         "fixture.xyz",
@@ -735,24 +745,14 @@ def test_export_downloads_need_a_current_image_but_always_offer_json(monkeypatch
     state = VisualizationState(load_default_style().style)
     fake = _DownloadStreamlit()
     monkeypatch.setattr(app_module, "st", fake)
-    current_key = PreviewKey("structure", "style", "camera")
-    record = ExportRecord(current_key, "svg", export_bytes=b"<svg/>")
     zh = I18n(Locale.ZH_CN)
     monkeypatch.setattr(meia_preview, "st", fake)
-
-    render_export_downloads(nullcontext(), record, active, state, "   ", zh)
-    render_export_downloads(nullcontext(), None, active, state, "paper-style", zh)
-    render_export_downloads(nullcontext(), ExportRecord(current_key, "svg", error=RuntimeError("x")), active, state, "name", zh)
-
-    assert [item["label"] for item in fake.downloads] == [
-        "下载 SVG", "下载通用风格预设", "下载工作状态快照",
-        "下载通用风格预设", "下载工作状态快照",
-        "下载通用风格预设", "下载工作状态快照",
+    render_export_downloads(nullcontext(), active, state, "   ", zh)
+    assert [item["label"] for item in fake.downloads] == ["下载通用风格预设", "下载工作状态快照"]
+    assert [item["file_name"] for item in fake.downloads] == [
+        "meia-visual-state.style.meia.json", "meia-visual-state.workspace.meia.json",
     ]
-    assert [item["file_name"] for item in fake.downloads[:3]] == [
-        "fixture_meia.svg", "meia-visual-state.style.meia.json", "meia-visual-state.workspace.meia.json",
-    ]
-    assert all(b'"schema_version": 7' in item["data"] for item in fake.downloads[1:])
+    assert all(b'"schema_version": 7' in item["data"] for item in fake.downloads)
     assert fake.errors == []
 
 
@@ -771,7 +771,7 @@ def test_download_json_bytes_are_cached_until_the_state_changes(monkeypatch):
 
     monkeypatch.setattr(meia_preview, "cached_download_bytes", counting)
     for _ in range(3):
-        render_export_downloads(nullcontext(), None, active, state, "name", I18n(Locale.ZH_CN))
+        render_export_downloads(nullcontext(), active, state, "name", I18n(Locale.ZH_CN))
     assert builds == [1, 1, 1]
     assert fake.downloads[1]["data"] == fake.downloads[3]["data"] == fake.downloads[5]["data"]
     session_state = fake.session_state
@@ -783,19 +783,59 @@ def test_download_json_bytes_are_cached_until_the_state_changes(monkeypatch):
     assert real(session_state, active, state, "other", "0.11.0")[0] != style_n
 
 
+def _download_args(app, key):
+    app.button(key=key).click().run(timeout=30)
+    assert not app.exception
+    proto = app.get("component_instance")[0].proto
+    args = json.loads(proto.json_args)
+    data = next((b.bytes for b in proto.special_args if b.key == "export_2d_bytes"), None)
+    return args, data
+
+
 def test_export_view_switches_gate_images_independently():
     app, _active = _loaded_app()
     assert app.checkbox(key="meia_export_form_3d").value
     assert app.checkbox(key="meia_export_form_2d").value
-    app.checkbox(key="meia_export_form_2d").uncheck().run()
+    args, data = _download_args(app, "meia_download_images")
+    assert args["export_request"]["three_d"] and args["export_request"]["format"] == "svg"
+    assert data.startswith(b"<?xml")
+    app.checkbox(key="meia_export_form_2d").uncheck().run(timeout=30)
     assert not app.exception
-    assert len(app.get("download_button")) == 2  # preset and workspace
-    assert app.button(key="meia_download_3d")
+    assert not any(b.key == "meia_download_2d_png" for b in app.button)
+    args, data = _download_args(app, "meia_download_images")
+    assert data is None and args["export_request"]["three_d"]
     app.checkbox(key="meia_export_form_2d").check()
-    app.checkbox(key="meia_export_form_3d").uncheck().run()
-    assert not app.exception
-    assert len(app.get("download_button")) == 3
-    assert all(b.key != "meia_download_3d" for b in app.button)
+    app.checkbox(key="meia_export_form_3d").uncheck().run(timeout=30)
+    args, data = _download_args(app, "meia_download_images")
+    assert not args["export_request"]["three_d"] and data.startswith(b"<?xml")
+    app.checkbox(key="meia_export_form_2d").uncheck().run(timeout=30)
+    assert app.button(key="meia_download_images").disabled
+
+
+def test_export_format_dpi_and_quick_buttons():
+    from io import BytesIO
+    from PIL import Image
+
+    app, _ = _loaded_app()
+    app.selectbox(key="meia_export_form_format").select("PDF")
+    app.number_input(key="meia_export_form_dpi").set_value(150)
+    next(b for b in app.button if b.label == "应用导出设置").click().run(timeout=30)
+    args, data = _download_args(app, "meia_download_images")
+    assert args["export_request"]["format"] == "pdf" and data.startswith(b"%PDF")
+    assert args["export_dpi"] == 150
+    args, data = _download_args(app, "meia_download_2d_pdf")
+    assert not args["export_request"]["three_d"] and data.startswith(b"%PDF")
+    args, data = _download_args(app, "meia_download_2d_png")
+    assert not args["export_request"]["three_d"] and args["export_request"]["format"] == "png"
+    with Image.open(BytesIO(data)) as image:
+        assert image.info["dpi"] == pytest.approx((150,150), abs=.02)
+    args, data = _download_args(app, "meia_download_2d_svg")
+    assert not args["export_request"]["three_d"] and data.startswith(b"<?xml")
+    assert app.session_state[VISUAL_STATE_KEY].style.export.format == "pdf"
+    app.selectbox(key="meia_export_form_format").select("SVG")
+    next(b for b in app.button if b.label == "应用导出设置").click().run(timeout=30)
+    args, data = _download_args(app, "meia_download_images")
+    assert args["export_request"]["format"] == "svg" and data.startswith(b"<?xml")
 
 
 def test_atom_controls_apply_independent_colors_and_restore_only_3d():

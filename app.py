@@ -32,7 +32,8 @@ from meia.i18n import (
 from meia.io import StructureReadError, is_supported_structure_filename, read_structure
 from meia.periodic_display import periodic_diagnostic_notice
 from meia.presets import PresetError, StylePreset, WorkspaceSnapshot, apply_style_preset, load_default_style, parse_preset
-from meia.preview import measure_display_complexity, render_2d_section, render_export_downloads
+from meia.preview import (QUICK_DOWNLOAD_KEY, measure_display_complexity, prepare_2d_download,
+                          render_2d_section, render_export_downloads)
 from meia.render_topology import TopologyCacheEntry, build_render_topology, compose_render_context, topology_key
 from meia.sidebar import (
     ATOM_SELECTION_DRAFT_REVISION_KEY,
@@ -481,13 +482,16 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
             include_3d = c3.checkbox(i18n.text("export.include_3d"), value=True, key="meia_export_form_3d")
             include_2d = c2.checkbox(i18n.text("export.include_2d"), value=True, key="meia_export_form_2d")
             st.caption(i18n.text("export.hint"))
-            submitted = render_export_form(style.export, i18n)
-            if submitted is not None:
+            # Keep widget IDs stable across Apply and the next download. A
+            # structure or preset change clears the entire form prefix.
+            initial = st.session_state.setdefault("meia_export_form_initial", style.export)
+            submitted = render_export_form(style.export, i18n, initial=initial)
+            if submitted is not None and submitted != visual_state.style.export:
                 visual_state = commit(replace_export(visual_state, submitted))
             export_name = st.text_input(i18n.text("export.name"), value=DEFAULT_EXPORT_STEM, key="meia_preset_name")
-            request = None
-            if include_3d and active is not None and st.button(i18n.text("viewer.download"), key="meia_download_3d"):
-                request = uuid4().hex
+            request = st.button(i18n.text("export.download_image"), key="meia_download_images",
+                                disabled=active is None or not (include_2d or include_3d),
+                                use_container_width=True)
             download_container = st.container()
 
         # 基准是最近应用的风格（预设或快照），否则是默认风格。
@@ -623,6 +627,15 @@ def main() -> None:
         st.caption(i18n.text(
             "viewer.large_system_notice", source=complexity.source_atom_count, instances=complexity.atom_instance_count
         ))
+    quick_2d = st.session_state.pop(QUICK_DOWNLOAD_KEY, None)
+    fmt = quick_2d or visual_state.style.export.format
+    send_3d = request and include_3d
+    send_2d = include_2d and (request or quick_2d is not None)
+    image_2d = None
+    if send_2d:
+        image_2d = prepare_2d_download(atoms, output_context, active.structure_id, visual_state, fmt, i18n)
+    # 双图下载必须两份都准备好，避免静默漏掉失败的 2D 文件。
+    ready = bool(image_2d) if send_2d else send_3d
     raw_event = atom_viewer(
         figure=create_3d_figure(
             atoms,
@@ -644,15 +657,16 @@ def main() -> None:
         axis_vectors=None if output_context.lattice_axes is None else output_context.lattice_axes.tolist(),
         show_axes=visual_state.style.cell_periodic.show_axes,
         export_3d=include_3d,
-        export_name=os.path.splitext(active.source_name)[0] + "_meia_3d",
-        export_request=request,
+        export_name=os.path.splitext(active.source_name)[0] + "_meia",
+        export_dpi=visual_state.style.export.dpi,
+        export_request={"id": uuid4().hex, "format": fmt, "three_d": send_3d} if ready else None,
+        export_2d_bytes=image_2d,
         key="meia_3d_viewer",
     )
     _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n)
-    export_record = render_2d_section(atoms, output_context, active.structure_id, visual_state,
-                                      complexity, i18n=i18n, include_2d=include_2d)
-    render_export_downloads(download_container, export_record, active, visual_state,
-                            export_name, i18n, include_2d=include_2d)
+    render_2d_section(atoms, output_context, active.structure_id, visual_state,
+                      complexity, i18n=i18n, include_2d=include_2d)
+    render_export_downloads(download_container, active, visual_state, export_name, i18n)
 
 
 if __name__ == "__main__":

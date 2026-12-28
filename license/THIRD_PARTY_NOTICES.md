@@ -27,6 +27,8 @@ The archived text in each “License copy” link is copied verbatim from the in
 
 | Package | Version | License | License copy |
 | --- | ---: | --- | --- |
+| `@pdf-lib/standard-fonts` | 1.0.0 | MIT | [text](THIRD_PARTY_LICENSES/frontend/@pdf-lib__standard-fonts@1.0.0.txt) |
+| `@pdf-lib/upng` | 1.0.1 | MIT | [text](THIRD_PARTY_LICENSES/frontend/@pdf-lib__upng@1.0.1.txt) |
 | `@types/command-line-args` | 5.2.0 | MIT | [text](THIRD_PARTY_LICENSES/frontend/@types__command-line-args@5.2.0.txt) |
 | `@types/command-line-usage` | 5.0.2 | MIT | [text](THIRD_PARTY_LICENSES/frontend/@types__command-line-usage@5.0.2.txt) |
 | `@types/flatbuffers` | 1.10.3 | MIT | [text](THIRD_PARTY_LICENSES/frontend/@types__flatbuffers@1.10.3.txt) |
@@ -41,6 +43,10 @@ The archived text in each “License copy” link is copied verbatim from the in
 | `command-line-args` | 5.2.1 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-args@5.2.1.txt) |
 | `command-line-usage` | 6.1.3 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-usage@6.1.3.txt) |
 | `array-back` (nested under `command-line-usage`) | 4.0.2 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-usage__node_modules__array-back@4.0.2.txt) |
+| `fflate` | 0.8.2 | MIT | [text](THIRD_PARTY_LICENSES/frontend/fflate@0.8.2.txt) |
+| `pako` | 1.0.11 | (MIT AND Zlib) | [text](THIRD_PARTY_LICENSES/frontend/pako@1.0.11.txt) |
+| `pdf-lib` | 1.17.1 | MIT | [text](THIRD_PARTY_LICENSES/frontend/pdf-lib@1.17.1.txt) |
+| `tslib` (nested under `pdf-lib`) | 1.14.1 | 0BSD | [text](THIRD_PARTY_LICENSES/frontend/pdf-lib__node_modules__tslib@1.14.1.txt) |
 | `typical` (nested under `command-line-usage`) | 5.2.0 | MIT | [text](THIRD_PARTY_LICENSES/frontend/command-line-usage__node_modules__typical@5.2.0.txt) |
 | `deep-extend` | 0.6.0 | MIT | [text](THIRD_PARTY_LICENSES/frontend/deep-extend@0.6.0.txt) |
 | `escape-string-regexp` | 1.0.5 | MIT | [text](THIRD_PARTY_LICENSES/frontend/escape-string-regexp@1.0.5.txt) |

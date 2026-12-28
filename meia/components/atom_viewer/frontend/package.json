@@ -8,6 +8,8 @@
     "build": "vite build"
   },
   "dependencies": {
+    "fflate": "0.8.2",
+    "pdf-lib": "1.17.1",
     "streamlit-component-lib": "2.0.0"
   },
   "devDependencies": {

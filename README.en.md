@@ -26,7 +26,8 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 - Generate large-system 2D previews on demand, with paged atom selection and interaction-only layer simplification.
 - Import and export style presets and workspace snapshots, or batch-render multiple structures.
 - Full view fits the structure. Gas–liquid and solid–liquid close-ups use estimated water and substrate heights along c in orthogonal cells. These controls only change framing.
-- Both export targets are enabled by default. Save the live 3D viewport as a high-resolution PNG and the 2D projection as SVG, PNG or PDF. SVG keeps editable groups for the legend, lattice axes and structure.
+- Choose PNG, SVG or PDF and apply the export settings. **Download images** saves both views in a ZIP by default, or a single image if only one view is checked. Shortcuts below each view download individual files without changing the sidebar format.
+- 3D uses the live camera and 2D uses the applied camera. PNG and the WebGL image embedded in the 3D PDF use the chosen DPI. The long 3D edge is 8 inches. Both SVGs and the 2D PDF keep vector graphics. 3D SVG approximates lighting and occlusion. Zoomed SVGs remove offscreen geometry and trim paths crossing the viewport.
 
 The gas–liquid interface panel can render a number-density isosurface or interpolate through selected atoms. Both modes support 3D preview and projected figure export.
 

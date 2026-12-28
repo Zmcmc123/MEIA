@@ -34,6 +34,7 @@ REQUIRED_MESSAGE_KEYS = frozenset(
         "preset.solid",
         "preset.unavailable",
         "download",
+        "download.svg_hint",
         "error.webgl",
         "error.export",
         "camera.apply",
@@ -133,7 +134,9 @@ def render_atom_viewer(
     show_axes: bool = False,
     export_3d: bool = True,
     export_name: str = "meia",
-    export_request: str | None = None,
+    export_request: Mapping[str, Any] | None = None,
+    export_dpi: int = 600,
+    export_2d_bytes: bytes | None = None,
     applied_event_id: str | None = None,
 ) -> Any:
     """渲染 3D 组件并返回其最新用户确认事件。
@@ -154,6 +157,8 @@ def render_atom_viewer(
         export_3d=export_3d,
         export_name=export_name,
         export_request=export_request,
+        export_dpi=export_dpi,
+        export_2d_bytes=export_2d_bytes,
         structure_id=structure_id,
         view_revision=view_revision,
         applied_camera=applied_camera.to_plotly_dict(),

@@ -182,6 +182,17 @@ def test_applied_viewport_matches_webgl_pan_and_clips_svg_groups(figure3d):
                    if n.get("data-meia-source-atom-index") is not None}
         assert sources == {"0", "1", "2"}  # third atom is partially visible
         assert b'clip-path=' in svg and b'data-atom-a=' in svg
+        # Hidden full paths are still selectable in Illustrator. Inspect actual
+        # geometry, including the third atom and the cell, not just its mask.
+        rect = root.find(".//{*}clipPath/{*}rect")
+        start = np.array([float(rect.get(axis)) for axis in ("x", "y")])
+        end = start + [float(rect.get(axis)) for axis in ("width", "height")]
+        paths = root.findall(".//{*}path[@clip-path]")
+        assert paths
+        for path in paths:
+            points = np.array([float(s) for s in path.get("d").split()
+                               if s not in {"M", "L", "C", "z"}]).reshape(-1, 2)
+            assert (points >= start - 1e-5).all() and (points <= end + 1e-5).all()
         assert b'meia-element-legend' in svg and b'meia-lattice-axes' in svg
     finally:
         plt.close(fig)

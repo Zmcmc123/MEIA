@@ -236,6 +236,7 @@ body {
 
 .viewer-controls {
   display: flex;
+  flex-wrap: wrap;
   min-height: 2.25rem;
   align-items: center;
   gap: 0.75rem;
