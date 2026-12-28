@@ -1,16 +1,14 @@
-# MEIA Tutorial: From CONTCAR to SVG and a Workspace Snapshot
+[中文](TUTORIAL.zh-CN.md) | [English](TUTORIAL.en.md)
 
-Xiaomei_974 & codex
+# MEIA tutorial · From atomic structures to 2D and 3D figures
 
-This tutorial uses the 225-atom example included in the repository to walk through structure import, interactive 3D inspection, 2D view synchronization, atom and bond styling, periodic boundaries, atom selection, SVG export, and workspace-state preservation.
+Xiaomei_974 & codex · MEIA v0.14.0
 
-> Tutorial images use repository-relative paths. If GitHub shows only image placeholders, the current network is usually unable to reach GitHub's raw-image domain; download the repository ZIP and open the files under `docs/images/tutorial-en/` locally.
+To reproduce the interface figure, download the [gas–liquid close-up workspace](../examples/gas.workspace.meia.json) and open it as described in Section 2. Section 5 shows how to keep CO₂ in full color while fading one water molecule. To start from a raw structure, use `CONTCAR` and compare the two sets of bond rules in Section 7.
 
-The example contains H, C, O, Si, and Ca, with the formula `CH36Ca48O116Si24`, and has periodic boundary conditions enabled along all three lattice directions. The workflow applies to systems containing other elements as well. The example settings are a reproducible starting point, not a universally valid physical model for every system.
+## 1. Start MEIA
 
-## 1. Set Up and Start MEIA
-
-From the project root, create an environment and install the dependencies:
+Open a terminal in the project root. For the first run, create a Python 3.10 environment and install the dependencies.
 
 ```bash
 conda create -n meia_env python=3.10 -y
@@ -19,231 +17,162 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Start MEIA:
+On subsequent runs, use these commands from the project root.
 
 ```bash
 conda activate meia_env
 python -m streamlit run app.py
 ```
 
-Your browser normally opens automatically. If it does not, visit `http://localhost:8501`. The language control at the upper left switches between “中文” and “English” in one click. A manual language choice is saved in the current browser.
+Open the `Local URL` printed in the terminal, usually `http://localhost:8501`, in a browser with WebGL 2 support. Switch between 中文 and English in the upper left. Press `Ctrl+C` in the terminal to stop the server.
 
-This tutorial uses the following example files:
+## 2. Import a structure or open the gas–liquid close-up
 
-| File | Purpose |
+| Example file | What to try |
 | --- | --- |
-| [`examples/CONTCAR`](../examples/CONTCAR) | Original 225-atom periodic structure |
-| [`examples/meia-visual-state.workspace.meia.json`](../examples/meia-visual-state.workspace.meia.json) | Reference workspace state containing the structure, view, global style, selection, and per-atom settings |
-| [`examples/CONTCAR_meia.svg`](../examples/CONTCAR_meia.svg) | An intermediate reference output for the same example |
-| [`examples/CONTCAR_meia-2.svg`](../examples/CONTCAR_meia-2.svg) | Reference SVG matching the example workspace state; a browser may append `-2` when the same filename is downloaded again |
+| [CONTCAR](../examples/CONTCAR) | Import 225 atoms with periodic boundaries in all three directions |
+| [gas.workspace.meia.json](../examples/gas.workspace.meia.json) | Restore 617 atoms, the close-up, the interface surface and the depth-fade exclusions |
+| [meia-visual-state.workspace.meia.json](../examples/meia-visual-state.workspace.meia.json) | Restore the 225-atom reference figure and inspect local Ca–O bonds |
 
-## 2. Import a Structure
+**Start from a structure file.** Open **File** in the sidebar and load `examples/CONTCAR` under **Upload Structure File**. Check that the page reports 225 atoms and the legend lists H, C, O, Si and Ca. MEIA also reads other ASE-supported formats including POSCAR, CIF and XYZ.
 
-1. Expand “📁 Files” in the sidebar.
-2. Under “Upload Structure File,” select `examples/CONTCAR`.
-3. Wait for “Current structure: CONTCAR (225 atoms)” to appear.
-4. Confirm that both the 3D view and the 2D preview are visible. If reading fails, check that the filename, format, and contents are supported by the installed ASE version.
+![The three file inputs for structures, styles and workspaces beside the 3D preview of CONTCAR](images/tutorial-en/01-file-import-overview.jpg)
 
-![File import and the main interface](images/tutorial-en/01-file-import-overview.jpg)
+**Open the gas–liquid close-up.** Download the raw JSON from the GitHub file page or use the copy in `examples`.
 
-The Files section also contains two JSON import fields with different purposes:
+1. Choose `gas.workspace.meia.json` under **Import Workspace Snapshot (JSON)**. The snapshot includes coordinates, so you can open it without the XYZ file. MEIA v0.14.0 can read this snapshot even if it displays a notice that v0.13.0 created it.
+2. Check the source name `gamma_5L.xyz` and the count of 617 atoms. To keep your current workspace, download a snapshot first as described in Section 10.
+3. Check **I confirm replacing the currently imported structure** and click **Import Workspace Snapshot**. This replaces the structure in the current session and leaves the original file on disk unchanged.
+4. Look for CO₂ above the translucent surface and the water layer below. Sections 3–6 use this snapshot. The atom numbers in those sections refer to this structure only.
 
-- “Import General Style Preset (JSON)” applies only reusable styling to the current structure. Use it to keep atom, bond, unit-cell, view, and export styles consistent across structures.
-- “Import Workspace Snapshot (JSON)” restores the coordinates, general style, selection, and per-atom overrides stored in the snapshot. You must first select “I confirm replacing the currently imported structure.” The action replaces only MEIA's in-memory structure and never modifies the original file on disk.
+## 3. Frame the 3D view and apply it to 2D
 
-To open the completed reference state used in this tutorial, load `examples/meia-visual-state.workspace.meia.json` under “Import Workspace Snapshot (JSON),” select the confirmation checkbox, and click “Import Workspace Snapshot.”
+The 3D view shows shaded spheres with outlines. Each half of a bond takes its color from the adjacent atom. Compose the figure in the upper view, then apply that framing to the 2D preview below.
 
-## 3. Understand the 3D–2D Relationship
+| Goal | Action in the 3D view |
+| --- | --- |
+| Rotate, pan and zoom | With selection mode off, drag to rotate, Shift-drag or middle-drag to pan, and scroll to zoom |
+| Set a precise direction | Set **Angle Step** and use the arrows, or click `a (100)`, `b (010)` or `c (001)` |
+| Inspect an interface | Click **Gas–liquid** or **Solid–liquid**. MEIA estimates the framing from the water layer and substrate. Each button is available when MEIA detects the corresponding interface |
+| Return to the whole structure | Click **Full view**, then **Apply Current View** |
 
-The interactive 3D preview appears in the upper part of the main page. The flattened 2D result used for export appears below it.
+**Click Apply Current View to copy orientation, zoom and pan to 2D.** A close-up keeps the entire structure in memory. For large systems, click **Generate/Update 2D Preview** if prompted.
 
-- Drag inside the 3D view to rotate the camera.
-- Use a mouse wheel or a two-finger trackpad gesture to zoom. Zooming remains available while Selection Mode is on.
-- `a (100)`, `b (010)`, and `c (001)` provide preset views along the lattice axes.
-- The four arrow buttons rotate the view in screen directions. “Angle Step” controls the rotation applied by each click.
-- Click “Apply Current View” to transfer the 3D camera direction to the 2D projection.
+![Three CO₂ atoms selected in the gas–liquid close-up, with camera controls above and view and export buttons below](images/tutorial-en/02-3d-selection-and-view.jpg)
 
-Zoom and pan in 3D are primarily inspection tools. “Apply Current View” synchronizes the viewing direction. The 2D canvas margins, dimensions, and final scale are controlled by the 2D renderer and export settings.
+Turn on **Selection Mode**. Click an atom to toggle it or drag a rectangle to add atoms. The wheel still zooms. Yellow outlines mark the temporary selection. **Confirm Selection** sends it to **Atom Selection** in the sidebar. **Clear Temporary Selection** discards it. The yellow outlines stay out of exported figures.
 
-## 4. Select Atoms in 3D
+## 4. Adjust atom sizes, legends and palettes
 
-1. Click “Selection Mode: Off” so that it changes to “Selection Mode: On.”
-2. Click an atom to add it to, or remove it from, the temporary selection.
-3. Press and drag across empty canvas space to draw a selection box. Atoms inside the box are added to the temporary selection.
-4. Continue using the wheel or trackpad to zoom while selecting; zooming does not rotate the view.
-5. Click “Clear Temporary Selection” if you want to start again.
-6. Click “Confirm Selection” when the temporary set is correct. Only then is the selection synchronized to the sidebar in one update.
+Open **Atoms**. Click **Apply Atom Settings** after making changes.
 
-![3D selection, preset views, and synchronization controls](images/tutorial-en/02-3d-selection-and-view.jpg)
+- **Covalent Radii** and **Uniform Radii** each store atom sizes and bond thicknesses. Choose a mode, adjust **Global Radius Scale**, then fine-tune each element’s **Final Display Radius / Å**. Try a smaller O or H radius if the spheres obscure O–H bonds.
+- The `2D · Si` and `3D · Si` swatches on the same row are independent. Keep Si blue in 3D while preserving your existing 2D palette. **3D atom brightness** changes the lighting in 3D only.
+- Enable **Element legend in 3D and 2D**. The legend shares a row with the lattice directions. The axis switch is in **Unit Cell & Periodicity**.
+- Use **Reset 2D palette** or **Reset 3D palette and lighting** to restore either view separately. To lighten distant atoms, use the depth control in Section 5.
 
-Temporary selection prevents a full-page refresh after every atom click. Yellow highlighting indicates the current selection without adding a fixed-size outer selection ring.
+![The two element palettes, 3D brightness, shared depth fade and element legend](images/tutorial-en/03-atom-settings.jpg)
 
-## 5. Set Atom Size, Outline, and Color
+## 5. Fade distant atoms, protect selected atoms and lighten one molecule
 
-Expand “Atoms” in the sidebar. MEIA stores two independent profiles for atom size and bond thickness:
+All four panels show the same enlarged region of the [gas–liquid workspace](../examples/gas.workspace.meia.json). Compare the background water in A and B, the CO₂ in B and C, then the water molecule directly below the carbon atom in C and D.
 
-- “Covalent Radii”: the default mode, based on element covalent radii. It preserves relative size differences between elements.
-- “Uniform Radii”: all elements without an explicit override use the same base radius. This mode is useful for more abstract or visually regular structure illustrations.
+![A shows no fading, B uses 93% depth fade, C protects CO₂ atoms 261–263, and D sets water atoms 221, 222 and 502 to 30% color strength](images/tutorial-en/09-depth-fade.jpg)
 
-After switching modes, click “Apply Atom Settings” to apply the complete parameter set associated with that mode. Both profiles are stored together in one General Style Preset JSON.
+**The snapshot opens at C.** To lighten just one water molecule, go straight to D. To reproduce the entire sequence, start by removing the CO₂ exclusion in A.
 
-![Covalent-radii mode and absolute element radii](images/tutorial-en/03-atom-settings.jpg)
+### Choose the atoms
 
-A practical adjustment order is:
+Open **Atom Selection** and enter `261-263` in **Add by Atom Number**. Numbering starts at 1. Separate individual numbers with commas. You can also confirm a selection in 3D or check **Current Selection (Searchable)**. For a large structure, add or remove atoms one page at a time.
 
-1. Select the radius mode.
-2. Use “Global Radius Scale” to enlarge or reduce all atoms together.
-3. If needed, directly change each element's final displayed radius in angstroms. This is the final absolute radius, so you do not need to calculate a multiplier yourself.
-4. Adjust “Outline Width” and the element colors.
-5. Click “Apply Atom Settings.”
+**Select by Element** adds matches to the current selection by default. Check **Replace current selection with these elements** to start a new selection. Selecting O includes oxygen in CO₂ and the substrate. Use the three numbers in D to change just one water molecule.
 
-If you first edit absolute element radii and then change the global scale, MEIA preserves their current proportions and scales them together. The reference workspace uses Covalent Radii with a global scale of `0.60` and an atom outline width of `0.50`. The Uniform Radii profile is stored in the same snapshot with a base radius of `0.35 Å` and a global scale of `1.00`.
+**Apply each local change in two steps.** First choose the atoms and the operation, then click **Apply Atom Operations**. Next uncheck completed operations such as **Change Absolute Color Strength**, check **Clear Selection** and click **Apply Atom Operations** again. Clearing keeps the edits and lets you judge the result without the selection itself protecting atoms from fading. Before switching targets, check the number field and clear any operations left over from the previous step.
 
-“Restore Default Element Colors” changes only the element colors. “Restore the Most Recently Applied Style,” located at the bottom of the sidebar, restores the atom, bond, unit-cell, and periodicity settings and clears the current atom selection. Its baseline is the most recently applied style (a General Style Preset or a workspace snapshot); if none has been applied, the built-in default style is used. The current camera and export settings are outside this reset scope.
+### Reproduce the four panels
 
-## 6. Configure Regular Bonds and Hydrogen Bonds
+| Panel | Action | What to look for |
+| --- | --- | --- |
+| A | Select `261-263`. Under **Depth fade for selected atoms (2D and 3D)** choose **Remove exclusion**, apply and clear the selection. In **Atoms**, set **Depth fade (2D and 3D)** to `0%` and click **Apply Atom Settings** | Both near and distant atoms keep their original colors |
+| B | Move the same slider to `93%` and click **Apply Atom Settings** | Foreground water stays vivid while distant water and CO₂ become paler |
+| C | Select `261-263`, choose **Exclude from depth fade**, apply and clear the selection | CO₂ returns to full color while the background stays pale. This works with any group of atoms |
+| D | Select only `221,222,502`. Leave the depth-fade choice at **Keep unchanged**. Check **Change Absolute Color Strength**, set **Target Color Strength** to `30%`, apply and clear the selection | H #221, H #222 and O #502 become paler together. CO₂ stays at full color |
 
-Expand “Bonds.” The table at the top lists only element pairs actually detected in the current structure. It does not generate every possible combination of the elements present. The reference workspace for this example detects:
+![Before applying D, yellow outlines mark one water molecule. The sidebar shows 30% strength and the three excluded CO₂ atoms](images/tutorial-en/08-atom-selection.jpg)
 
-| Element Pair | Detected Bonds | Reference State |
-| --- | ---: | --- |
-| C–O | 2 | Visible; included in periodic unwrapping |
-| Ca–Ca | 23 | Hidden by default; excluded from periodic unwrapping |
-| Ca–O | 275 | Hidden by default; excluded from periodic unwrapping |
-| H–O | 35 | Visible; included in periodic unwrapping |
-| O–Si | 96 | Visible; included in periodic unwrapping |
+**How do the controls interact?** Depth fade depends on camera direction and depth. Both views use the same setting. Exclusions persist after you clear the selection and also cover periodic copies and the corresponding half-bonds. Manual colors and strengths take priority. In D the target strength is `30%`, with no second fade applied. Lighter atoms still obscure objects behind them.
 
-![Detected element pairs and common bond styling](images/tutorial-en/04-bond-settings.jpg)
+**How do I undo a change?** For this snapshot, set `221,222,502` back to `100%`, apply and clear the selection to return to C. If you also assigned a custom color, check **Change Per-Atom Color** and apply **Restore Inherited Element Color**. To let CO₂ fade again, remove its exclusion as in A and leave depth fade at `93%`. Turning global depth fade off preserves manual edits.
 
-Each element pair has two independent controls:
+## 6. Adjust the gas–liquid surface
 
-- “Show”: determines whether regular bonds for that pair are drawn.
-- “Use for periodic unwrapping”: determines whether that pair contributes to bonded-component placement across unit-cell boundaries.
+Click **Gas–liquid** for a closer look at the water layer. The camera controls change the framing. Use **Gas–liquid interface surface** in the sidebar to generate the surface. MEIA displays the upper interface along +c within one source cell. This requires a complete orthorhombic cell with periodic a and b directions.
 
-When MEIA automatically creates a rule for an element pair, it checks the shortest actually detected distance for that pair in the current structure. If the shortest distance is greater than `2.0 Å`, the pair is still detected, but it is hidden and excluded from periodic unwrapping by default. You can enable either option manually. The `2.0 Å` threshold is a display policy that reduces interference from long-range connections; it is not a physical criterion for covalent, ionic, or metallic bonding, nor is it a bond-strength definition. Rules explicitly stored in JSON are not reclassified.
+![Gas–liquid surface controls and the smooth number-density isosurface calculated from all water oxygens](images/tutorial-en/07-interface-surface.jpg)
 
-“Add This Element Pair” creates an explicit rule for any combination of elements in the current structure. Set the minimum and maximum distances, visibility, and periodic-unwrapping state, then click “Apply Bond Settings.”
+1. Enable **Show surface**. To reproduce the example, choose **Number-density isosurface** and **All water oxygens**. Use a Gaussian width of `3.00 Å`, a number-density threshold of `0.016 Å⁻³`, a height offset of `0.00 Å` and an opacity of `0.51`.
+2. Set **Surface detail (2D / 3D / SVG)** to **Editable (fewest faces)** and click **Apply surface settings**. This snapshot uses 125 water oxygens. The gas-side crossing covers 100% of the lateral grid and the simplified surface has 468 triangles.
+3. To pass the surface through the outermost water oxygens, switch to **Interpolate through atoms** and **Surface water oxygens**. Start with a lateral interpolation length of `3.00 Å`. Enable **Mark participating atoms** to check the points, then turn the markers off.
+4. To choose your own points, select and confirm atoms in 3D, choose **Custom atoms**, then click **Use current 3D selection**. You can also enter source atom numbers directly. Interpolation requires at least three distinct lateral positions. Choose atoms in one layer to avoid stacking two points at the same lateral position.
 
-The common regular-bond style controls bond width, outline width, and outline color. The reference workspace uses a bond-width ratio of `0.45`, an outline color of `#231815`, and an outline width of `0.25`.
+**If you see gaps**, check the number of participating atoms and the coverage of the gas-side crossing. Check the orientation and selection before trying a wider Gaussian or a lower density threshold. If interpolation fails, check for overlapping positions or reduce the lateral interpolation length. Increasing mesh detail cannot supply missing density crossings. These example values are specific to this visualization.
 
-Hydrogen bonds are configured separately in the same section. The current rule recognizes only O–H···O geometries satisfying all of the following conditions:
+## 7. Check bonds, hydrogen bonds and local connections
 
-- H···O distance no greater than `2.5 Å`;
-- O–H···O angle no smaller than `120°`;
-- the donor O–H pair is recognized by a fixed distance (no greater than `1.3 Å`), independent of the regular-bond rules and their visibility;
-- no O···O-distance proxy or other element-pair substitute is used.
+Load the [225-atom reference workspace](../examples/meia-visual-state.workspace.meia.json) as in Section 2 and open **Bonds**. The table lists only element pairs with actual matches. Compare the same structure under the default style and the saved rules.
 
-Qualifying hydrogen bonds are drawn as dashed lines. The reference workspace contains 21 detected hydrogen bonds. Hydrogen bonds are not subject to the `2.0 Å` default classification and can be displayed or configured independently.
+| Pair | Fresh CONTCAR import | Reference workspace | Global setting in the workspace |
+| --- | ---: | ---: | --- |
+| C–O | 2 | 2 | Shown, used for unwrapping |
+| Ca–Ca | 23 | 23 | Hidden, excluded from unwrapping |
+| Ca–O | 172 | 275 | Hidden, excluded from unwrapping |
+| H–O | 35 | 35 | Shown, used for unwrapping |
+| O–Si | 96 | 96 | Shown, used for unwrapping |
 
-## 7. Unwrap Periodic Boundaries and Set Repetition Ranges
+![Matched element pairs and the controls for bond width, outline width and outline color](images/tutorial-en/04-bond-settings.jpg)
 
-Expand “Unit Cell & Periodicity.”
+The reference workspace increases the maximum Ca–O distance from `2.42 Å` to `3.00 Å`, so more pairs match. Visibility and periodic unwrapping have independent switches. When MEIA generates rules, it turns both off by default if the shortest matched distance exceeds `2.0 Å`. This display convention cannot establish the type or strength of a chemical bond.
 
-![Unit-cell display, cross-boundary unwrapping, and periodic ranges](images/tutorial-en/05-cell-periodic.jpg)
+- **Edit global rules.** Set the distance limits, visibility and unwrapping for a pair and click **Apply Bond Settings**. The reference uses a bond width scale of `0.45`, an outline width of `0.25` and outline color `#231815`.
+- **Show only local Ca–O bonds.** In **Atom Selection**, select oxygen atoms `47,48`, set the Ca–O rule to **Force Show** and click **Apply Atom Operations**. The reference workspace already contains this change. Select **Inherit Global Setting** to undo it. You can also hide atoms or override hydrogen bond visibility for the selection.
+- **Check hydrogen bonds.** Dashed lines show 21 O–H···O contacts that meet the geometric criteria in this example. The donor O–H cutoff is fixed at `1.3 Å`. This example uses an H···O distance of at most `2.5 Å` and an angle of at least `120°`. Hiding ordinary bonds leaves donor detection unchanged.
 
-Configure bond element pairs before adjusting periodic display:
+## 8. Unwrap molecules and set periodic ranges
 
-1. Choose a unit-cell display mode: “Hidden,” “Edges Only,” or “Edges with Foreground Layering.”
-2. Keep “Unwrap Cross-Boundary Atoms by Bonding” enabled so that connected Si–O and H–O groups are placed together where possible, instead of splitting a water molecule into OH and an isolated H.
-3. “Show a/b/c Lattice Directions” is on by default: the lower-left corner of the 3D view and of the exported 2D figure shows the on-screen directions of the lattice vectors a, b, and c for the current view, and an axis pointing along the view direction is drawn as a circled dot. Clear it to hide the indicator.
-4. Enter start and end values for a, b, and c. Each range is left-closed and right-open, `[start, end)`. The default `0` to `1` displays one period.
-5. Check “Current periods” and “Estimated displayed atom instances” to ensure you have not created too many replicas unintentionally.
-6. Click “Apply Unit Cell & Periodicity Settings.”
+Reopen the gas–liquid snapshot and click **Solid–liquid** to inspect the water next to the substrate. Expand **Unit Cell & Periodicity**.
 
-For example, setting the a range from `-1` to `2` displays three periods along a. When multiple periods are displayed, only the primary `0–1` interval draws the unit cell; replicated periods do not repeat the cell edges.
+![Solid–liquid close-up with controls for unwrapping, lattice directions and the three periodic ranges](images/tutorial-en/05-cell-periodic.jpg)
 
-If MEIA reports a periodic-unwrapping conflict, inspect the element pairs listed in the warning and then adjust “Use for periodic unwrapping” for those pairs under Bonds. Conflicting groups are conservatively kept in place. MEIA does not arbitrarily alter the original coordinates to suppress a warning.
+1. Choose a unit cell display mode and enable **Unwrap Cross-Boundary Atoms by Bonding**. If a water molecule still appears split, check that its H–O bonds match and participate in unwrapping.
+2. Enable **Show a/b/c Lattice Directions**. Red, green and blue represent a, b and c. When a positive axis points toward you, its symbol is ⊙. When it points away, its symbol is ⊗.
+3. Enter the start and end along each axis. The range includes the start and excludes the end. `[0, 1)` shows one period. Set a to `[-1, 2)` to show three periods. Only the primary cell has a frame.
+4. Check the estimated number of displayed atoms and click **Apply Unit Cell & Periodicity Settings**. If MEIA reports a conflict, review the listed pairs. Conflicting groups stay in their original positions.
 
-## 8. Select and Modify Specific Atoms from the Sidebar
+## 9. Export 3D and 2D figures
 
-After clicking “Confirm Selection” in 3D, expand “Atom Selection.” You can also build the selection directly in the sidebar:
+For matching compositions, click **Apply Current View** in 3D and check the 2D preview below. The 3D download uses the live camera. The 2D download uses the last applied view. The 2D preview retains a white canvas in dark mode.
 
-- “Current Selection (Searchable)”: search by element symbol and atom number.
-- “Add by Atom Number”: accepts expressions such as `1-10, 15, 42-47`; displayed atom numbers start at 1.
-- “Add by Element”: adds all atoms of one element at once.
-- “Invert Final Selection”: inverts the combined final selection.
-- “Clear Selection”: clears the final selection.
+![Both export targets checked, the 2D gas–liquid preview and the three quick download buttons](images/tutorial-en/06-export-and-snapshot.jpg)
 
-The following operations can be explicitly enabled for the final selection:
+1. Expand **Export**. **Export 3D** and **Export 2D** are both checked by default. Uncheck one for a single image.
+2. Choose **Export Format**, **Export resolution (DPI)** and **Transparent Background**, then click **Apply Export Settings**.
+3. Click **Download images**. With both views checked the example produces `gamma_5L_meia.zip`. A single view downloads directly, for example `gamma_5L_meia_2d.svg` for 2D SVG.
+4. For a different format, use the PNG, SVG or PDF button below the relevant view. These buttons use the applied resolution and background settings without changing the sidebar format. If they are missing, check that the corresponding export target is enabled.
 
-- assign a per-atom color or restore the inherited element color;
-- set an absolute color strength;
-- hide selected atoms or restore their visibility;
-- choose “No Change,” “Inherit Global Setting,” “Force Show,” or “Force Hide” for each detected regular-bond element pair;
-- apply the same override choices to hydrogen bonds.
+| Goal | Recommended format | What the file contains |
+| --- | --- | --- |
+| Preserve the on-screen 3D lighting | 3D PNG or PDF | A WebGL rendering. The PDF embeds a high-resolution image, so atoms cannot be edited individually |
+| Edit atoms, bonds and surfaces in Illustrator | 2D SVG or PDF | Vector artwork. Try **Editable (fewest faces)** for the surface |
+| Edit 3D atom fills | 3D SVG | Each vector fill is grouped with transparent shading and outlines. Bonds and surfaces are separate raster layers. Lighting can differ from the screen |
+| Insert a 2D figure into a report | 2D PNG | A raster image at the selected DPI with optional transparency |
 
-An operation changes the structure only when its corresponding “Change…” control is enabled. Finish by clicking “Apply Atom Operations.” The reference workspace selects O #47 and O #48 in the interface and forces their Ca–O connections to be shown. This preserves a small number of locally emphasized Ca–O links while Ca–O is hidden globally.
+The long edge of a 3D figure is 8 inches, or 4,800 pixels at `600 DPI`. DPI also controls the image embedded in a 3D PDF and the raster layers in a 3D SVG. For close-ups, SVG export removes off-screen objects and trims shapes at the viewport edges.
 
-## 9. Inspect the 2D Result and Export SVG
+## 10. Save your workspace or reuse a style
 
-After changing global styling, per-atom settings, or periodic ranges, inspect “Flattened 2D Output” on the main page. If you changed the 3D viewing direction, click “Apply Current View” first.
+Apply your settings and current view first. In **Export**, enter an **Export Name** for the two JSON files. Image names still come from the structure file.
 
-Expand “Export” in the sidebar:
+- **Download General Style Preset** saves `<name>.style.meia.json`. To reuse the palettes, sizes, bond rules and other global settings, load a different structure, use **Import General Style Preset (JSON)** and click **Apply General Style Preset**. A style omits coordinates, per-atom changes and the close-up crop.
+- **Download Workspace Snapshot** saves `<name>.workspace.meia.json`. It includes the structure, applied framing, surface settings, selection, depth-fade exclusions and per-atom changes. Reopen it as in Section 2 to continue editing. The interface language and export target checkboxes stay outside the snapshot.
 
-1. Set “Export Format” to `SVG`.
-2. SVG does not depend on DPI. “PNG Resolution (DPI)” affects only PNG export.
-3. Choose whether to use a transparent background for your intended layout.
-4. Click “Apply Export Settings.”
-5. Enter a working name under “Export Name,” for example `meia-visual-state`.
-6. Click “Download SVG.” This example normally produces `CONTCAR_meia.svg`; downloading the same name again may cause the browser to rename it `CONTCAR_meia-2.svg`.
-
-![2D preview and SVG/JSON download controls](images/tutorial-en/06-export-and-snapshot.jpg)
-
-SVG is a vector format suitable for continued editing in Illustrator, Inkscape, and similar applications. MEIA preserves editable atom and two-color bond groups where possible. Always inspect fonts, opacity, line widths, and final page composition after export.
-
-## 10. Download and Re-import a Workspace Snapshot
-
-The Export section contains two JSON download buttons:
-
-- “Download General Style Preset” creates `<export-name>.style.meia.json`. It excludes structure coordinates and per-atom overrides and is intended for reusing a consistent style.
-- “Download Workspace Snapshot” creates `<export-name>.workspace.meia.json`. It contains the in-memory structure, camera direction, both radius profiles, regular-bond and hydrogen-bond settings, periodic ranges, selection, and per-atom overrides.
-
-It is good practice to download a Workspace Snapshot immediately after completing the SVG. To restore it in a new MEIA session:
-
-1. Expand “📁 Files.”
-2. Load the `.workspace.meia.json` file under “Import Workspace Snapshot (JSON).”
-3. Check the reported source filename and atom count.
-4. Select “I confirm replacing the currently imported structure.”
-5. Click “Import Workspace Snapshot.”
-6. Recheck the 3D view, 2D preview, atom selection, and export settings.
-
-## 11. Final Checklist
-
-Before exporting a production illustration, verify that:
-
-- the current structure filename, atom count, and element composition are correct;
-- 3D dragging, clicking, box selection, and zooming behave correctly, and selecting atoms does not change the view;
-- “Apply Current View” has been clicked and the 2D orientation is correct;
-- the intended atom-radius profile and its associated bond-width parameters have been applied;
-- regular-bond element pairs show only the connections you need, and the defaults for long-distance pairs have been reviewed manually;
-- the H···O distance and O–H···O angle thresholds match the purpose of the illustration;
-- cross-boundary molecules and groups are not split incorrectly, and no periodic-unwrapping warning remains unreviewed;
-- atom visibility, color strength, and local regular-bond or hydrogen-bond overrides are correct;
-- the background transparency, export format, and filename are correct;
-- the SVG and a Workspace Snapshot have both been downloaded.
-
-## 12. Troubleshooting
-
-### I rotated the 3D view, but the 2D output did not change
-
-Click “Apply Current View” below the 3D viewer. Dragging the 3D view alone does not overwrite the 2D projection direction.
-
-### I cannot zoom while Selection Mode is on
-
-Place the pointer inside the 3D canvas and use a mouse wheel or a two-finger trackpad gesture. While Selection Mode is on, clicking and dragging a box select atoms, and the wheel remains dedicated to zooming.
-
-### A water molecule is split across opposite sides of the cell
-
-Confirm that H–O is included in periodic unwrapping and that “Unwrap Cross-Boundary Atoms by Bonding” is enabled under Unit Cell & Periodicity. If a conflict warning appears, review the listed element pairs individually instead of enabling every long-range connection.
-
-### Why are Ca–O or Ca–Ca connections detected but not visible?
-
-MEIA preserves the detected matches, but element pairs whose shortest detected distance is greater than `2.0 Å` are hidden and excluded from periodic unwrapping by default. This is only an initial display policy. You can enable a pair globally under Bonds or force only selected atoms' connections to be shown under Atom Selection.
-
-### The atoms are too large and hide the bonds in water
-
-Under Atoms, reduce the global scale for the active radius profile or directly reduce the final displayed radii of H and O. If necessary, adjust the bond-width ratio stored in the same profile. Click the relevant Apply button after every edit.
-
-### I want to apply the same style to another structure
-
-Download and import a General Style Preset. Use a Workspace Snapshot instead if you also need to restore the coordinates, selection, and per-atom overrides.
+Before sharing a figure, reopen the snapshot and check the atom count, framing, protected atoms and interface surface. Open the actual export to confirm the legend, lattice directions, edges and background transparency.

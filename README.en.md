@@ -1,6 +1,6 @@
 [中文](README.md) | [English](README.en.md)
 
-# MEIA
+# MEIA v0.14.0
 
 **Molecular and Extended-system Illustration Assistant**
 
@@ -14,26 +14,12 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 
 ## Features
 
-- Read POSCAR/CONTCAR, CIF, XYZ, LAMMPS data, and other formats supported by ASE.
-- Rotate, pan, zoom, and select atoms in 3D, then hide or show certain atoms or chemical bonds.
-- Use covalent- or uniform-radius profiles and configure colours, bonds, hydrogen bonds, the unit cell, and periodic replicas.
-- Drag to rotate the shaded ball-and-stick model, Shift-drag to pan and scroll to zoom. Apply the view to sync orientation, zoom and pan with the 2D preview and export. Apply the full view to restore automatic framing. Workspace snapshots save the applied viewport.
-- Edit 2D and 3D element colors side by side in the atom settings. Brightness affects 3D only. A single slider controls depth fade in both views. Set it to 0% to turn fading off. Per-atom color overrides and reduced strengths bypass depth fade on the atom and its half-bonds.
-- Confirm a selection in 3D or specify atoms in the sidebar. Choose “Exclude from depth fade” under “Depth fade for selected atoms (2D and 3D)” and click “Apply Atom Operations”. The exclusion covers periodic copies and half-bonds, survives clearing the selection and is saved in workspace snapshots. Re-select the atoms and apply “Remove exclusion” to undo it.
-- The 2D preview uses a white canvas in both themes. Exported images retain the chosen background transparency.
-- The element legend shares a row with the a/b/c lattice indicator. Toggle them separately in the atom and unit cell settings. Red, green and blue indicate a, b and c. For an axis seen end-on, ⊙ means the positive direction points toward the viewer and ⊗ means it points away.
-- Axis letters and element symbols use Arial Bold in 2D and 3D. If Arial is unavailable, the preferred fallbacks are Liberation Sans Bold and DejaVu Sans Bold.
-- Generate large-system 2D previews on demand, with paged atom selection and interaction-only layer simplification.
-- Import and export style presets and workspace snapshots, or batch-render multiple structures.
-- Full view fits the structure. Gas–liquid and solid–liquid close-ups use estimated water and substrate heights along c in orthogonal cells. These controls only change framing.
-- Choose PNG, SVG or PDF and apply the export settings. **Download images** saves both views in a ZIP by default, or a single image if only one view is checked. Shortcuts below each view download individual files without changing the sidebar format.
-- 3D uses the live camera and 2D uses the applied camera. PNG and the WebGL image embedded in the 3D PDF use the chosen DPI. The long 3D edge is 8 inches. The 2D SVG and PDF keep vector graphics. In 3D SVG each atom groups its editable vector fill with transparent highlights, shadows and outlines. Bonds and surfaces are separate bitmap layers. Axes and legends remain editable. All bitmap layers use the chosen DPI. Choose PDF or PNG for the closest match to the displayed lighting. Zoomed SVGs remove offscreen geometry and trim paths crossing the viewport.
-
-The gas–liquid interface panel can render a number-density isosurface or interpolate through selected atoms. Both modes support 3D preview and projected figure export.
-
-The 2D and 3D views and all exports share the selected mesh detail. Choose Editable for fewer SVG paths in Illustrator, Fine for more detail or Original for the full mesh.
-
-In the atom selection panel, select elements to extend the current selection or check the replacement option to select just those elements. Apply the atom operations to update the selection. To use these atoms for the interface, choose custom atoms and copy the current 3D selection.
+- **Import structures** from POSCAR, CONTCAR, CIF, XYZ, LAMMPS data and other formats.
+- **Frame a view** in 3D and apply the same rotation, zoom and pan to 2D.
+- **Style the model** with separate 2D and 3D palettes, adjustable atom sizes, bonds, hydrogen bonds and unit cells.
+- **Highlight selected atoms** by changing their color, hiding neighbors or excluding them from depth fade.
+- **Inspect interfaces** with a gas–liquid surface and close-ups of the gas–liquid and solid–liquid regions.
+- **Export figures** as PNG, SVG or PDF. Save a workspace or reuse a style for batch rendering.
 
 ## Download the project without Git
 
@@ -45,7 +31,6 @@ In the atom selection panel, select elements to extend the current selection or 
 
 - Python 3.10 (verified with 3.10.19).
 - Python dependencies listed in [`requirements.txt`](requirements.txt).
-- Node.js is not required for normal use; rebuilding the 3D frontend requires Node.js 18+ and npm.
 
 ## First-time environment setup
 
@@ -83,7 +68,7 @@ python -m streamlit run app.py
 
 Streamlit normally opens a browser automatically; otherwise visit [http://localhost:8501](http://localhost:8501). Press `Ctrl+C` to stop the application.
 
-Complete walkthroughs from importing the example `CONTCAR` to exporting SVG and a workspace snapshot:
+Start with [CONTCAR](examples/CONTCAR) to practice importing a structure, or load the [gas–liquid close-up workspace](examples/gas.workspace.meia.json) to explore the interface surface, depth fade and 2D/3D export.
 
 - [English Tutorial](docs/TUTORIAL.en.md)
 - [中文教程](docs/TUTORIAL.zh-CN.md)
@@ -97,17 +82,6 @@ python -m meia.batch --help
 ```
 
 The input may be a directory or a single structure file. `--preset` cannot be combined with the rendering options, and `--lang` (or the `MEIA_LANG` environment variable) selects Chinese or English help. Exit codes: `0` all files rendered, `1` at least one file failed, `2` invalid arguments or no structure files found. Without `-o`, images are written next to the structure files; `--no-axes` omits the lattice-direction indicator.
-
-## Optional: develop the 3D frontend
-
-After changing the interactive 3D component, run:
-
-```bash
-cd meia/components/atom_viewer/frontend
-npm ci
-npm test
-npm run build
-```
 
 ## Verification
 
