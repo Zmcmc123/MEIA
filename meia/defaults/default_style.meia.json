@@ -3,7 +3,7 @@
   "preset_kind": "style",
   "name": "MEIA default paper style",
   "created_at": "2026-08-21T00:00:00+08:00",
-  "meia_version": "0.13.0",
+  "meia_version": "0.14.0",
   "view": {
     "rotation": "-90x",
     "camera": {
