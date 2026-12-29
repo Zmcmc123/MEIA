@@ -157,8 +157,8 @@ export function viewerIsDirty(draftCamera, appliedCamera, _styleDirty = false) {
 }
 
 
-export function cameraApplyButtonState(draftCamera, appliedCamera, waiting, cropChanged = false) {
-  const dirty = cropChanged || viewerIsDirty(draftCamera, appliedCamera)
+export function cameraApplyButtonState(draftCamera, appliedCamera, waiting, cropChanged = false, marksChanged = false) {
+  const dirty = cropChanged || marksChanged || viewerIsDirty(draftCamera, appliedCamera)
   return {
     disabled: !dirty || Boolean(waiting),
     state: waiting ? "waiting" : (dirty ? "dirty" : "applied"),
@@ -168,7 +168,7 @@ export function cameraApplyButtonState(draftCamera, appliedCamera, waiting, crop
 
 // Events echo the view_revision of the render they were created in, so the
 // Python side can drop values that were produced for an outdated revision.
-export function makeApplyCameraEvent(structureId, eventId, camera, viewRevision, viewport = null) {
+export function makeApplyCameraEvent(structureId, eventId, camera, viewRevision, viewport = null, measurements) {
   for (const [value, name] of [[structureId, "structureId"], [eventId, "eventId"], [viewRevision, "viewRevision"]]) {
     if (typeof value !== "string" || value.trim().length === 0) {
       throw new Error(`${name} must be a non-empty string`)
@@ -181,6 +181,7 @@ export function makeApplyCameraEvent(structureId, eventId, camera, viewRevision,
     view_revision: viewRevision,
     camera: normalizeCamera(camera),
     ...(viewport ? {viewport} : {}),
+    ...(measurements ? {measurements} : {}),
   }
 }
 

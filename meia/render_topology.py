@@ -10,6 +10,7 @@ from ase import Atoms
 from ase.data import chemical_symbols
 
 from .interface_surface import build_surface, slab_water_indices
+from .species import SpeciesGroup, identify_species
 
 from .style import (
     BondModuleSettings,
@@ -85,6 +86,7 @@ class TopologyKey:
     bond_overrides: tuple[AtomBondOverride, ...]
     periodic_ranges: tuple[PeriodicRange, PeriodicRange, PeriodicRange]
     unwrap_bonded_groups: bool
+    wrap_into_cell: bool
     hydrogen_bond_settings: HydrogenBondSettings
 
 
@@ -99,6 +101,7 @@ class RenderTopology:
     periodic_topology_bonds: tuple[ResolvedBond, ...]
     periodic_display: PeriodicDisplay
     hydrogen_bond_candidates: tuple[HydrogenBondCandidate, ...]
+    species: tuple[SpeciesGroup, ...]
     water_oxygens: tuple[int, ...] = ()
 
 
@@ -142,6 +145,7 @@ def topology_key(
         bond_overrides=tuple(state.atom_selection.bond_overrides),
         periodic_ranges=(normalized.a, normalized.b, normalized.c),
         unwrap_bonded_groups=normalized.unwrap_bonded_groups,
+        wrap_into_cell=normalized.wrap_into_cell,
         hydrogen_bond_settings=bonds.hydrogen_bonds,
     )
 
@@ -197,6 +201,7 @@ def build_render_topology(
         periodic_topology_bonds=periodic_topology_bonds,
         periodic_display=periodic_display,
         hydrogen_bond_candidates=hydrogen_bond_candidates,
+        species=identify_species(atoms.get_chemical_symbols(), periodic_topology_bonds),
         water_oxygens=slab_water_indices(atoms),
     )
 

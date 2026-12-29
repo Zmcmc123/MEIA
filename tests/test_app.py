@@ -9,6 +9,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
+import streamlit as st
 from ase import Atoms
 from ase.data import chemical_symbols
 from ase.io import write
@@ -19,8 +20,10 @@ from meia import __version__ as meia_version
 from app import (
     ACTIVE_WORKSPACE_KEY,
     ATOM_SELECTION_DRAFT_REVISION_KEY,
+    PENDING_UPLOAD_KEY,
     RESET_STYLE_BASELINE_KEY,
     SNAPSHOT_IMPORT_KEY,
+    UPLOADED_WORKSPACE_KEY,
     RESET_WIDGET_REINITIALIZE_KEY,
     VISUAL_STRUCTURE_ID_KEY,
     _active_workspace_from_upload,
@@ -29,6 +32,7 @@ from app import (
     _offer_upload_restore,
     _periodic_diagnostic_notice,
     _render_json_imports,
+    _render_pending_upload,
     atom_selection_draft_widget_key,
 )
 from meia.style import AtomSelectionSettings, AtomCellSettings, PortableStyle
@@ -231,7 +235,7 @@ def test_snapshot_commit_preserves_old_session_values_when_validation_rejects(mo
 
 
 class _ImportBoundaryStreamlit:
-    """只模拟 JSON 导入边界需要的 Streamlit 表单交互。"""
+    """只模拟文件导入边界需要的 Streamlit 表单交互。"""
 
     def __init__(self, session_state, submitted_labels):
         self.session_state = session_state
@@ -243,6 +247,12 @@ class _ImportBoundaryStreamlit:
 
     def form(self, *_args, **_kwargs):
         return nullcontext()
+
+    def container(self):
+        return nullcontext()
+
+    def empty(self):
+        return self
 
     def form_submit_button(self, label, *, disabled=False, **_kwargs):
         return not disabled and label in self.submitted_labels
@@ -444,6 +454,29 @@ def test_english_interface_renders_without_chinese_text():
     assert re.search(r"[\u3400-\u9fff]", visible) is None
 
 
+def test_in_cell_switches_between_whole_molecules_and_atoms_on_consecutive_submits():
+    atoms = Atoms("OH2", positions=[[19.6, 3, 2], [20.56, 3, 2], [19.36, 3.93, 2]],
+                  cell=[10] * 3, pbc=True)
+    app, active = _loaded_app(atoms)
+    original = app.session_state[PREVIEW_ARTIFACT_KEY].key
+
+    def submit(wrap, unwrap):
+        app.checkbox(key="meia_cell_periodic_wrap_into_cell").set_value(wrap)
+        app.checkbox(key="meia_cell_periodic_unwrap_bonded_groups").set_value(unwrap)
+        next(b for b in app.button if b.label == "应用晶胞与周期性设置").click().run(timeout=30)
+        assert not app.exception
+        scene = json.loads(app.get("component_instance")[0].proto.json_args)["figure"]
+        return [point[0] for point in scene["points"]]
+
+    assert submit(True, True) == pytest.approx([9.6, 10.56, 9.36])
+    whole = app.session_state[PREVIEW_ARTIFACT_KEY].key
+    assert submit(True, False) == pytest.approx([9.6, 0.56, 9.36])
+    assert len({original, whole, app.session_state[PREVIEW_ARTIFACT_KEY].key}) == 3
+    assert submit(False, True) == pytest.approx([19.6, 20.56, 19.36])
+    assert app.session_state[PREVIEW_ARTIFACT_KEY].key == original
+    assert active.atoms == atoms
+
+
 def test_loaded_app_renders_3d_2d_preview_and_downloads():
     """上传后的核心路径：3D 组件、2D 预览与三种下载同时可用。"""
     app, _active = _loaded_app(Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]]), "water.xyz")
@@ -523,6 +556,88 @@ def test_upload_reads_the_structure_and_skips_unchanged_payloads(monkeypatch, tm
         resolve(_Upload("broken.xyz", b"not a structure"))
 
 
+def test_structure_replacement_requires_fresh_confirmation_and_preserves_selection(monkeypatch):
+    # AppTest 1.38 没有上传控件的写入接口，只替换文件来源，保留实际页面和表单。
+    files = {"meia_structure_upload": _Upload("old.xyz", b"1\nold\nHe 0 0 0\n")}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: files.get(key))
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    old = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert old.source_name == "old.xyz" and not app.exception
+    app.text_input(key=atom_selection_draft_widget_key(
+        "meia_atom_selection_range", app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY],
+    )).input("1")
+
+    def click(label):
+        next(b for b in app.button if b.label == label).click().run(timeout=30)
+        assert not app.exception
+
+    def confirm_box():
+        return next(c for c in app.checkbox if c.label == "我确认覆盖当前已导入结构")
+
+    click("仅更新选区")
+    assert _selected(app) == (0,)
+    saved = app.session_state[VISUAL_STATE_KEY]
+    poscar = b"sample\n1.0\n8 0 0\n0 8 0\n0 0 8\nH\n1\nDirect\n0 0 0\n"
+    files["meia_structure_upload"] = _Upload("POSCAR", poscar)
+    app.run(timeout=30)
+    assert not confirm_box().value
+    click("确认导入构型文件")
+    assert any("请先勾选" in w.value for w in app.warning)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY] is old
+    assert app.session_state[UPLOADED_WORKSPACE_KEY].workspace is old
+    assert app.session_state[VISUAL_STATE_KEY] is saved
+
+    confirm_box().check().run(timeout=30)
+    files["meia_structure_upload"] = _Upload("POSCAR", poscar.replace(b"\nH\n", b"\nO\n"))
+    app.run(timeout=30)
+    assert not confirm_box().value
+    confirm_box().check()
+    click("取消本次构型导入")
+    app.run(timeout=30)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY] is old and _selected(app) == (0,)
+    app.button(key="meia_upload_retry").click().run(timeout=30)
+    assert not confirm_box().value
+    confirm_box().check()
+    click("确认导入构型文件")
+    app.run(timeout=30)
+    new = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert new.source_name == "POSCAR" and new.atoms.get_chemical_symbols() == ["O"]
+    assert not _selected(app) and PENDING_UPLOAD_KEY not in app.session_state
+    assert app.session_state[UPLOADED_WORKSPACE_KEY].workspace is new
+
+    files["meia_structure_upload"] = _Upload("next.xyz", b"1\nnew\nHe 0 0 0\n")
+    app.run(timeout=30)
+    assert not confirm_box().value
+    files["meia_structure_upload"] = _Upload("invalid.xyz", b"broken")
+    app.run(timeout=30)
+    assert not app.exception and app.get("component_instance")
+    assert any("invalid.xyz" in e.value and "无法读取" in e.value for e in app.error)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY] is new and PENDING_UPLOAD_KEY not in app.session_state
+
+
+def test_upload_and_snapshot_confirmations_are_independent(monkeypatch):
+    files = {"meia_structure_upload": _Upload("first.xyz", b"1\nold\nHe 0 0 0\n")}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: files.get(key))
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    snapshot = build_workspace_snapshot(
+        Atoms("C"), "snap.xyz", VisualizationState(load_default_style().style), "snapshot", meia_version,
+    )
+    files["meia_structure_upload"] = _Upload("second.xyz", b"1\nnew\nH 0 0 0\n")
+    files["meia_snapshot_upload"] = _Upload("snapshot.workspace.meia.json", workspace_snapshot_to_json(snapshot).encode())
+    app.run(timeout=30)
+    upload_box, snapshot_box = [c for c in app.checkbox if c.label == "我确认覆盖当前已导入结构"]
+    assert not upload_box.value and not snapshot_box.value
+    upload_box.check()
+    next(b for b in app.button if b.label == "确认导入工作状态快照").click().run(timeout=30)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY].source_name == "first.xyz"
+    app.checkbox(key=app_module.SNAPSHOT_CONFIRM_KEY).check()
+    next(b for b in app.button if b.label == "确认导入工作状态快照").click().run(timeout=30)
+    app.run(timeout=30)
+    assert not app.exception and app.session_state[ACTIVE_WORKSPACE_KEY].source_name == "snap.xyz"
+    [remaining] = [c for c in app.checkbox if c.label == "我确认覆盖当前已导入结构"]
+    assert not remaining.value
+
+
 def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tmp_path):
     """应用快照后，上传器仍是同一载荷时不得被覆盖，并提供返回上传构型的入口。"""
     source = tmp_path / "water.xyz"
@@ -556,6 +671,12 @@ def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tm
     _offer_upload_restore(snapshot_ws, "another-payload", I18n(Locale.EN))
 
     assert actions == ["meia_restore_upload", "rerun"]
+    assert session_state[ACTIVE_WORKSPACE_KEY] is snapshot_ws
+    assert session_state[PENDING_UPLOAD_KEY].upload.workspace is uploaded
+    assert _active_workspace_from_upload(_Upload("water.xyz", payload), digest) == (snapshot_ws, False)
+    fake = _ImportBoundaryStreamlit(session_state, {"确认导入构型文件"})
+    monkeypatch.setattr(app_module, "st", fake)
+    _render_pending_upload(snapshot_ws, load_default_style(), I18n(Locale.ZH_CN))
     assert session_state[ACTIVE_WORKSPACE_KEY] is uploaded
     assert "snap.xyz" not in session_state["meia_notice"]
 
@@ -812,6 +933,85 @@ def test_export_view_switches_gate_images_independently():
     assert app.button(key="meia_download_images").disabled
 
 
+def test_apply_measurements_without_camera_motion_and_keep_download_independent():
+    app, active = _loaded_app(Atoms("HOH", positions=[[1, 0, 0], [0, 0, 0], [0, 0, 1]]))
+    original = app.session_state[PREVIEW_ARTIFACT_KEY]
+    camera = app.session_state["meia_applied_camera"].to_plotly_dict()
+    specs = [{"id": i, "mic": False, "atomNumbers": True, "keys": [[k, 0, 0, 0] for k in rows]}
+             for i, rows in ((1, [0, 1]), (3, [0, 1, 2]))]
+
+    def apply(event_id, records):
+        app.session_state["meia_3d_viewer"] = _viewer_event(
+            app, active, event_id=event_id, event_type="apply_camera", camera=camera, measurements=records)
+        app.run(timeout=30)
+        assert not app.exception
+        return app.session_state[PREVIEW_ARTIFACT_KEY]
+
+    marked = apply("both", specs)
+    assert not app.error
+    assert marked.preview_png != original.preview_png
+    assert [rec.spec() for rec in marked.measurements] == specs
+    args, clean = _download_args(app, "meia_download_2d_svg")
+    assert args["applied_measurements"] == specs and b"meia-measurement" not in clean
+    assert app.session_state[PREVIEW_ARTIFACT_KEY] == marked
+    bad = [dict(specs[0], mic=True)]  # No periodic axes.
+    assert apply("invalid", bad) == marked and app.error
+    assert app.session_state["meia_processed_viewer_event_id"] == "both"
+    reduced = apply("distance", specs[:1])
+    assert reduced.preview_png != marked.preview_png
+    assert apply("clear", []).preview_png == original.preview_png
+
+
+def test_apply_marks_refreshes_manual_preview_once_and_handles_clear(monkeypatch):
+    # 用很低的阈值进入大体系路径，避免在测试中构造数千个图元。
+    monkeypatch.setattr(meia_preview, "MANUAL_2D_ARTIST_THRESHOLD", 1)
+    app, active = _loaded_app()
+    assert PREVIEW_ARTIFACT_KEY not in app.session_state
+    camera = app.session_state["meia_applied_camera"].to_plotly_dict()
+    record = {"id": 1, "mic": False, "keys": [[0, 0, 0, 0], [1, 0, 0, 0]]}
+    for event_id, specs in (("apply", [record]), ("clear", [])):
+        app.session_state["meia_3d_viewer"] = _viewer_event(
+            app, active, event_id=event_id, event_type="apply_camera", camera=camera, measurements=specs)
+        app.run(timeout=30)
+        assert not app.exception and not app.error
+        artifact = app.session_state[PREVIEW_ARTIFACT_KEY]
+        assert len(artifact.measurements) == len(specs)
+        app.run(timeout=30)
+        assert app.session_state[PREVIEW_ARTIFACT_KEY] is artifact
+
+
+def test_marked_2d_export_requests_live_records_and_isolates_clean_cache():
+    app, _ = _loaded_app(Atoms("HOH", positions=[[1, 0, 0], [0, 0, 0], [0, 0, 1]]))
+    key = "meia_export_form_measurements"
+    assert not app.checkbox(key=key).value
+    _, clean = _download_args(app, "meia_download_2d_svg")
+    assert b"meia-measurement" not in clean
+    app.checkbox(key=key).check()
+    args, data = _download_args(app, "meia_download_images")
+    request = args["export_request"]
+    assert data is None and request["collect_measurements"]
+    specs = [{"id": i, "mic": False, "atomNumbers": True, "keys": [[k, 0, 0, 0] for k in rows]}
+             for i, rows in ((1, [0, 1]), (3, [0, 1, 2]))]
+    app.session_state["meia_3d_viewer"] = {
+        "event_type": "measurement_export", "event_id": request["id"], "measurements": specs}
+    app.run(timeout=30)
+    assert not app.exception and not app.error
+    proto = app.get("component_instance")[0].proto
+    response = json.loads(proto.json_args)["export_request"]
+    assert response["three_d"] and response["measurements"] == specs
+    svg = next(b.bytes for b in proto.special_args if b.key == "export_2d_bytes")
+    assert b"meia-measurement-1-label" in svg and b"meia-measurement-3-arc-ink" in svg
+    assert b"meia-measurement-3-leader-ink" in svg
+    assert svg.count(b"meia-atom-number-2-label") == 1
+    assert b"meia-atom-number-3-label" in svg
+    assert b"meia-measurement-2" not in svg
+    app.run(timeout=30)
+    assert json.loads(app.get("component_instance")[0].proto.json_args)["export_request"] is None
+    app.checkbox(key=key).uncheck()
+    _, clean = _download_args(app, "meia_download_2d_svg")
+    assert b"meia-measurement" not in clean
+
+
 def test_export_format_dpi_and_quick_buttons():
     from io import BytesIO
     from PIL import Image
@@ -967,3 +1167,46 @@ def test_select_by_element_replaces_or_extends_the_selection():
     app.multiselect(key=key("elements")).set_value(["O"])
     submit()
     assert _selected(app) == (0, 1, 2)
+
+
+def test_species_table_and_batch_selection_can_skip_or_apply_atom_operations():
+    atoms = Atoms(
+        "OH2OH2H3ONO3",
+        positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0],
+                   [0, 0, 4], [0.96, 0, 4], [-0.24, 0.93, 4],
+                   [1, 0, 8], [-0.5, 0.86, 8], [-0.5, -0.86, 8], [0, 0, 8],
+                   [0, 0, 12], [1.3, 0, 12], [-0.65, 1.1, 12], [-0.65, -1.1, 12]],
+    )
+    app, _ = _loaded_app(atoms)
+
+    def key(field):
+        return atom_selection_draft_widget_key(
+            "meia_atom_selection_" + field, app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY])
+
+    def table():
+        tables = (json.loads(chart.proto.spec)["data"][0] for chart in app.get("plotly_chart"))
+        return next(t["cells"]["values"] for t in tables if t["header"]["values"][0] == "类别")
+
+    def submit(label):
+        next(b for b in app.button if b.label == label).click().run(timeout=30)
+        assert not app.exception and not app.error
+        app.run(timeout=30)
+        return app.session_state[VISUAL_STATE_KEY].atom_selection
+
+    assert table() == [["H₂O", "H₃O⁺", "NO₃⁻"], [2, 1, 1], [6, 4, 4], [0, 0, 0]]
+    app.checkbox(key=key("change_visibility")).check()
+    app.multiselect(key=key("species")).set_value(["H3O+", "NO3-"])
+    ions = submit("仅更新选区")
+    assert ions.selected_atom_indices == tuple(range(6, 14))
+    assert not ions.hidden_atoms and table()[-1] == [0, 4, 4]
+    assert app.multiselect(key=key("species")).value == []
+
+    app.multiselect(key=key("species")).set_value(["H2O"])
+    app.checkbox(key=key("only_elements")).check()
+    water = submit("应用原子操作")
+    assert water.selected_atom_indices == tuple(range(6))
+    assert {item.atom_index for item in water.hidden_atoms} == set(range(6))
+    assert table()[-1] == [6, 0, 0]
+    app.multiselect(key=key("species")).set_value(["NO3-"])
+    app.multiselect(key=key("elements")).set_value(["N"])
+    assert submit("仅更新选区").selected_atom_indices == (*range(6), *range(10, 14))

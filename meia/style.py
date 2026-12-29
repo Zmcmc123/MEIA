@@ -37,6 +37,7 @@ from .view_state import CameraState, rotation_matrix_to_camera
 RECOMMENDED_COLORS: dict[str, str] = {
     "H":  "#E6E6E5",
     "C":  "#3F4F6A",
+    "N":  "#6861B0",
     "O":  "#E5A6A6",
     "Si": "#5386C6",
     "Ca": "#9ECC91",

@@ -88,6 +88,7 @@ def test_v7_style_and_workspace_round_trip_periodic_and_atom_visibility():
         cell_periodic=CellPeriodicSettings(
             show_unit_cell=1,
             unwrap_bonded_groups=False,
+            wrap_into_cell=True,
             a=PeriodicRange(-1, 2),
         ),
     )
@@ -579,15 +580,19 @@ def test_default_style_is_a_complete_generic_v7_preset():
     assert preset.metadata.schema_version == SCHEMA_VERSION
     assert set(preset.style.atom_cell.element_colors) == set(chemical_symbols[1:119])
     colors = preset.style.atom_cell.element_colors
-    assert {symbol: colors[symbol] for symbol in ("H", "C", "O")} == {
-        "H": "#E6E6E5", "C": "#3F4F6A", "O": "#E5A6A6",
+    assert {symbol: colors[symbol] for symbol in ("H", "C", "N", "O")} == {
+        "H": "#E6E6E5", "C": "#3F4F6A", "N": "#6861B0", "O": "#E5A6A6",
     }
+    config = resolve_render_context(Atoms("N"), VisualizationState(preset.style)).config
+    assert config.element_legend(["N"], three_d=True)[0]["color"] == "#3050F8"
     assert preset.style.bonds.pair_rules == ()
     assert preset.style.bonds.defaults.multiplier_mapping()[("H", "O")] == 1.2
     assert (preset.style.view.rotation, preset.style.size_profiles) == (
         "-90x", SizeProfileSettings(),
     )
     assert preset.style.export == ExportSettings("svg", 600, True)
+    assert preset.style.cell_periodic.wrap_into_cell is False
+    assert "wrap_into_cell" not in style_preset_to_json(preset)
     assert parse_preset(DEFAULT_STYLE_PATH.read_bytes()) == preset
     assert parse_preset(style_preset_to_json(preset)) == preset
     assert "atom_index" not in style_preset_to_json(preset)
@@ -614,14 +619,15 @@ def test_lattice_axis_switch_round_trips_when_enabled():
     assert parse_preset(text).style.cell_periodic == cell_periodic
 
 
-def test_lattice_axis_switch_must_be_boolean():
+@pytest.mark.parametrize("field", ["show_axes", "wrap_into_cell"])
+def test_optional_cell_switch_must_be_boolean(field):
     document = json.loads(style_preset_to_json(_style_preset()))
-    document["cell_periodic"]["show_axes"] = "yes"
+    document["cell_periodic"][field] = "yes"
 
     with pytest.raises(PresetError) as caught:
         parse_preset(json.dumps(document))
     assert caught.value.message_key == "preset.boolean_required"
-    assert caught.value.message_params["field"] == "cell_periodic.show_axes"
+    assert caught.value.message_params["field"] == f"cell_periodic.{field}"
 
 
 def test_committed_example_snapshot_stays_a_loadable_v7_workspace():

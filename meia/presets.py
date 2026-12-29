@@ -415,6 +415,7 @@ _STYLE = _Obj("preset", {
         "unwrap_bonded_groups": _Leaf("cell_periodic.unwrap_bonded_groups", _boolean),
         # 可选键：旧文件缺省为不显示；等于缺省值时不写出，旧文件的再序列化字节保持不变。
         "show_axes": _Leaf("cell_periodic.show_axes", _boolean, optional=True, default=False),
+        "wrap_into_cell": _Leaf("cell_periodic.wrap_into_cell", _boolean, optional=True, default=False),
         "ranges": _Obj("cell_periodic.ranges", {axis: _periodic_range(f"cell_periodic.ranges.{axis}") for axis in "abc"}, flat=True),
     }, make=CellPeriodicSettings),
     "export": _Obj("export", {

@@ -7,6 +7,7 @@ from datetime import datetime
 from enum import Enum
 from hashlib import sha256
 import json
+from uuid import uuid4
 
 from ase import Atoms
 
@@ -182,10 +183,22 @@ class SnapshotImport:
 
 @dataclass(frozen=True)
 class UploadedStructure:
-    """本会话由上传得到的工作区；应用快照后仍可一键返回。"""
+    """本会话由上传得到的工作区和源文件内容指纹。"""
 
     workspace: ActiveWorkspace
     payload_sha256: str
+
+    def matches(self, filename: str, payload_sha256: str) -> bool:
+        return self.payload_sha256 == payload_sha256 and self.workspace.source_name == filename
+
+
+@dataclass(frozen=True)
+class PendingUpload:
+    """已解析的替换候选。每次新上传或重试都使用新的确认表单。"""
+
+    upload: UploadedStructure
+    cancelled: bool = False
+    token: str = field(default_factory=lambda: uuid4().hex)
 
 
 def activate_snapshot(snapshot: WorkspaceSnapshot) -> ActiveWorkspace:

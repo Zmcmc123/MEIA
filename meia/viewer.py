@@ -13,6 +13,7 @@ from matplotlib.colors import to_rgb
 from .depth_fade import ATOM_RANGE, FULL_DEPTH_ANGSTROM, SURFACE_RANGE, scene_bounds
 from .interface_surface import interface_views
 from .style import apply_color_strength
+from .measurements import measurement_cell
 from .geometry import clip_bond_to_spheres
 from .components.atom_viewer import render_atom_viewer as atom_viewer
 from .hydrogen_bonds import HYDROGEN_BOND_3D_WIDTH, HYDROGEN_BOND_COLOR
@@ -176,6 +177,9 @@ def create_3d_figure(
         surface.vertices if surface is not None and render_context.surface_settings.enabled else None,
     )
     webgl = dict(
+        symbols=symbols, measurementCell=measurement_cell(atoms),
+        imageShifts=[list(i.image_shift) for i in visible_instances]
+                    if any(any(i.image_shift) for i in visible_instances) else None,
         bounds=dict(origin=bounds_origin.tolist(), span=bounds_span.tolist()),
         atomRange=ATOM_RANGE, surfaceRange=SURFACE_RANGE, fullDepth=FULL_DEPTH_ANGSTROM,
         radii=radii.tolist(), strengths=source_strengths[source_atom_indices].tolist(),

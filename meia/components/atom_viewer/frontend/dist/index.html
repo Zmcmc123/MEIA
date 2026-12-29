@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MEIA 3D Viewer</title>
-    <script type="module" crossorigin src="./assets/index-CyFEqc3W.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DZhP--ow.css">
+    <script type="module" crossorigin src="./assets/index-C4l6w7hY.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CAzMFZBe.css">
   </head>
   <body>
     <main class="viewer-shell">
@@ -48,6 +48,10 @@
           aria-pressed="false"
           disabled
         ></button>
+        <div class="measure-switch">
+          <button class="tool-button" type="button" data-measure="distance" aria-pressed="false" disabled></button>
+          <button class="tool-button" type="button" data-measure="angle" aria-pressed="false" disabled></button>
+        </div>
         <span id="selection-hint"></span>
         <span id="selection-count"></span>
         <button
@@ -58,6 +62,29 @@
         ></button>
         <button id="confirm-selection" type="button" disabled></button>
       </div>
+      <section id="measure-panel" hidden>
+        <form id="measure-form">
+          <input id="measure-numbers" type="text" maxlength="64" autocomplete="off" />
+          <button class="tool-button" id="measure-submit" type="submit"></button>
+          <label id="measure-periodic"><input type="checkbox" id="measure-mic" checked /><span></span></label>
+          <div id="measure-number-options">
+            <label><input type="checkbox" id="measure-atom-numbers" /><span></span></label>
+            <label><input type="checkbox" id="measure-angle-numbers" /><span></span></label>
+          </div>
+          <button class="tool-button" id="measure-undo" type="button"></button>
+          <button class="tool-button" id="measure-clear" type="button"></button>
+        </form>
+        <div id="measure-readout" role="status" aria-live="polite">
+          <strong id="measure-result"></strong>
+          <span id="measure-atoms"></span>
+          <span id="measure-hint"></span>
+        </div>
+      </section>
+      <details id="measure-history" hidden>
+        <summary><strong id="measure-count"></strong><span id="measure-export-note"></span></summary>
+        <div id="measure-list"></div>
+        <button id="measure-clear-all" type="button" class="tool-button"></button>
+      </details>
       <div id="viewer-wrap">
         <canvas id="viewer"></canvas>
         <canvas id="annotations" aria-hidden="true"></canvas>

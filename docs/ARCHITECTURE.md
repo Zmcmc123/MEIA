@@ -25,10 +25,11 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 | `meia/style.py` | 风格与设置模型：通用风格、尺寸档案、原子选择、数值边界 `LIMITS` |
 | `meia/state.py` | 可视化状态、渲染上下文与渲染配置的解析 |
 | `meia/presets.py` | `.meia.json` 严格读写（声明式编解码）、默认风格加载 |
-| `meia/workspace.py` | 活动结构、快照导入状态 |
+| `meia/workspace.py` | 活动结构、已上传和待确认的构型、快照导入状态 |
 | `meia/bond_rules.py` | 普通键：元素对距离规则、具体原子例外、周期偏移 |
 | `meia/hydrogen_bonds.py` | O–H···O 氢键候选与显示实例 |
 | `meia/periodic_display.py` | 周期显示：商图展开、副本实例、诊断提示 |
+| `meia/species.py` | 对有限成键分量匹配分子与离子模板，按类别保存每个成员的源原子编号 |
 | `meia/interface_surface.py` | 气液界面表面（数密度等值面或表层原子拟合） |
 | `meia/render_topology.py` | 拓扑缓存：只随影响连接性的输入重建 |
 | `meia/projection.py` | 正交投影与深度排序 |
@@ -45,6 +46,8 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 - **JSON 契约**：`.meia.json` 使用 `schema_version: 7`，未知键、缺失键、重复键、类型错误、非有限数值一律拒绝；`meia_version` 记录生成版本，格式为 `X.Y.Z`，与运行版本不一致时只在界面提示。
 - **界面语言**只支持 `zh-CN` 与 `en`，语言状态不进入可视化状态 JSON、还原或工作状态。
 - **渲染路径唯一**：`render_2d` 与 `create_3d_figure` 只接受已解析的 `RenderContext`。
+- `cell_periodic.wrap_into_cell` 和 `unwrap_bonded_groups` 独立进入拓扑缓存键。移回主晶胞时，原子 i 的初始晶格平移为 wᵢ，拓扑边 i→j 的偏移 O 换算成 O + wᵢ − wⱼ。展开后将额外位移与 wᵢ 相加得到 `base_image_shifts`。普通键与氢键的实例仍按源偏移匹配，工作状态快照保留源坐标。
+- `RenderTopology.species` 从 `periodic_topology_bonds` 派生。沿闭合路径传播晶格位移后出现非零残差的连通分量属于周期网络。剩余分量按元素及各原子的直接邻居匹配模板。侧栏取当前拓扑缓存，按类别将成员展开为源索引后复用原子操作。工作状态快照只保存选中的源索引，类别按构型和成键规则重新计算。界面曲面的水氧筛选仍采用它自己的几何条件。
 - **大体系**：拓扑按会话缓存，下载用的 JSON 按状态指纹缓存；二维预览在大体系下改为手动刷新。
 - **验证**：`python -m compileall -q app.py meia tests && python -m pytest -q`；前端改动后运行 `npm test && npm run build` 并提交 `dist/`。
 
@@ -53,6 +56,9 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 - 晶轴指示使用原子的旋转矩阵。面内投影长度低于轴长的 12% 时，旋转后的深度正值画 ⊙，负值画 ⊗。晶轴和元素图例统一使用正体 Arial Bold。2D 由 `meia/renderer.py` 生成可编辑的 `meia-lattice-axes` 矢量分组，3D 的屏幕和 PNG 由 `annotations.mjs` 使用相同的标记和配色。
 - `interface_surface.build_surface` 对源晶胞中的参与原子计算高度场。保留 v7 字段 `svg_detail`，由它决定 `RenderContext.surface` 的网格精度。2D、WebGL 和导出共用这份网格，简化时保留穿点位置和等密度面空洞边界。覆盖率和穿点残差按简化前的高度场计算。
 - Python 的 `create_3d_figure` 保留图对象接口。组件从同一份 `RenderContext` 取得原子副本、源编号、球面裁剪后的键中点、氢键、晶胞与曲面。只向前端发送绘制需要的数据。浏览器使用 WebGL 2 的实例球、分色圆柱和按深度排序的半透明网格。
+- `meia/measurements.py` 用 ASE 约化周期晶格并传递周期子空间的对偶基。`measurement.mjs` 对可见实例的三维坐标求距离和夹角，最小镜像模式下比较约化晶格的相邻平移。`measurement-tools.mjs` 在当前浏览器会话中按构型保存记录编号、有序源索引与晶胞偏移、最小镜像开关和显示状态。`measurement-marks.mjs` 共用一套 3D 屏幕和导出标注布局。
+- “应用当前视角”将相机、取景和当前可见的完整测量记录一并提交。Python 先校验事件身份、实例与几何，再把标注保存在当前构型的会话中。实例暂时不可见时，2D 跳过相关记录。预览与导出共用 `render_2d`，先计算三维几何，再投影到已应用视角。
+- “导出图片时包含可见的测量标注”仅作用于图片下载。带标注的 2D 请求按一次性请求 ID 取得下载时的可见记录，校验预览指纹和原子实例。双图下载使用同一份记录。预览与下载分别按各自的测量记录匹配缓存，标注一致时可共用一次渲染。测量与导出开关不进入 v7 JSON。
 - 3D 基础色与 2D 分开。具体原子颜色在两套元素色之上生效。着色完成后，原子及其半键只进行一次向白色的混合。已降低强度的原子使用其绝对强度，手动改色或选中时保留原色，其余按相机深度淡化。氢键有手动强度时沿用参与原子的最小强度。2D 预览缓存忽略仅影响 3D 的字段。
 - `meia/depth_fade.py` 提供共同的场景边界和淡化曲线。两种视图都沿相机深度按原子中心取值，轴向厚度小于 3 Å 时逐步降低淡化量。WebGL 对键和曲面逐片元着色，2D 按相连原子为半键着色，按氢键中点和三角形重心淡化氢键与曲面，以保留可编辑的矢量分组。
 - 工作状态快照的可选字段 `atom_selection.fade_exempt_indices` 使用零基源原子索引，独立于当前选区，不进入风格预设。渲染时映射到所有可见周期副本及对应半键。免淡化只关闭随深度增加的白色混合，保留手动强度和光照。

@@ -30,16 +30,16 @@ from meia.i18n import (
     snapshot_locale_drafts,
 )
 from meia.io import StructureReadError, is_supported_structure_filename, read_structure
-from meia.periodic_display import periodic_diagnostic_notice
+from meia.measurements import measurement_cell, measurement_geometry, parse_measurements, visible_measurements
+from meia.periodic_display import normalize_periodic_settings, periodic_diagnostic_notice
 from meia.presets import PresetError, StylePreset, WorkspaceSnapshot, apply_style_preset, load_default_style, parse_preset
-from meia.preview import (QUICK_DOWNLOAD_KEY, measure_display_complexity, prepare_2d_download,
+from meia.preview import (QUICK_DOWNLOAD_KEY, PreviewKey, measure_display_complexity, prepare_2d_download,
                           render_2d_section, render_export_downloads)
 from meia.render_topology import TopologyCacheEntry, build_render_topology, compose_render_context, topology_key
 from meia.sidebar import (
     ATOM_SELECTION_DRAFT_REVISION_KEY,
     atom_selection_draft_widget_key,
     load_visual_state,
-    matched_bond_pairs,
     render_atom_cell_form,
     render_atom_selection_form,
     render_bond_form,
@@ -74,14 +74,19 @@ from meia.view_state import (
     store_applied_view_state,
     update_applied_view,
 )
-from meia.workspace import ActiveWorkspace, SnapshotImport, SnapshotImportStatus, UploadedStructure, confirm_pending_snapshot
+from meia.workspace import (ActiveWorkspace, PendingUpload, SnapshotImport, SnapshotImportStatus,
+                            UploadedStructure, confirm_pending_snapshot)
 
 
 ACTIVE_WORKSPACE_KEY = "meia_active_workspace"
 UPLOADED_WORKSPACE_KEY = "meia_uploaded_workspace"
+PENDING_UPLOAD_KEY = "meia_pending_structure_upload"
 VISUAL_STRUCTURE_ID_KEY = "meia_visual_state_structure_id"
 SNAPSHOT_IMPORT_KEY = "meia_snapshot_import"
 SNAPSHOT_CONFIRM_KEY = "meia_snapshot_overwrite_confirmed"
+MEASUREMENT_REQUEST_KEY = "meia_pending_measurement_export"
+APPLIED_MEASUREMENTS_KEY = "meia_applied_measurements"
+MEASUREMENT_REFRESH_KEY = "meia_refresh_applied_measurements"
 TOPOLOGY_CACHE_KEY = "meia_render_topology_cache"
 RESET_STYLE_BASELINE_KEY = "meia_reset_style_baseline"
 RESET_WIDGET_REINITIALIZE_KEY = "meia_reset_widget_reinitialize"
@@ -140,11 +145,10 @@ def _read_uploaded_structure(uploaded) -> Atoms:
     try:
         return read_structure(tmp_path)
     except StructureReadError as exc:
-        cause = exc.__cause__ or exc
         raise StructureReadError(
-            f"unable to read uploaded structure {uploaded.name}: {cause}",
-            message_key="file.structure_read_error",
-            message_params={"filename": uploaded.name, "error_type": type(cause).__name__, "detail": str(cause)},
+            str(exc).replace(tmp_path, uploaded.name),
+            message_key=exc.message_key,
+            message_params={**exc.message_params, "filename": uploaded.name},
         ) from exc
     finally:
         os.unlink(tmp_path)
@@ -194,42 +198,117 @@ def _active_workspace_from_upload(
     uploaded,
     payload_sha256: str | None = None,
 ) -> tuple[ActiveWorkspace | None, bool]:
-    """新载荷替换活动结构；同一载荷保持现状，不覆盖之后应用的快照。"""
+    """首次上传直接打开。已有构型时只暂存新文件，不改动当前工作区或上次上传记录。"""
     current = st.session_state.get(ACTIVE_WORKSPACE_KEY)
     if current is not None and not isinstance(current, ActiveWorkspace):
         st.session_state.pop(ACTIVE_WORKSPACE_KEY, None)
         current = None
     if uploaded is None:
+        st.session_state.pop(PENDING_UPLOAD_KEY, None)
         return current, False
+    if payload_sha256 is None:
+        payload_sha256 = sha256(uploaded.getvalue()).hexdigest()
+    pending = st.session_state.get(PENDING_UPLOAD_KEY)
+    if (
+        current is not None
+        and isinstance(pending, PendingUpload)
+        and pending.upload.matches(uploaded.name, payload_sha256)
+    ):
+        return current, False
+    # 即使下一个文件无法读取，也不能留下针对上一个文件的确认入口。
+    st.session_state.pop(PENDING_UPLOAD_KEY, None)
     if not is_supported_structure_filename(uploaded.name):
         raise LocalizedError(
             "unsupported structure filename or extension",
             message_key="file.unsupported_filename",
             message_params={"filename": uploaded.name},
         )
-    if payload_sha256 is None:
-        payload_sha256 = sha256(uploaded.getvalue()).hexdigest()
     stored = st.session_state.get(UPLOADED_WORKSPACE_KEY)
-    if isinstance(stored, UploadedStructure) and stored.payload_sha256 == payload_sha256:
-        return current or stored.workspace, current is None
-
-    active = ActiveWorkspace.from_upload(_read_uploaded_structure(uploaded), uploaded.name)
-    st.session_state[ACTIVE_WORKSPACE_KEY] = active
-    st.session_state[UPLOADED_WORKSPACE_KEY] = UploadedStructure(active, payload_sha256)
-    return active, True
+    if isinstance(stored, UploadedStructure) and stored.matches(uploaded.name, payload_sha256):
+        if current is not None:
+            return current, False
+        candidate = stored
+    else:
+        workspace = ActiveWorkspace.from_upload(_read_uploaded_structure(uploaded), uploaded.name)
+        candidate = UploadedStructure(workspace, payload_sha256)
+    if current is not None:
+        st.session_state[PENDING_UPLOAD_KEY] = PendingUpload(candidate)
+        return current, False
+    st.session_state[ACTIVE_WORKSPACE_KEY] = candidate.workspace
+    st.session_state[UPLOADED_WORKSPACE_KEY] = candidate
+    return candidate.workspace, True
 
 
 def _offer_upload_restore(active, payload_sha256: str | None, i18n: I18n) -> None:
     """活动结构来自快照且上传器仍是本会话上传的同一载荷时，提供返回入口。"""
     stored = st.session_state.get(UPLOADED_WORKSPACE_KEY)
-    if (payload_sha256 is None or active is None or active.origin != "snapshot"
-            or not isinstance(stored, UploadedStructure) or stored.payload_sha256 != payload_sha256):
+    if (
+        payload_sha256 is None
+        or active is None
+        or active.origin != "snapshot"
+        or PENDING_UPLOAD_KEY in st.session_state
+        or not isinstance(stored, UploadedStructure)
+        or stored.payload_sha256 != payload_sha256
+    ):
         return
     source = stored.workspace.source_name
     if st.button(i18n.text("file.restore_upload", source=source), key="meia_restore_upload"):
-        st.session_state[ACTIVE_WORKSPACE_KEY] = stored.workspace
-        st.session_state["meia_notice"] = i18n.text("file.upload_restored", source=source)
+        st.session_state[PENDING_UPLOAD_KEY] = PendingUpload(stored)
         st.rerun()
+
+
+def _overwrite_form(
+    form_id: str, checkbox_key: str, apply_label: str, cancel_label: str, i18n: I18n,
+) -> tuple[bool, bool]:
+    """构型和快照共用提示与提交门槛，确认值只属于当前表单。"""
+    with st.form(form_id, clear_on_submit=False):
+        confirmed = st.checkbox(i18n.text("file.overwrite_confirm"), key=checkbox_key)
+        apply = st.form_submit_button(apply_label, type="primary")
+        cancel = st.form_submit_button(cancel_label)
+    if apply and not confirmed:
+        st.warning(i18n.text("file.overwrite_required"))
+    return apply and confirmed, cancel
+
+
+def _render_pending_upload(active: ActiveWorkspace, default_style: StylePreset, i18n: I18n) -> None:
+    pending = st.session_state.get(PENDING_UPLOAD_KEY)
+    if not isinstance(pending, PendingUpload):
+        return
+    upload = pending.upload
+    candidate = upload.workspace
+    if pending.cancelled:
+        st.caption(i18n.text("file.upload_cancelled", filename=candidate.source_name))
+        if st.button(i18n.text("file.retry_upload"), key="meia_upload_retry"):
+            st.session_state[PENDING_UPLOAD_KEY] = PendingUpload(upload)
+            st.rerun()
+        return
+
+    # 提示和表单作为一个整体撤下，避免重跑时残留已经失效的确认控件。
+    with st.container():
+        st.info(i18n.text("file.upload_pending", filename=candidate.source_name, count=len(candidate.atoms),
+                          current=active.source_name, current_count=len(active.atoms)))
+        st.warning(i18n.text("file.upload_warning"))
+        apply, cancel = _overwrite_form(
+            f"meia_structure_import_form_{pending.token}", f"meia_structure_confirm_{pending.token}",
+            i18n.text("file.apply_upload"), i18n.text("file.cancel_upload"), i18n,
+        )
+    if cancel:
+        st.session_state[PENDING_UPLOAD_KEY] = replace(pending, cancelled=True)
+        st.rerun()
+    if not apply:
+        return
+    try:
+        normalize_periodic_settings(candidate.atoms, default_style.style.cell_periodic)
+        _reset_visual_state_for_structure(candidate, default_style, force=True)
+    except (TypeError, ValueError, RuntimeError) as exc:
+        st.error(i18n.error_text(exc, "file.structure_read_failed"))
+        return
+    st.session_state[ACTIVE_WORKSPACE_KEY] = candidate
+    st.session_state[UPLOADED_WORKSPACE_KEY] = upload
+    st.session_state.pop(PENDING_UPLOAD_KEY)
+    st.session_state[SNAPSHOT_CONFIRM_KEY] = False
+    st.session_state["meia_notice"] = i18n.text("file.upload_applied", source=candidate.source_name)
+    st.rerun()
 
 
 def _reset_visual_state_for_structure(active, default_style: StylePreset, *, force: bool = False):
@@ -244,14 +323,16 @@ def _reset_visual_state_for_structure(active, default_style: StylePreset, *, for
         store_visual_state(st.session_state, state)
         st.session_state[VISUAL_STRUCTURE_ID_KEY] = structure_id
         st.session_state["meia_processed_selection_event_id"] = None
+        st.session_state.pop(APPLIED_MEASUREMENTS_KEY, None)
+        st.session_state.pop(MEASUREMENT_REFRESH_KEY, None)
         st.session_state.pop(RESET_STYLE_BASELINE_KEY, None)
         _clear_buffered_visual_widgets(st.session_state)
         return state
     return load_visual_state(st.session_state)
 
 
-def _resolve_cached_render_context(active: ActiveWorkspace, state: VisualizationState):
-    """Reuse one validated topology within the current Streamlit session."""
+def _resolve_cached_topology(active: ActiveWorkspace, state: VisualizationState):
+    """Share the applied bond graph between the selection form and rendering."""
     key = topology_key(active.atoms, state, structure_id=active.structure_id)
     cached = st.session_state.get(TOPOLOGY_CACHE_KEY)
     if isinstance(cached, TopologyCacheEntry) and cached.key == key:
@@ -259,10 +340,14 @@ def _resolve_cached_render_context(active: ActiveWorkspace, state: Visualization
     else:
         topology = build_render_topology(active.atoms, state, structure_id=active.structure_id)
         st.session_state[TOPOLOGY_CACHE_KEY] = TopologyCacheEntry(key=topology.key, topology=topology)
+    return topology
+
+
+def _resolve_cached_render_context(active: ActiveWorkspace, state: VisualizationState):
     return compose_render_context(
         active.atoms,
         state,
-        topology,
+        _resolve_cached_topology(active, state),
         structure_id=active.structure_id,
         surface_builder=lambda atoms, settings: session_surface(active, settings),
     )
@@ -286,6 +371,12 @@ def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: b
         return
     flow.complete()
     _adopt_visual_state(session_state, activated, normalized_state, normalized_state.style)
+    session_state.pop(APPLIED_MEASUREMENTS_KEY, None)
+    session_state.pop(MEASUREMENT_REFRESH_KEY, None)
+    # 覆盖对象变化时使旧勾选失效，保留已解析文件和用户的取消决定。
+    pending = session_state.get(PENDING_UPLOAD_KEY)
+    if isinstance(pending, PendingUpload) and not pending.cancelled:
+        session_state[PENDING_UPLOAD_KEY] = PendingUpload(pending.upload)
     session_state["meia_processed_selection_event_id"] = None
     session_state["meia_notice"] = i18n.text("file.snapshot_applied")
     st.rerun()
@@ -348,23 +439,25 @@ def _render_json_imports(active, visual_state, style_upload, snapshot_upload, co
         previous_sha256 = flow.payload_sha256
         payload_sha256 = sha256(snapshot_upload.getvalue()).hexdigest() if snapshot_upload else None
         status = flow.sync(documents.get("snapshot"), payload_sha256)
-        if status is SnapshotImportStatus.PENDING and flow.payload_sha256 != previous_sha256:
-            st.session_state[SNAPSHOT_CONFIRM_KEY] = False  # 新内容必须重新确认
+        # 重新运行时整体替换提示和表单，包括确认后不再显示控件的情况。
+        snapshot_slot = st.empty()
         if status is SnapshotImportStatus.PENDING:
-            st.info(i18n.text("file.snapshot_pending", filename=snapshot_upload.name,
-                              source=flow.pending.source_name, count=flow.pending.atom_count))
-            st.warning(i18n.text("file.snapshot_warning"))
-        with st.form("meia_snapshot_import_form", clear_on_submit=False):
-            idle = status is not SnapshotImportStatus.PENDING
-            confirmed = st.checkbox(i18n.text("file.snapshot_confirm"), key=SNAPSHOT_CONFIRM_KEY, disabled=idle)
-            apply_snapshot = st.form_submit_button(i18n.text("file.apply_snapshot"), type="primary", disabled=idle)
-            cancel_snapshot = st.form_submit_button(i18n.text("file.cancel_snapshot"), disabled=idle)
-        if cancel_snapshot:
-            flow.cancel()
-            st.session_state["meia_notice"] = i18n.text("file.snapshot_cancelled")
-            st.rerun()
-        if apply_snapshot:
-            _apply_pending_snapshot(st.session_state, flow, confirmed=confirmed, i18n=i18n)
+            if flow.payload_sha256 != previous_sha256:
+                st.session_state[SNAPSHOT_CONFIRM_KEY] = False  # 新内容必须重新确认
+            with snapshot_slot.container():
+                st.info(i18n.text("file.snapshot_pending", filename=snapshot_upload.name,
+                                  source=flow.pending.source_name, count=flow.pending.atom_count))
+                st.warning(i18n.text("file.snapshot_warning"))
+                apply_snapshot, cancel_snapshot = _overwrite_form(
+                    f"meia_snapshot_import_form_{payload_sha256}", SNAPSHOT_CONFIRM_KEY,
+                    i18n.text("file.apply_snapshot"), i18n.text("file.cancel_snapshot"), i18n,
+                )
+            if cancel_snapshot:
+                flow.cancel()
+                st.session_state["meia_notice"] = i18n.text("file.snapshot_cancelled")
+                st.rerun()
+            if apply_snapshot:
+                _apply_pending_snapshot(st.session_state, flow, confirmed=apply_snapshot, i18n=i18n)
         if status is SnapshotImportStatus.CANCELLED:
             st.caption(i18n.text("file.snapshot_cancelled"))
             if st.button(i18n.text("file.retry_snapshot"), key="meia_snapshot_retry"):
@@ -395,9 +488,10 @@ def _initialize_applied_view(structure_id: str, visual_state) -> AppliedViewStat
     return load_applied_view_state(st.session_state)
 
 
-def _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision: str, i18n: I18n) -> None:
+def _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision: str, i18n: I18n,
+                        context) -> None:
     """只接受属于当前组件修订的事件；其余滞留值由校验层静默丢弃。"""
-    if not isinstance(raw_event, dict):
+    if not isinstance(raw_event, dict) or raw_event.get("event_type") == "measurement_export":
         return
     session_state = st.session_state
     identity = {"current_structure_id": active.structure_id, "component_revision": component_revision}
@@ -419,8 +513,20 @@ def _apply_viewer_event(raw_event, active, visual_state, applied_view, component
         accepted = accept_apply_camera_event(raw_event, **identity, processed_event_id=applied_view.event_id)
         if accepted is None:
             return
-        store_applied_view_state(session_state, update_applied_view(applied_view, accepted))
+        # 先校验整组实例与几何，避免无效标注破坏已应用的视角或后续预览。
+        try:
+            records = parse_measurements(raw_event.get("measurements", []), context)
+            if records:
+                cell = measurement_cell(active.atoms)
+                for record in records:
+                    measurement_geometry(active.atoms, record, cell)
+        except ValueError:
+            st.error(i18n.text("preview.measurement_invalid"))
+            return
         visual_state = apply_camera_only(visual_state, accepted.camera, accepted.viewport)
+        store_applied_view_state(session_state, update_applied_view(applied_view, accepted))
+        session_state[MEASUREMENT_REFRESH_KEY] = bool(records or session_state.get(APPLIED_MEASUREMENTS_KEY))
+        session_state[APPLIED_MEASUREMENTS_KEY] = records
         store_visual_state(session_state, visual_state)
         session_state["meia_view_control_token"] = _view_control_token(
             active.structure_id, visual_state.style, visual_state.viewport
@@ -453,23 +559,29 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
             if submitted is not None:
                 visual_state = commit(replace_bonds_and_size_profiles(visual_state, submitted.bonds, submitted.size_profiles))
         with st.expander(i18n.text("sidebar.periodic"), expanded=False):
-            submitted = render_cell_periodic_form(style.cell_periodic, atoms, i18n)
+            # 固定表单默认值，避免 Streamlit 更换控件 ID 后丢失连续两次提交中的第二次修改。
+            initial = st.session_state.setdefault("meia_cell_periodic_initial", style.cell_periodic)
+            submitted = render_cell_periodic_form(style.cell_periodic, atoms, i18n, initial=initial)
             if submitted is not None:
                 visual_state = commit(replace_cell_periodic(visual_state, submitted))
         if active is not None:
             with st.expander(i18n.text("sidebar.selection"), expanded=False):
+                topology = _resolve_cached_topology(active, visual_state)
                 submitted = render_atom_selection_form(
-                    visual_state.atom_selection, atoms, matched_bond_pairs(style.bonds, atoms), i18n
+                    visual_state.atom_selection, atoms, topology.bond_resolution.match_counts, i18n,
+                    species=topology.species,
                 )
                 if submitted is not None:
+                    selection_changed = submitted.selected_atom_indices != visual_state.atom_selection.selected_atom_indices
                     visual_state = commit(replace_atom_selection(visual_state, submitted))
                     # Refresh the list and consume one-shot operations before another selection.
                     revision = _selection_draft_revision(st.session_state)
                     fade_key = atom_selection_draft_widget_key("meia_atom_selection_fade", revision)
                     clear_key = atom_selection_draft_widget_key("meia_atom_selection_clear", revision)
                     elements_key = atom_selection_draft_widget_key("meia_atom_selection_elements", revision)
-                    if (st.session_state[fade_key] != "unchanged" or st.session_state[clear_key]
-                            or st.session_state[elements_key]):
+                    species_key = atom_selection_draft_widget_key("meia_atom_selection_species", revision)
+                    if (selection_changed or st.session_state[fade_key] != "unchanged" or st.session_state[clear_key]
+                            or st.session_state[elements_key] or st.session_state.get(species_key)):
                         st.session_state["meia_pending_atom_selection_indices"] = submitted.selected_atom_indices
                         st.rerun()
             surface_state = render_surface_controls(active, visual_state, i18n)
@@ -481,6 +593,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
             c3, c2 = st.columns(2)
             include_3d = c3.checkbox(i18n.text("export.include_3d"), value=True, key="meia_export_form_3d")
             include_2d = c2.checkbox(i18n.text("export.include_2d"), value=True, key="meia_export_form_2d")
+            st.checkbox(i18n.text("export.measurements"), key="meia_export_form_measurements")
             st.caption(i18n.text("export.hint"))
             # Keep widget IDs stable across Apply and the next download. A
             # structure or preset change clears the entire form prefix.
@@ -545,6 +658,43 @@ def _render_main_title(i18n: I18n) -> None:
     )
 
 
+def _prepare_image_request(active, state, context, fmt, send_2d, send_3d, include_marks, i18n,
+                           preview_measurements=()):
+    """带标注下载取点击时的可见记录，独立于已应用的 2D 标注。"""
+    session = st.session_state
+    pending = session.pop(MEASUREMENT_REQUEST_KEY, None)
+    records, specs = (), None
+    if not send_2d and not send_3d:
+        reply = session.get("meia_3d_viewer")
+        if not (pending and isinstance(reply, dict) and reply.get("event_type") == "measurement_export"
+                and reply.get("event_id") == pending["id"]):
+            return None, None
+        try:
+            if not include_marks or pending["key"] != PreviewKey.build(
+                active.structure_id, state, context.config.rotation_matrix
+            ):
+                raise ValueError("stale measurement request")
+            specs = reply.get("measurements")
+            records = parse_measurements(specs, context)
+        except ValueError:
+            st.error(i18n.text("export.measurement_invalid"))
+            return None, None
+        fmt, send_2d, send_3d = pending["format"], True, pending["three_d"]
+    request = {"id": uuid4().hex, "format": fmt, "three_d": send_3d}
+    if not send_2d:
+        return request, None
+    if include_marks and specs is None:
+        session[MEASUREMENT_REQUEST_KEY] = {
+            **request, "key": PreviewKey.build(active.structure_id, state, context.config.rotation_matrix),
+        }
+        return {**request, "collect_measurements": True}, None
+    data = prepare_2d_download(active.atoms, context, active.structure_id, state, fmt, i18n,
+                               measurements=records, preview_measurements=preview_measurements)
+    if specs is not None:
+        request["measurements"] = specs  # 双图共用点击下载时的同一份记录。
+    return (request, data) if data else (None, None)
+
+
 def main() -> None:
     page_locale = load_locale(st.session_state)
     st.set_page_config(
@@ -559,7 +709,7 @@ def main() -> None:
         revision = _selection_draft_revision(st.session_state)
         for field, value in (
             ("indices", list(pending_selection)), ("fade", "unchanged"), ("range", ""),
-            ("elements", []), ("only_elements", False), ("invert", False), ("clear", False),
+            ("elements", []), ("species", []), ("only_elements", False), ("invert", False), ("clear", False),
         ):
             st.session_state[atom_selection_draft_widget_key("meia_atom_selection_" + field, revision)] = value
         for key in list(st.session_state):
@@ -584,19 +734,21 @@ def main() -> None:
         structure_upload = st.file_uploader(
             i18n.text("file.upload_structure"), help=i18n.text("file.upload_structure_help"), key="meia_structure_upload"
         )
+        upload_sha256 = sha256(structure_upload.getvalue()).hexdigest() if structure_upload is not None else None
+        try:
+            active, replaced_structure = _active_workspace_from_upload(structure_upload, upload_sha256)
+        except Exception as exc:
+            st.error(i18n.error_text(exc, "file.structure_read_failed"))
+            active, replaced_structure = st.session_state.get(ACTIVE_WORKSPACE_KEY), False
+        else:
+            if active is not None:
+                _render_pending_upload(active, default_style, i18n)
+                _offer_upload_restore(active, upload_sha256, i18n)
         style_upload = st.file_uploader(i18n.text("file.import_style"), type=["json"], key="meia_style_upload")
         st.caption(i18n.text("file.default_style_path_hint"))
         snapshot_upload = st.file_uploader(i18n.text("file.import_snapshot"), type=["json"], key="meia_snapshot_upload")
-    upload_sha256 = sha256(structure_upload.getvalue()).hexdigest() if structure_upload is not None else None
-    try:
-        active, replaced_structure = _active_workspace_from_upload(structure_upload, upload_sha256)
-    except Exception as exc:
-        st.error(i18n.error_text(exc, "file.structure_read_failed"))
-        return
     visual_state = _reset_visual_state_for_structure(active, default_style, force=replaced_structure)
     _render_json_imports(active, visual_state, style_upload, snapshot_upload, file_module, i18n)
-    with file_module:
-        _offer_upload_restore(active, upload_sha256, i18n)
     visual_state, export_name, download_container, include_3d, include_2d, request = _render_global_forms(
         active, visual_state, default_style, i18n
     )
@@ -631,11 +783,10 @@ def main() -> None:
     fmt = quick_2d or visual_state.style.export.format
     send_3d = request and include_3d
     send_2d = include_2d and (request or quick_2d is not None)
-    image_2d = None
-    if send_2d:
-        image_2d = prepare_2d_download(atoms, output_context, active.structure_id, visual_state, fmt, i18n)
-    # 双图下载必须两份都准备好，避免静默漏掉失败的 2D 文件。
-    ready = bool(image_2d) if send_2d else send_3d
+    include_marks = st.session_state["meia_export_form_measurements"]
+    applied_marks = visible_measurements(st.session_state.get(APPLIED_MEASUREMENTS_KEY, ()), output_context)
+    export_request, image_2d = _prepare_image_request(
+        active, visual_state, output_context, fmt, send_2d, send_3d, include_marks, i18n, applied_marks)
     raw_event = atom_viewer(
         figure=create_3d_figure(
             atoms,
@@ -649,6 +800,7 @@ def main() -> None:
         view_revision=component_revision,
         applied_camera=applied_view.camera,
         applied_event_id=applied_view.event_id,
+        applied_measurements=[record.spec() for record in applied_marks],
         locale=i18n.locale,
         messages=i18n.bundle("viewer"),
         axis_cameras={axis: camera_for_lattice_axis(atoms.cell.array, axis) for axis in ("a", "b", "c")},
@@ -657,15 +809,17 @@ def main() -> None:
         axis_vectors=None if output_context.lattice_axes is None else output_context.lattice_axes.tolist(),
         show_axes=visual_state.style.cell_periodic.show_axes,
         export_3d=include_3d,
+        export_measurements=include_marks,
         export_name=os.path.splitext(active.source_name)[0] + "_meia",
         export_dpi=visual_state.style.export.dpi,
-        export_request={"id": uuid4().hex, "format": fmt, "three_d": send_3d} if ready else None,
+        export_request=export_request,
         export_2d_bytes=image_2d,
         key="meia_3d_viewer",
     )
-    _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n)
+    _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n, output_context)
     render_2d_section(atoms, output_context, active.structure_id, visual_state,
-                      complexity, i18n=i18n, include_2d=include_2d)
+                      complexity, i18n=i18n, include_2d=include_2d, measurements=applied_marks,
+                      refresh_requested=st.session_state.pop(MEASUREMENT_REFRESH_KEY, False))
     render_export_downloads(download_container, active, visual_state, export_name, i18n)
 
 

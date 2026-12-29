@@ -18,6 +18,7 @@ import streamlit as st
 from . import DEFAULT_EXPORT_STEM, STYLE_JSON_SUFFIX, WORKSPACE_JSON_SUFFIX, __version__
 from .export import export_figure
 from .i18n import I18n
+from .measurements import Measurement
 from .presets import visual_state_fingerprint
 from .renderer import place_lattice_axes, render_2d
 from .state import VisualizationState
@@ -120,6 +121,7 @@ class PreviewArtifact:
 
     key: PreviewKey
     preview_png: bytes
+    measurements: tuple[Measurement, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -133,18 +135,20 @@ class ExportRecord:
     export_format: str
     export_bytes: bytes | None = None
     error: BaseException | None = None
+    measurements: tuple[Measurement, ...] = ()
 
     @property
     def failed(self) -> bool:
         return self.error is not None
 
 
-def current_export(record: object, key: PreviewKey, export_format: str) -> ExportRecord | None:
+def current_export(record: object, key: PreviewKey, export_format: str, measurements=()) -> ExportRecord | None:
     """返回与当前预览指纹和导出格式一致的导出记录，否则为 None。"""
     if (
         isinstance(record, ExportRecord)
         and record.key == key
         and record.export_format == export_format
+        and record.measurements == measurements
     ):
         return record
     return None
@@ -153,10 +157,11 @@ def current_export(record: object, key: PreviewKey, export_format: str) -> Expor
 def preview_status(
     artifact: PreviewArtifact | None,
     current_key: PreviewKey,
+    measurements: tuple[Measurement, ...] = (),
 ) -> PreviewStatus:
     if artifact is None:
         return PreviewStatus.MISSING
-    if artifact.key == current_key:
+    if artifact.key == current_key and artifact.measurements == measurements:
         return PreviewStatus.CURRENT
     return PreviewStatus.STALE
 
@@ -304,6 +309,7 @@ def _generate_2d_outputs(
     preview_needed: bool,
     export_needed: bool,
     i18n: I18n,
+    measurements=(),
 ) -> None:
     """渲染一次 2D 图，分别缓存预览 PNG 与导出字节。
 
@@ -314,21 +320,23 @@ def _generate_2d_outputs(
     error = None
     try:
         with st.spinner(i18n.text("preview.rendering")):
-            figure_2d = render_2d(atoms, output_context)
+            figure_2d = (render_2d(atoms, output_context, measurements=measurements)
+                         if measurements else render_2d(atoms, output_context))
         if preview_needed:
             # 特写的图例行紧跟取景框；全景仍用预览画布左下角。
             place_lattice_axes(figure_2d, "preview")
             preview_png = render_preview_png(figure_2d, transparent=output_context.config.transparent)
             if not preview_png:
                 raise ValueError("preview image data was not generated")
-            session_state[PREVIEW_ARTIFACT_KEY] = PreviewArtifact(preview_key, preview_png)
+            session_state[PREVIEW_ARTIFACT_KEY] = PreviewArtifact(preview_key, preview_png, measurements)
         if export_needed:
             place_lattice_axes(figure_2d, "export")
             with st.spinner(i18n.text("export.preparing_image", format=export_format.upper())):
                 export_bytes = export_figure(figure_2d, export_format, output_context.config)
             if not export_bytes:
                 raise ValueError("export image data was not generated")
-            session_state[EXPORT_RECORD_KEY] = ExportRecord(preview_key, export_format, export_bytes=export_bytes)
+            session_state[EXPORT_RECORD_KEY] = ExportRecord(
+                preview_key, export_format, export_bytes=export_bytes, measurements=measurements)
     except Exception as exc:
         error = exc
     finally:
@@ -336,23 +344,28 @@ def _generate_2d_outputs(
             plt.close(figure_2d)
     if error is None:
         return
-    preview_is_current = preview_status(session_state.get(PREVIEW_ARTIFACT_KEY), preview_key) is PreviewStatus.CURRENT
+    preview_is_current = preview_status(
+        session_state.get(PREVIEW_ARTIFACT_KEY), preview_key, measurements) is PreviewStatus.CURRENT
     if preview_needed and not preview_is_current:
         st.error(i18n.error_text(error, "export.generation_failed"))  # 预览本身失败：下次运行重试
     else:
-        session_state[EXPORT_RECORD_KEY] = ExportRecord(preview_key, export_format, error=error)
+        session_state[EXPORT_RECORD_KEY] = ExportRecord(
+            preview_key, export_format, error=error, measurements=measurements)
 
 
-def prepare_2d_download(atoms, output_context, structure_id, state, fmt, i18n) -> bytes | None:
-    """只在用户请求时生成导出文件。若预览已过期，连同当前图片一起刷新。"""
+def prepare_2d_download(atoms, output_context, structure_id, state, fmt, i18n, *,
+                        measurements=(), preview_measurements=()) -> bytes | None:
+    """仅当下载与已应用的标注一致时，才共用一次渲染来刷新预览。"""
     session = st.session_state
     key = PreviewKey.build(structure_id, state, output_context.config.rotation_matrix)
-    record = current_export(session.get(EXPORT_RECORD_KEY), key, fmt)
+    record = current_export(session.get(EXPORT_RECORD_KEY), key, fmt, measurements)
     if record is None or record.failed:
-        stale = preview_status(cached_preview(session, structure_id), key) is not PreviewStatus.CURRENT
+        stale = preview_status(cached_preview(session, structure_id), key, preview_measurements) is not PreviewStatus.CURRENT
         _generate_2d_outputs(atoms, output_context, key, fmt,
-                             preview_needed=stale, export_needed=True, i18n=i18n)
-        record = current_export(session.get(EXPORT_RECORD_KEY), key, fmt)
+                             preview_needed=stale and measurements == preview_measurements,
+                             export_needed=True, i18n=i18n,
+                             measurements=measurements)
+        record = current_export(session.get(EXPORT_RECORD_KEY), key, fmt, measurements)
     return record.export_bytes if record is not None and not record.failed else None
 
 
@@ -365,13 +378,14 @@ def render_2d_section(
     *,
     i18n: I18n,
     include_2d: bool = True,
+    measurements: tuple[Measurement, ...] = (),
+    refresh_requested: bool = False,
 ) -> ExportRecord | None:
     """渲染“2D 扁平化输出”区块，返回与当前预览一致的图像导出记录（可能是失败记录）。"""
     session_state = st.session_state
     st.subheader(i18n.text("preview.title"))
     preview_key = PreviewKey.build(structure_id, state, output_context.config.rotation_matrix)
-    status = preview_status(cached_preview(session_state, structure_id), preview_key)
-    refresh_requested = False
+    status = preview_status(cached_preview(session_state, structure_id), preview_key, measurements)
     if complexity.manual_2d_recommended:
         st.caption(i18n.text(
             "preview.complexity",
@@ -381,17 +395,17 @@ def render_2d_section(
         ))
         refresh_requested = st.button(
             i18n.text("preview.refresh"), key="meia_refresh_2d_preview", use_container_width=True
-        )
+        ) or (refresh_requested and status is not PreviewStatus.CURRENT)
 
     preview_needed = should_render_preview(complexity, status, refresh_requested=refresh_requested)
     if preview_needed:
         _generate_2d_outputs(
             atoms, output_context, preview_key, state.style.export.format,
-            preview_needed=True, export_needed=False, i18n=i18n,
+            preview_needed=True, export_needed=False, i18n=i18n, measurements=measurements,
         )
 
     artifact = cached_preview(session_state, structure_id)
-    _show_preview(preview_status(artifact, preview_key), artifact.preview_png if artifact else None, i18n)
+    _show_preview(preview_status(artifact, preview_key, measurements), artifact.preview_png if artifact else None, i18n)
     record = session_state.get(EXPORT_RECORD_KEY)
     if not isinstance(record, ExportRecord) or record.key != preview_key:
         record = None

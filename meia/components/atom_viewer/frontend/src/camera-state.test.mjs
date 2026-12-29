@@ -133,6 +133,16 @@ test("zoom or pan alone can be applied and includes the physical frame", () => {
   assert.deepEqual(event.viewport, viewport)
 })
 
+test("apply can sync or clear measurements without moving the camera", () => {
+  const camera = normalizeCamera({})
+  assert.equal(cameraApplyButtonState(camera,camera,false,false,true).disabled,false)
+  assert.equal(cameraApplyButtonState(camera,camera,true,false,true).disabled,true)
+  const mark = {id:1,keys:[[0,0,0,0],[2,1,0,0]],mic:true,atomNumbers:true}
+  for (const marks of [[mark],[]]) {
+    assert.deepEqual(makeApplyCameraEvent("s","id",camera,"rev",null,marks).measurements, marks)
+  }
+})
+
 test("apply camera event carries camera identity and its render revision", () => {
   const event = makeApplyCameraEvent(
     "structure-a",

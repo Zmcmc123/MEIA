@@ -57,6 +57,40 @@ def test_finite_component_uses_graph_center_and_keeps_split_molecule_whole():
     )
 
 
+def test_in_cell_reassembles_water_around_oxygen_without_changing_source_images():
+    # 一个 H 与 O 的源坐标直接相邻，另一个 H 需要跨两个周期才能与 O 相连。
+    atoms = Atoms(
+        "HHO", positions=[[20.6, 4, 3], [-0.6, 4.9, 3], [19.7, 4, 3]],
+        cell=[10, 10, 10], pbc=True,
+    )
+    original = atoms.copy()
+    bonds = (
+        resolved(0, 2, (0, 0, 0), "H", "O"),
+        resolved(1, 2, (-2, 0, 0), "H", "O"),
+    )
+    settings = CellPeriodicSettings(wrap_into_cell=True)
+    whole = build_periodic_display(atoms, bonds, settings)
+    assert whole.base_image_shifts == ((-1, 0, 0), (1, 0, 0), (-1, 0, 0))
+    assert len(whole.bond_instances) == 2
+    assert np.allclose([v.position for v in whole.atom_instances],
+                       [[10.6, 4, 3], [9.4, 4.9, 3], [9.7, 4, 3]])
+
+    strict = build_periodic_display(atoms, bonds, replace(settings, unwrap_bonded_groups=False))
+    assert strict.base_image_shifts == ((-2, 0, 0), (1, 0, 0), (-1, 0, 0))
+    assert [b.source_bond for b in strict.bond_instances] == [bonds[1]]
+    assert atoms == original
+
+
+def test_in_cell_wraps_only_periodic_axes_before_replicating_a_skew_cell():
+    cell = np.array([[4, 0, 0], [1, 5, 0], [0.5, 0.3, 6]])
+    atoms = Atoms("He", scaled_positions=[[-2.3, 1.7, 1.0]], cell=cell, pbc=[True, False, True])
+    settings = CellPeriodicSettings(wrap_into_cell=True, a=PeriodicRange(-1, 1))
+    display = build_periodic_display(atoms, (), settings)
+    assert display.base_image_shifts == ((3, 0, -1),)
+    assert np.allclose([v.position for v in display.atom_instances],
+                       np.array([[-0.3, 1.7, 0], [0.7, 1.7, 0]]) @ cell)
+
+
 def test_instance_positions_use_full_triclinic_cell_matrix():
     cell = np.array([[4.0, 0.0, 0.0], [1.0, 5.0, 0.0], [0.5, 0.3, 6.0]])
     atoms = Atoms("He", positions=[[0.2, 0.3, 0.4]], cell=cell, pbc=True)
@@ -444,18 +478,20 @@ def test_multiple_periodic_blocks_unfold_from_one_anchor_with_diagnostic():
     assert (bridge.atom_i_key, bridge.atom_j_key) == ((2, (0, 0, 0)), (3, (0, 0, 0)))
 
 
-def test_zero_length_periodic_axis_is_treated_as_non_periodic():
+@pytest.mark.parametrize("wrap", [False, True])
+def test_zero_length_periodic_axis_is_treated_as_non_periodic(wrap):
     """零长度晶胞矢量没有可用周期像：按非周期处理并给出可本地化诊断。"""
     atoms = Atoms(
-        "H2", positions=[[0.0, 0.0, 0.0], [0.9, 0.0, 0.0]],
+        "H2", positions=[[5.0, 7.0, 0.0], [5.9, 7.0, 0.0]],
         cell=[5.0, 0.0, 5.0], pbc=True,
     )
 
     display = build_periodic_display(
-        atoms, (), CellPeriodicSettings(b=PeriodicRange(0, 3))
+        atoms, (), CellPeriodicSettings(b=PeriodicRange(0, 3), wrap_into_cell=wrap)
     )
 
     assert display.replica_translations == ((0, 0, 0),)
+    assert display.base_image_shifts == ((-1 if wrap else 0, 0, 0),) * 2
     diagnostic, = display.diagnostics
     assert (diagnostic.code, diagnostic.details) == ("degenerate_cell_axis", ("b",))
     notice = periodic_diagnostic_notice(display.diagnostics, I18n(Locale.EN))

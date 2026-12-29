@@ -28,6 +28,7 @@ from .i18n import I18n, Locale, LocalizedError
 from .interface_surface import SurfaceSettings, build_surface
 from .periodic_display import (CellPeriodicSettings, PeriodicRange, estimate_periodic_atom_instances,
                                normalize_periodic_settings)
+from .species import SpeciesGroup
 from .style import (LIMITS, AtomCellSettings, AtomSelectionSettings, BondModuleSettings, ExportSettings,
                    HydrogenBondSettings, NumericLimit, RadiusMode, SizeProfileSettings,
                    illustrated_color, apply_size_profile_edits, replace_active_bond_width, resolve_active_bond_width,
@@ -208,8 +209,8 @@ class _Form:
         self._form.__exit__(exc_type, exc, tb)
         return False
 
-    def result(self, build):
-        if "apply" not in self.clicked:
+    def result(self, build, *, submitted=False):
+        if not submitted and "apply" not in self.clicked:
             return None
         try:
             return build()
@@ -395,6 +396,8 @@ def render_cell_periodic_form(
     current: CellPeriodicSettings,
     atoms: Atoms,
     i18n: I18n | None = None,
+    *,
+    initial: CellPeriodicSettings | None = None,
 ) -> CellPeriodicSettings | None:
     """缓冲晶胞图层、成键组展开和周期范围，提交时原子化应用。"""
     if not isinstance(current, CellPeriodicSettings):
@@ -402,31 +405,40 @@ def render_cell_periodic_form(
     if not isinstance(atoms, Atoms):
         raise TypeError("cell periodic settings must be bound to ASE Atoms")
     i18n = _resolved_i18n(i18n)
+    initial = initial or current
     with _Form("meia_cell_periodic_form", "periodic.apply", i18n,
                error_key="periodic.apply_failed") as form:
         layers = [2, 1, 0]
         show_unit_cell = _choice(
             i18n.text("periodic.cell_display"), layers, "meia_cell_periodic_show_unit_cell",
-            lambda value: i18n.text(CELL_LABEL_KEYS[value]), index=layers.index(current.show_unit_cell),
+            lambda value: i18n.text(CELL_LABEL_KEYS[value]), index=layers.index(initial.show_unit_cell),
         )
         unwrap_bonded_groups = _checkbox(
             i18n.text("periodic.unwrap_bonded"), "meia_cell_periodic_unwrap_bonded_groups",
-            current.unwrap_bonded_groups,
+            initial.unwrap_bonded_groups,
         )
-        show_axes = _checkbox(i18n.text("periodic.show_axes"), "meia_cell_periodic_show_axes", current.show_axes)
+        wrap_into_cell = _checkbox(
+            i18n.text("periodic.wrap_into_cell"), "meia_cell_periodic_wrap_into_cell",
+            initial.wrap_into_cell,
+        )
+        st.caption(i18n.text("periodic.wrap_help"))
+        show_axes = _checkbox(i18n.text("periodic.show_axes"), "meia_cell_periodic_show_axes", initial.show_axes)
         st.caption(i18n.text("periodic.axes_key"))
         ranges: dict[str, tuple[int, int]] = {}
         axes = (("a", current.a), ("b", current.b), ("c", current.c))
         for axis_index, (axis, axis_range) in enumerate(axes):
             periodic = bool(atoms.pbc[axis_index])
+            initial_range = getattr(initial, axis) if periodic else PeriodicRange()
             start = _number_input(
                 i18n.text("periodic.axis_start", axis=axis), None,
                 int(axis_range.start if periodic else 0), key=f"meia_cell_periodic_{axis}_start",
+                initial=initial_range.start,
                 i18n=i18n, integer=True, format="%d", disabled=not periodic,
             )
             end = _number_input(
                 i18n.text("periodic.axis_end", axis=axis), None,
                 int(axis_range.end if periodic else 1), key=f"meia_cell_periodic_{axis}_end",
+                initial=initial_range.end,
                 i18n=i18n, integer=True, format="%d", disabled=not periodic,
             )
             ranges[axis] = (start, end)
@@ -437,7 +449,7 @@ def render_cell_periodic_form(
             raw = CellPeriodicSettings(
                 show_unit_cell=int(show_unit_cell), unwrap_bonded_groups=unwrap_bonded_groups,
                 a=PeriodicRange(*ranges["a"]), b=PeriodicRange(*ranges["b"]),
-                c=PeriodicRange(*ranges["c"]), show_axes=show_axes,
+                c=PeriodicRange(*ranges["c"]), show_axes=show_axes, wrap_into_cell=wrap_into_cell,
             )
             estimate_periodic_atom_instances(atoms, raw)
             candidate = normalize_periodic_settings(atoms, raw)
@@ -499,12 +511,6 @@ def _matched_bond_rule_counts(
         counts = {}
     rules = tuple(rule for rule in current.pair_rules if counts.get(rule.pair, 0) > 0)
     return rules, counts
-
-
-def matched_bond_pairs(current: BondModuleSettings, atoms: Atoms) -> tuple[tuple[str, str], ...]:
-    """供化学键表单和原子选择共用的构型匹配元素对。"""
-    rules, _counts = _matched_bond_rule_counts(current, atoms)
-    return tuple(rule.pair for rule in rules)
 
 
 def _bond_rule_summary(
@@ -625,11 +631,55 @@ def render_bond_form(
     return form.result(candidate)
 
 
+def _species_label(group: SpeciesGroup, i18n: I18n, *, typeset: bool) -> str:
+    formula = group.formula
+    if typeset:
+        base, _, charge = formula.partition("^")
+        formula = (base.translate(str.maketrans("0123456789+-", "₀₁₂₃₄₅₆₇₈₉⁺⁻"))
+                   + charge.translate(str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻")))
+    if group.kind == "identified":
+        return formula
+    return i18n.text("selection.species." + group.kind, formula=formula)
+
+
+def _species_picker(
+    groups: tuple[SpeciesGroup, ...], atom_count: int, selected: tuple[int, ...],
+    key: str, i18n: I18n,
+) -> list[str]:
+    """表格按源原子统计，选项保留 ASCII 化学式，方便直接键入搜索。"""
+    t = i18n.text
+    st.markdown(t("selection.species.heading"))
+    network_atoms = atom_count - sum(group.atom_count for group in groups)
+    if network_atoms:
+        st.caption(t("selection.species.network", count=network_atoms))
+    if not groups:
+        return []
+    chosen = set(selected)
+    columns = [
+        [_species_label(g, i18n, typeset=True) for g in groups],
+        [len(g.members) for g in groups],
+        [g.atom_count for g in groups],
+        [sum(i in chosen for member in g.members for i in member) for g in groups],
+    ]
+    header = [t("selection.species." + field) for field in ("type", "count", "atoms", "selected")]
+    table = go.Figure(go.Table(
+        columnwidth=[1.8, 1, 1, 1.2],
+        header=dict(values=header, fill_color="#E8EEF5", align="left"),
+        cells=dict(values=columns, align="left", height=26),
+    )).update_layout(margin=dict(l=0, r=0, t=0, b=0), height=min(300, 44 + 26 * len(groups)))
+    st.plotly_chart(table, use_container_width=True, config={"displayModeBar": False})
+    st.caption(t("selection.species.help"))
+    labels = {g.key: f"{_species_label(g, i18n, typeset=False)} ({len(g.members)})" for g in groups}
+    return st.multiselect(t("selection.by_species"), list(labels), key=key, format_func=labels.__getitem__)
+
+
 def render_atom_selection_form(
     current: AtomSelectionSettings,
     atoms: Atoms,
     available_pairs,
     i18n: I18n | None = None,
+    *,
+    species: tuple[SpeciesGroup, ...] | None = None,
 ) -> AtomSelectionSettings | None:
     """统一单选/多选入口，并一次性应用显式启用的原子操作。"""
     i18n = _resolved_i18n(i18n)
@@ -651,6 +701,23 @@ def render_atom_selection_form(
     page_selected, page_action, active_page = (), "add", None
     with _Form(dk("meia_atom_selection_form"), "selection.apply", i18n,
                error_key="selection.apply_failed", disabled=len(atoms) == 0) as form:
+        selected_species = _species_picker(
+            species, len(atoms), current.selected_atom_indices, dk("meia_atom_selection_species"), i18n,
+        ) if species is not None else []
+        selected_elements = st.multiselect(
+            i18n.text("selection.by_element"), elements, key=dk("meia_atom_selection_elements"),
+            format_func=lambda symbol: f"{symbol} ({counts[symbol]})",
+            help=i18n.text("selection.elements_help"),
+        )
+        replace_selection = _checkbox(
+            i18n.text("selection.only_elements"), dk("meia_atom_selection_only_elements"))
+        index_expression = st.text_input(
+            i18n.text("selection.by_index"), value="",
+            placeholder=i18n.text("selection.by_index_placeholder"), key=dk("meia_atom_selection_range"),
+        )
+        invert_final = _checkbox(i18n.text("selection.invert"), dk("meia_atom_selection_invert"))
+        clear_selection = _checkbox(i18n.text("selection.clear"), dk("meia_atom_selection_clear"))
+        select_only = st.form_submit_button(i18n.text("selection.update_only"), disabled=len(atoms) == 0)
         if large_selection:
             st.caption(i18n.text("selection.summary_count", count=len(current.selected_atom_indices)))
             if current.selected_atom_indices:
@@ -677,19 +744,6 @@ def render_atom_selection_form(
             searchable = st.multiselect(
                 i18n.text("selection.current"), atom_indices, format_func=atom_label, key=key, **default
             )
-        index_expression = st.text_input(
-            i18n.text("selection.by_index"), value="",
-            placeholder=i18n.text("selection.by_index_placeholder"), key=dk("meia_atom_selection_range"),
-        )
-        selected_elements = st.multiselect(
-            i18n.text("selection.by_element"), elements, key=dk("meia_atom_selection_elements"),
-            format_func=lambda symbol: f"{symbol} ({counts[symbol]})",
-            help=i18n.text("selection.elements_help"),
-        )
-        only_elements = _checkbox(
-            i18n.text("selection.only_elements"), dk("meia_atom_selection_only_elements"))
-        invert_final = _checkbox(i18n.text("selection.invert"), dk("meia_atom_selection_invert"))
-        clear_selection = _checkbox(i18n.text("selection.clear"), dk("meia_atom_selection_clear"))
 
         st.markdown(i18n.text("selection.operations_heading"))
         change_color = _checkbox(
@@ -739,9 +793,9 @@ def render_atom_selection_form(
         if clear_selection:
             return set()
         chosen = set()
-        if only_elements:
-            if not selected_elements:
-                raise LocalizedError("No elements selected", message_key="selection.elements_required")
+        if replace_selection:
+            if not selected_elements and not selected_species:
+                raise LocalizedError("No elements or species selected", message_key="selection.elements_required")
         else:
             if active_page is None:
                 chosen.update(searchable)
@@ -754,10 +808,18 @@ def render_atom_selection_form(
         if selected_elements:
             selected_symbols = set(selected_elements)
             chosen.update(i for i, symbol in enumerate(symbols) if symbol in selected_symbols)
+        if selected_species and species:
+            targets = set(selected_species)
+            for group in species:
+                if group.key in targets:
+                    for member in group.members:
+                        chosen.update(member)
         return set(atom_indices) - chosen if invert_final else chosen
 
     def candidate() -> AtomSelectionSettings:
-        final = selected_indices()
+        selected = replace_selected_indices(current, selected_indices(), len(atoms))
+        if select_only:
+            return selected
         operation = AtomSelectionOperation(
             color_action=color_choice if change_color else "unchanged",
             color=color if change_color and color_choice == "set" else None,
@@ -767,13 +829,11 @@ def render_atom_selection_form(
             hydrogen_bond_visibility=PAIR_VISIBILITY_VALUES[hydrogen_bond_choice],
             bond_visibility={pair: PAIR_VISIBILITY_VALUES[label] for pair, label in pair_choices.items()},
         )
-        updated = apply_atom_selection_operation(
-            atoms, replace_selected_indices(current, final, len(atoms)), operation, pairs
-        )
+        updated = apply_atom_selection_operation(atoms, selected, operation, pairs)
         validate_atom_selection_settings(atoms, updated, pairs)
         return updated
 
-    return form.result(candidate)
+    return form.result(candidate, submitted=select_only)
 
 
 _PREFIX = "meia_surface_"
