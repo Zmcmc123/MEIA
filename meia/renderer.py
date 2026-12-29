@@ -28,6 +28,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as path_effects
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.font_manager import FontProperties, fontManager
@@ -42,6 +43,7 @@ from matplotlib.transforms import Affine2D, Bbox
 from ase import Atoms
 
 from .depth_fade import SURFACE_RANGE
+from .measurements import measurement_cell, measurement_geometry
 
 from .projection import ProjectionResult, project_periodic_display
 from .geometry import BondGeometry, compute_bond_geometries
@@ -691,12 +693,128 @@ def _draw_cell_lines(ax, proj):
         _add_projected_patch(ax, patch)
 
 
+def _measurement_tag_position(proj, anchor, gap, size, normal, occupied, centers, segments, *, radial=False):
+    """距离标签沿线段法向、角度标签优先沿角弧向外放置。"""
+    x, y = anchor
+    w, h = size
+    choices = []
+    for step in (0, 2.2*h, 4.4*h, 6.6*h):
+        d = gap + step
+        diagonal = d if normal is not None else d / np.sqrt(2)
+        offsets = [(0, -d), (0, d), (w+d, 0), (-w-d, 0)]
+        offsets.extend((sx*(w+diagonal), sy*diagonal) for sx in (-1, 1) for sy in (-1, 1))
+        if normal is not None:
+            nx, ny = normal
+            extent = w*abs(nx) + h*abs(ny)
+            dist = extent + 1.4*h + step
+            offsets[:0] = [(nx*dist, ny*dist), (-nx*dist, -ny*dist)]
+        for dx, dy in offsets:
+            a = np.clip(x+dx, w, proj.width-w)
+            b = np.clip(y+dy, h, proj.height-h)
+            clear = all(abs(a-u) > w+rx or abs(b-v) > h+ry for u,v,rx,ry in occupied)
+            clear = clear and all(max(abs(a-u)-w, 0)**2 + max(abs(b-v)-h, 0)**2 > r*r
+                                  for u, v, r in centers.values())
+            projection = 0 if normal is None else (a-x)*nx + (b-y)*ny
+            separated = normal is None or abs(projection) >= extent + .8*h
+            # 放大单个分子时，键在图中很宽，标签也应避开两原子间的区域。
+            if clear and separated and (not radial or projection > 0) and not any(
+                path.intersects_bbox(Bbox.from_extents(a-w-pad, b-h-pad, a+w+pad, b+h+pad), filled=False)
+                for path, pad in segments
+            ):
+                return a, b
+            choices.append((separated, clear, (a,b)))
+    return max(choices, key=lambda c: c[:2])[2]
+
+
+def _draw_measurements(ax, atoms, proj, records):
+    """按 2D 视角标出三维读数，测距与测角共用的原子只标一次。"""
+    cell = measurement_cell(atoms)
+    symbols = atoms.get_chemical_symbols()
+    ax.apply_aspect()
+    units = proj.width * ax.figure.dpi / (72 * ax.bbox.width)
+    top = max((child.get_zorder() for child in ax.get_children()), default=0) + 1
+    radii = {(int(i), *shift): radius for i, shift, radius in
+             zip(proj.source_atom_indices, proj.image_shifts, proj.radii_2d)}
+    labels, occupied, atom_labels, centers, segments = [], [], {}, {}, []
+
+    def project(points):
+        return (points @ proj.rotation_matrix * proj.scale - proj.offset)[:, :2]
+
+    for record in records:
+        picks, points, arc, label = measurement_geometry(atoms, record, cell)
+        xy = project(points)
+        is_angle = len(points) == 3
+        color = "#614D87" if is_angle else "#176962"
+        prefix = f"meia-measurement-{record.number}"
+        arc_xy = project(arc)
+        segments.append((Path(xy), .35 * min(radii[key] for key in record.keys)))
+        for role, path in (("lines", xy), ("arc", arc_xy)):
+            if not len(path):
+                continue
+            for layer, stroke, width in (("halo", "white", 1.8), ("ink", color, .85)):
+                # 角的两边若与测距线重合，优先显示测距线，角弧保留紫色。
+                order = top if is_angle and role == "lines" else top + .5
+                ax.add_line(Line2D(*path.T, color=stroke, linewidth=width, zorder=order,
+                                   solid_capstyle="round", gid=f"{prefix}-{role}-{layer}", clip_on=True))
+        for i, (p, key) in enumerate(zip(project(picks), record.keys)):
+            radius = radii[key] + 1.6 * units
+            # 保留原子本身的轮廓，同一实例只画一个细小的中心点。
+            if key not in centers:
+                centers[key] = (*p, radius)
+                ax.add_line(Line2D([p[0]], [p[1]], marker="o", markersize=2.6, linestyle="none",
+                                   markerfacecolor="#303943", markeredgecolor="white", markeredgewidth=.45,
+                                   zorder=top+1, gid=f"{prefix}-atom-{i}"))
+            if record.atom_numbers and 0 <= p[0] <= proj.width and 0 <= p[1] <= proj.height:
+                number = key[0] + 1
+                label_text = f"{symbols[key[0]]} {number}"
+                atom_labels.setdefault(number, (p, radius + 7*units, label_text, "#303943",
+                                                f"meia-atom-number-{number}", None, False))
+            if np.linalg.norm(points[i] - picks[i]) > 1e-7:
+                ax.add_patch(Circle(xy[i], radius, fill=False, edgecolor=color, linestyle="--",
+                                    linewidth=.7, zorder=top, gid=f"{prefix}-image-{i}"))
+        if is_angle:
+            # 角弧的中间采样点对应三维角平分线。共线时没有唯一角弧，指向顶点。
+            anchor = arc_xy[len(arc_xy)//2] if len(arc_xy) else xy[1]
+            dx, dy = anchor - xy[1]
+        else:
+            anchor = xy.mean(axis=0)
+            dx, dy = xy[1] - xy[0]
+            dx, dy = dy, -dx
+        length = np.hypot(dx, dy)
+        normal = (dx/length, dy/length) if length > 1e-10 else (0, 1)
+        labels.append((anchor, 14*units, label, color, prefix, normal, bool(len(arc_xy))))
+
+    for (x, y), gap, label, color, prefix, normal, radial in (*atom_labels.values(), *labels):
+        if not (0 <= x <= proj.width and 0 <= y <= proj.height):
+            continue
+        # 与晶轴、元素图例共用字形。按实际字宽避让，透明底图仅留细白描边。
+        size = 9 if normal is not None else 8
+        glyphs = TextPath((0, 0), label, size=size, prop=_FIGURE_FONT)
+        w, h = (glyphs.get_extents().width / 2 + 2) * units, (size/2 + 1.8) * units
+        a, b = _measurement_tag_position(proj, (x, y), gap, (w, h), normal, occupied, centers,
+                                          segments, radial=radial)
+        occupied.append((a, b, w, h))
+        if normal is not None:
+            # 引线止于文字边缘，字间空隙和留白保持透明。
+            reach = max(abs(a-x)/w, abs(b-y)/h, 1.)
+            end = (a + (x-a)/reach, b + (y-b)/reach)
+            segments.append((Path([(x, y), end]), units))
+            for layer, stroke, width in (("halo", "white", 1.5), ("ink", color, .65)):
+                ax.add_line(Line2D([x, end[0]], [y, end[1]], color=stroke, linewidth=width,
+                                   linestyle=(0, (2.6/width, 2/width)), zorder=top+1,
+                                   gid=f"{prefix}-leader-{layer}", clip_on=True))
+        ax.text(a, b, label, color=color, ha="center", va="center", fontproperties=_FIGURE_FONT,
+                fontsize=size, gid=prefix+"-label", zorder=top+2, clip_on=True,
+                path_effects=[path_effects.withStroke(linewidth=1.8, foreground="white")])
+
+
 def render_2d(
     atoms: Atoms,
     render_context: "RenderContext",
     *,
     fig=None,
     ax=None,
+    measurements=(),
 ) -> plt.Figure:
     """用渲染引擎生成 2D 扁平化图；原子副本、键、氢键与隐藏原子全部来自渲染上下文。"""
     config = render_context.config
@@ -751,4 +869,6 @@ def render_2d(
         symbols = atoms.get_chemical_symbols()
         entries = effective_config.element_legend(symbols[i] for i in proj.source_atom_indices)
         _draw_element_legend(fig, entries, render_context.lattice_axes is not None)
+    if measurements:
+        _draw_measurements(fig.axes[0], atoms, proj, measurements)
     return fig

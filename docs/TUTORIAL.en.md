@@ -36,6 +36,8 @@ Open the `Local URL` printed in the terminal, usually `http://localhost:8501`, i
 
 **Start from a structure file.** Open **File** in the sidebar and load `examples/CONTCAR` under **Upload Structure File**. Check that the page reports 225 atoms and the legend lists H, C, O, Si and Ca. MEIA also reads other ASE-supported formats including POSCAR, CIF and XYZ.
 
+The first structure file opens immediately. To replace an existing structure, compare the filenames and atom counts, check **I confirm replacing the currently imported structure** and click **Import Structure File**. The new structure opens with the default style and an empty selection. If you cancel or the file cannot be read, your current structure, view and selection stay intact.
+
 ![The three file inputs for structures, styles and workspaces beside the 3D preview of CONTCAR](images/tutorial-en/01-file-import-overview.jpg)
 
 **Open the gas–liquid close-up.** Download the raw JSON from the GitHub file page or use the copy in `examples`.
@@ -62,6 +64,22 @@ The 3D view shows shaded spheres with outlines. Each half of a bond takes its co
 
 Turn on **Selection Mode**. Click an atom to toggle it or drag a rectangle to add atoms. The wheel still zooms. Yellow outlines mark the temporary selection. **Confirm Selection** sends it to **Atom Selection** in the sidebar. **Clear Temporary Selection** discards it. The yellow outlines stay out of exported figures.
 
+### Measure distances and angles
+
+Click **Distance** above the 3D view and pick two atoms to measure their center-to-center distance in Å. Choose **Angle** and click H, O, H on a water molecule to see the H–O–H angle in degrees and both O–H lengths. **The second atom is the vertex.** You can also enter atom numbers starting at 1, separated by spaces or commas, and click **Measure by number**.
+
+**Minimum image** is on by default for periodic structures. For angles, each endpoint uses the image nearest to the vertex. Dashed circles mark any substituted images. Uncheck this option to measure the displayed copies you click. Number entry uses the first visible copy of each atom.
+
+Drag to rotate or scroll to zoom without changing the result. Use **Undo** to replace the last point. After a complete measurement, the next click starts a new one. Switching tools or pressing Esc leaves completed measurements and atom selections intact.
+
+Expand **Measurements** to review the numbered distances and angles. Uncheck a row to hide its annotation, remove individual entries or clear all. Hiding an atom makes its records temporarily unavailable. The current browser session keeps these records. Workspace snapshots omit them.
+
+A dashed line connects each reading to the midpoint of its segment or angle arc. Record numbers appear only in the list. Use **Show distance endpoint numbers** and **Show angle atom numbers** independently in the measurement toolbar or, after exiting, under **Measurements**. A label such as `H 4` means the fourth atom in the source file is hydrogen. Measuring both O–H distances and the H–O–H angle in water shows just three atom labels. Annotated exports follow both settings.
+
+Click **Apply Current View** to show visible measurements in the 2D preview. Thin lines and plain text show distances in teal and angles in purple. The values come from the 3D coordinates. You can apply again after toggling atom numbers or hiding, removing or clearing records, even if the camera has stayed still.
+
+Under **Export**, check **Include visible measurement annotations in images** to include the records visible at download time in sidebar and quick downloads. This option starts off and leaves the 2D preview unchanged. The 3D export uses the current view and the 2D export uses the last applied view. To match the annotated preview, apply the view before downloading.
+
 ## 4. Adjust atom sizes, legends and palettes
 
 Open **Atoms**. Click **Apply Atom Settings** after making changes.
@@ -85,7 +103,11 @@ All four panels show the same enlarged region of the [gas–liquid workspace](..
 
 Open **Atom Selection** and enter `261-263` in **Add by Atom Number**. Numbering starts at 1. Separate individual numbers with commas. You can also confirm a selection in 3D or check **Current Selection (Searchable)**. For a large structure, add or remove atoms one page at a time.
 
-**Select by Element** adds matches to the current selection by default. Check **Replace current selection with these elements** to start a new selection. Selecting O includes oxygen in CO₂ and the substrate. Use the three numbers in D to change just one water molecule.
+To select all water molecules, choose `H2O` under **Select by Molecule or Ion** and click **Update Selection Only**. The table shows how many groups and atoms belong to each type and how many atoms are selected. Choose `H3O+` and `NO3-` together to select both ion types. Use the three numbers in D to change just one water molecule.
+
+Element and species choices add to the selection by default. Overlaps count once. Check **Replace current selection with the chosen elements, molecules or ions** to ignore the existing selection and atom number field. Selecting O includes oxygen in CO₂ and the substrate. **Update Selection Only** preserves colors and visibility. Use **Apply Atom Operations** at the bottom of the form to apply edits in the same step.
+
+MEIA uses the distance rules in **Bonds** for pairs marked for periodic unwrapping. It counts each cross-boundary molecule once and ignores hydrogen bonds and repeated cells. For example, HNO₃ has one N bonded to three O atoms and one H bonded to one of those O atoms. Charge labels are inferred from connectivity and cannot establish actual charge. Unrecognized finite groups are labeled by composition only. Single atoms are listed separately. Periodic networks contribute only to the reported network atom count.
 
 **Apply each local change in two steps.** First choose the atoms and the operation, then click **Apply Atom Operations**. Next uncheck completed operations such as **Change Absolute Color Strength**, check **Clear Selection** and click **Apply Atom Operations** again. Clearing keeps the edits and lets you judge the result without the selection itself protecting atoms from fading. Before switching targets, check the number field and clear any operations left over from the previous step.
 
@@ -146,7 +168,9 @@ Reopen the gas–liquid snapshot and click **Solid–liquid** to inspect the wat
 1. Choose a unit cell display mode and enable **Unwrap Cross-Boundary Atoms by Bonding**. If a water molecule still appears split, check that its H–O bonds match and participate in unwrapping.
 2. Enable **Show a/b/c Lattice Directions**. Red, green and blue represent a, b and c. When a positive axis points toward you, its symbol is ⊙. When it points away, its symbol is ⊗.
 3. Enter the start and end along each axis. The range includes the start and excludes the end. `[0, 1)` shows one period. Set a to `[-1, 2)` to show three periods. Only the primary cell has a frame.
-4. Check the estimated number of displayed atoms and click **Apply Unit Cell & Periodicity Settings**. If MEIA reports a conflict, review the listed pairs. Conflicting groups stay in their original positions.
+4. Check the estimated number of displayed atoms and click **Apply Unit Cell & Periodicity Settings**. If MEIA reports a conflict, review the listed pairs.
+
+**If whole water molecules appear outside the cell**, enable **Wrap into Primary Cell (In Cell)**, keep **Unwrap Cross-Boundary Atoms by Bonding** on and click **Apply Unit Cell & Periodicity Settings**. Each water molecule moves with its oxygen. A hydrogen near a boundary can still extend outside. To keep every atom center inside, turn off unwrapping and use `[0, 1)` on all three axes. This can split molecules across cell faces. Wrapping affects only periodic directions. Clear the option and apply again to restore the previous display. The source file stays unchanged.
 
 ## 9. Export 3D and 2D figures
 

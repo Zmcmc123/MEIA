@@ -43,17 +43,25 @@ export function viewportMatches(a, b) {
   return values(a).every((n, i) => Math.abs(n - right[i]) <= 1e-8)
 }
 
+export function projectPoint(p, view, w, h) {
+  const scale = w / view.width
+  const offset = minus(p, view.origin)
+  return {
+    x: w/2 + (dot(offset, view.right) + view.pan[0]) * scale,
+    y: h/2 - (dot(offset, view.up) + view.pan[1]) * scale,
+    depth: dot(offset, view.eye) * scale,
+  }
+}
+
 export function projectAtoms(scene, view, w, h) {
   const scale = w / view.width
   return scene.points.map((p, i) => {
-    const offset = minus(p, view.origin)
-    return {
-      x: w/2 + (dot(offset, view.right) + view.pan[0]) * scale,
-      y: h/2 - (dot(offset, view.up) + view.pan[1]) * scale,
-      // Depth and sphere radius must share units for front-surface picking.
-      depth: dot(offset, view.eye) * scale, radius: scene.radii[i] * scale,
-      atomIndex: scene.source[i], row: i,
-    }
+    const point = projectPoint(p, view, w, h)
+    // Depth and sphere radius must share units for front-surface picking.
+    point.radius = scene.radii[i] * scale
+    point.atomIndex = scene.source[i]
+    point.row = i
+    return point
   })
 }
 

@@ -149,6 +149,34 @@ function hybridBody(options) {
   return content
 }
 
+export function measurementSvg(marks) {
+  if (!marks?.length) return ""
+  const leaders = [], labels = []
+  const groups = marks.map(({id,points,arc,rings,color,tags,leader}) => {
+    const shapes = [points,arc].filter(p => p.length > 1)
+      .map(p => '<path d="M'+path(p)+'"/>')
+    for (const {x,y,r,dashed} of rings) {
+      shapes.push(circle(x,y,r,"none",dashed ? 'stroke-dasharray="5 4"' : ""))
+    }
+    const body = shapes.join("")
+    if (leader) {
+      leaders.push(`<g id="meia-leader-${id}" stroke-dasharray="4 3">` +
+        line(...leader,"white",3.5) + line(...leader,color,1.5) + "</g>")
+    }
+    for (const {x,y,w,label,kind,atomIndex} of tags) {
+      const fill = kind === "atom" ? "#30485e" : color
+      const name = kind === "atom" ? "atom-number-"+(atomIndex+1) : "reading-"+id
+      labels.push(`<g id="meia-${name}"><rect x="${n(x-w)}" y="${n(y-10)}" rx="6" width="${n(2*w)}" height="20" fill="${fill}"/>` +
+        `<text x="${n(x)}" y="${n(y+.5)}" fill="white">${label}</text></g>`)
+    }
+    return `<g id="meia-measurement-${id}"><g stroke="white" stroke-width="4.5">${body}</g>` +
+      `<g stroke="${color}" stroke-width="2">${body}</g></g>`
+  })
+  return '<g id="meia-measurements" fill="none" stroke-linejoin="round" font-family="Arial, sans-serif" ' +
+    'font-size="13" font-weight="bold" text-anchor="middle" dominant-baseline="central">'+
+    groups.join("")+leaders.join("")+labels.join("")+'</g>'
+}
+
 export function svgImage(options) {
   const {scene,projected,width,height,total,camera,axes} = options
   const defs = [], gradient = gradientFactory(defs)
@@ -166,6 +194,7 @@ export function svgImage(options) {
       if (outer.length) content.push(`<path d="M${path(outer)}Z${inner.length ? "M"+path(inner)+"Z" : ""}" fill="#a65e13" fill-rule="evenodd"/>`)
     }
   }
+  content.push(measurementSvg(options.measurementMarks))
   const key = footer(annotationGeometry(width,height,camera,axes,scene.legend),gradient,scene.brightness)
   const inches = 8 / Math.max(width,total)
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${n(width*inches)}in" height="${n(total*inches)}in" viewBox="0 0 ${width} ${total}">`

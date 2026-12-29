@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from itertools import product
 from numbers import Integral
 from types import MappingProxyType
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 from ase import Atoms
@@ -70,6 +70,7 @@ class CellPeriodicSettings:
     b: PeriodicRange = field(default_factory=PeriodicRange)
     c: PeriodicRange = field(default_factory=PeriodicRange)
     show_axes: bool = False
+    wrap_into_cell: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -87,6 +88,12 @@ class CellPeriodicSettings:
                 "跨边界成键组展开开关必须是布尔值",
                 message_key="periodic.unwrap_boolean",
                 message_params={"value": repr(self.unwrap_bonded_groups)},
+            )
+        if not isinstance(self.wrap_into_cell, bool):
+            raise LocalizedError(
+                "移回主晶胞开关必须是布尔值",
+                message_key="periodic.wrap_boolean",
+                message_params={"value": repr(self.wrap_into_cell)},
             )
         if not isinstance(self.show_axes, bool):
             raise LocalizedError(
@@ -285,13 +292,13 @@ def _validate_graph_edges(
 
 def _build_adjacency(
     atom_count: int,
-    edges: tuple[_GraphEdge, ...],
+    edges: Sequence[_GraphEdge | ResolvedBond],
 ) -> tuple[tuple[_AdjacencyEntry, ...], ...]:
     adjacency: list[list[_AdjacencyEntry]] = [[] for _ in range(atom_count)]
-    for edge in edges:
-        adjacency[edge.i].append((edge.edge_id, edge.j, edge.offset))
+    for edge_id, edge in enumerate(edges):
+        adjacency[edge.i].append((edge_id, edge.j, edge.offset))
         adjacency[edge.j].append(
-            (edge.edge_id, edge.i, negate_shift(edge.offset))
+            (edge_id, edge.i, negate_shift(edge.offset))
         )
     return tuple(
         tuple(sorted(entries, key=lambda item: (item[1], item[2], item[0])))
@@ -432,6 +439,23 @@ def _propagate_shifts(
             elif shifts[neighbor] != expected:
                 contradiction = True
     return shifts, contradiction
+
+
+def finite_bonded_groups(
+    atom_count: int, topology_bonds: Sequence[ResolvedBond],
+) -> Iterator[dict[int, tuple[int, ...]]]:
+    """从源拓扑逐组返回有限基团的邻居表，独立于显示像及晶胞副本。
+
+    跨界键可以属于单个分子。只有沿闭合路径回到同一源原子的不同
+    周期像时，连通分量才延伸到无限多个晶胞，不能作为独立分子计数。
+    """
+    adjacency = _build_adjacency(atom_count, topology_bonds)
+    for component in _connected_components(adjacency):
+        if _has_periodic_edge(component, adjacency):
+            _, winding = _propagate_shifts(component[0], adjacency)
+            if winding:
+                continue
+        yield {i: tuple(j for _, j, _ in adjacency[i]) for i in component}
 
 
 def _find_bridges(
@@ -590,9 +614,10 @@ def _periodic_component_shifts(
     edges_by_block: dict[int, list[_GraphEdge]] = {
         block_index: [] for block_index in range(len(blocks))
     }
-    for edge in edges:
-        if edge.i not in atom_to_block or edge.edge_id in bridges:
-            continue
+    # 移回主晶胞后可能有大量跨边界小分子。每个分量只访问自己的边。
+    component_edges = {edge_id for atom in component for edge_id, _, _ in adjacency[atom]}
+    for edge_id in sorted(component_edges - bridges):
+        edge = edges[edge_id]
         block_index = atom_to_block[edge.i]
         # After removing all bridges, every remaining edge must stay inside one
         # block; consequently all winding contradictions live inside blocks.
@@ -641,9 +666,8 @@ def _periodic_component_shifts(
     block_tree: dict[
         int, list[tuple[int, int, int, int, LatticeShift]]
     ] = {block_index: [] for block_index in range(len(blocks))}
-    edge_by_id = {edge.edge_id: edge for edge in edges}
     for edge_id in sorted(bridges):
-        edge = edge_by_id[edge_id]
+        edge = edges[edge_id]
         first_block = atom_to_block[edge.i]
         second_block = atom_to_block[edge.j]
         block_tree[first_block].append(
@@ -713,24 +737,43 @@ def _periodic_component_shifts(
     return shifts, reasons, tuple(diagnostics)
 
 
+def _in_cell_shifts(atoms: Atoms) -> tuple[LatticeShift, ...]:
+    """沿有效周期轴选取分数坐标在 [0, 1) 的像，保留源坐标和原子编号。"""
+    active = atoms.pbc & ~np.asarray(degenerate_pbc_axes(atoms))
+    if not active.any():
+        return (_ZERO_SHIFT,) * len(atoms)
+    scaled = atoms.get_scaled_positions(wrap=False)
+    scaled[:, ~active] = 0
+    # 斜晶胞坐标换算可能把正好落在晶面上的点算到整数略下方。
+    shifts = -np.floor(scaled + 1e-12).astype(np.int64)
+    return tuple(map(tuple, shifts.tolist()))
+
+
 def _base_image_shifts(
     atoms: Atoms,
     edges: tuple[_GraphEdge, ...],
-    adjacency: tuple[tuple[_AdjacencyEntry, ...], ...],
-    unwrap_bonded_groups: bool,
+    settings: CellPeriodicSettings,
 ) -> tuple[
     tuple[LatticeShift, ...],
     tuple[str, ...],
     tuple[PeriodicDisplayDiagnostic, ...],
 ]:
     atom_count = len(atoms)
-    if not unwrap_bonded_groups:
-        return (
-            (_ZERO_SHIFT,) * atom_count,
-            ("unwrapping_disabled",) * atom_count,
-            (),
-        )
+    initial = _in_cell_shifts(atoms) if settings.wrap_into_cell else None
+    if not settings.unwrap_bonded_groups:
+        if initial is not None:
+            return initial, ("wrapped_into_cell",) * atom_count, ()
+        return (_ZERO_SHIFT,) * atom_count, ("unwrapping_disabled",) * atom_count, ()
 
+    if initial is not None:
+        # 在移回后的坐标系中展开分子。只换算拓扑边，原始键偏移仍用于实例匹配。
+        edges = tuple(
+            edge if initial[edge.i] == initial[edge.j] else replace(
+                edge, offset=add_shifts(initial[edge.i], edge.offset, negate_shift(initial[edge.j]))
+            )
+            for edge in edges
+        )
+    adjacency = _build_adjacency(atom_count, edges)
     shifts: dict[int, LatticeShift] = {}
     reasons: dict[int, str] = {}
     diagnostics = []
@@ -756,6 +799,9 @@ def _base_image_shifts(
         reasons.update(component_reasons)
         diagnostics.extend(component_diagnostics)
 
+    if initial is not None:
+        for index, shift in enumerate(initial):
+            shifts[index] = add_shifts(shift, shifts[index])
     return (
         tuple(shifts[index] for index in range(atom_count)),
         tuple(reasons[index] for index in range(atom_count)),
@@ -794,12 +840,10 @@ def build_periodic_display(
         if topology_bonds is None
         else _validate_graph_edges(len(atoms), topology_bonds)
     )
-    adjacency = _build_adjacency(len(atoms), topology_edges)
     base_shifts, base_reasons, diagnostics = _base_image_shifts(
         atoms,
         topology_edges,
-        adjacency,
-        normalized.unwrap_bonded_groups,
+        normalized,
     )
     degenerate_axes = tuple(
         axis

@@ -64,6 +64,23 @@ def test_viewer_empty_after_hiding(figure3d):
     json.dumps(scene, allow_nan=False)
 
 
+def test_measurement_geometry_uses_only_periodic_vectors(figure3d):
+    atoms = Atoms("HO", positions=[[0, 0, 0], [.96, 0, 0]],
+                  cell=[[4, 0, 0], [0, 0, 10], [10, 4, 0]], pbc=[True, False, True])
+    state = initial_state(atoms, load_default_style())
+    scene = _viewer_payload(figure3d(atoms, resolve_render_context(atoms, state)))
+    assert scene["symbols"] == ["H", "O"]
+    cell = scene["measurementCell"]
+    basis = np.array(cell["basis"])
+    assert basis.shape == (2, 3)
+    assert np.allclose(basis @ np.array(cell["dual"]).T, np.eye(2))
+    assert np.allclose(basis[:, 2], 0)
+    assert np.linalg.norm(basis, axis=1).max() < 5
+    atoms.pbc = False
+    scene = _viewer_payload(figure3d(atoms, resolve_render_context(atoms, state)))
+    assert scene["measurementCell"] is None
+
+
 @pytest.mark.parametrize("key,value", [
     ("element_colors_3d", {"Si": "oops"}), ("element_colors_3d", []),
     ("element_colors_3d", {"XYZ": "#313131"}), ("brightness_3d", 1.9),

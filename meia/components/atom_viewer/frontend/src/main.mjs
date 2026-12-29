@@ -8,6 +8,9 @@ import { formatViewerMessage, normalizeViewerLocale, normalizeViewerMessages } f
 import { loadViewerSessionState, reconcileViewerSessionState, saveViewerSessionState } from "./viewer-session-state.mjs"
 import { closeupCamera, frame, pickAtom, projectAtoms, viewportForFrame, viewportMatches } from "./scene.mjs"
 import { annotationLayout, drawAnnotations } from "./annotations.mjs"
+import { measurementTools } from "./measurement-tools.mjs"
+import { drawMeasurementMarks } from "./measurement-marks.mjs"
+import { resolveHistory, sameMeasurementSpecs } from "./measurement.mjs"
 import { createRenderer } from "./webgl.mjs"
 import {downloadFile, encodeRaster, packImages, printCanvas} from "./image-export.mjs"
 import {svgImage} from "./svg-export.mjs"
@@ -46,6 +49,18 @@ let waitingForPython = false, waitingForSelection = false, selectionModeActive =
 let pythonSelectedIndices = [], draftSelectedIndices = []
 let selectionGesture = null, drag = null, scheduled = 0, restoreTimer, moving = false
 let lastRequest = null, pendingCameraId = null
+
+const measurements = measurementTools(text, () => {
+  schedule()
+  setDirtyState()
+}, active => {
+  if (active) {
+    selectionModeActive = false
+    selectionGesture = null
+    hideSelectionBox()
+  }
+  updateSelectionControls()
+})
 
 function browserSessionStorage() {
   try {
@@ -112,6 +127,7 @@ function setDirtyState() {
     appliedCamera,
     waitingForPython,
     !viewportMatches(draftViewport(), scene.viewport),
+    !sameMeasurementSpecs(measurements.specs(), activeArgs.applied_measurements),
   )
   button.disabled = state.disabled
   button.textContent = text(
@@ -143,9 +159,9 @@ function updateSelectionControls() {
   selectionOverlay.classList.toggle("active", selectionModeActive)
   viewerWrap.classList.toggle("selection-active", selectionModeActive)
   selectionOverlay.setAttribute("aria-hidden", String(!selectionModeActive))
-  selectionHint.textContent = selectionModeActive
-    ? text("selection.hint.active")
-    : text("selection.hint.inactive")
+  selectionHint.textContent = measurements.active
+    ? text("measure.exit")
+    : text(selectionModeActive ? "selection.hint.active" : "selection.hint.inactive")
   selectionCount.textContent = text("selection.count", {
     count: draftSelectedIndices.length,
     pending: dirty ? text("selection.pending") : "",
@@ -196,6 +212,7 @@ function nextEventId() {
 
 
 function setToolControlsEnabled(enabled) {
+  measurements.enable(enabled)
   const controls = [
     ...orbitButtons,
     ...axisButtons,
@@ -226,7 +243,7 @@ function resizeCanvas(canvas, width, height, scale) {
   }
 }
 
-function render(exporting = false) {
+function render(exporting = false, snapshot = null) {
   if (!renderer || !scene) return
   const {width, height, total} = layout()
   const scale = Math.min(moving && activeArgs.extreme_3d_interaction ? 1 : 2, window.devicePixelRatio || 1)
@@ -257,6 +274,10 @@ function render(exporting = false) {
   const ctx = target.getContext("2d")
   drawAnnotations(ctx, width, height, draftCamera, axes, scene, projectedAtoms,
                   new Set(exporting ? [] : draftSelectedIndices))
+  if (!exporting || activeArgs.export_measurements) {
+    const marks = measurements.marks(view, projectedAtoms, width, height, exporting, snapshot)
+    drawMeasurementMarks(ctx, marks, width, height)
+  }
   return target
 }
 
@@ -274,11 +295,14 @@ function cameraMotion() {
   schedule()
 }
 
-async function image3d(format) {
+async function image3d(format, snapshot) {
   if (format === "svg") {
     render()
     try {
-      const xml = svgImage({...layout(), view, scene, camera:draftCamera, axes,
+      const size = layout()
+      const marks = activeArgs.export_measurements
+        ? measurements.marks(view,projectedAtoms,size.width,size.height,true,snapshot) : []
+      const xml = svgImage({...size, view, scene, camera:draftCamera, axes, measurementMarks:marks,
         projected:projectedAtoms, selection:new Set(draftSelectedIndices),
         graph, renderer, dpi:activeArgs.export_dpi})
       return new TextEncoder().encode(xml)
@@ -288,18 +312,18 @@ async function image3d(format) {
   }
   let canvas
   try {
-    canvas = render(true)
+    canvas = render(true, snapshot)
   } finally {
     render()
   }
   return encodeRaster(canvas, format, activeArgs.export_dpi)
 }
 
-async function saveImage(args, format, three, two = null) {
+async function saveImage(args, format, three, two = null, snapshot = null) {
   try {
     if (three && (!args.export_3d || !renderer)) throw new Error("WebGL")
     for (const control of downloads) control.disabled = true
-    const data = three ? await image3d(format) : null
+    const data = three ? await image3d(format, snapshot) : null
     downloadFile(packImages(args.export_name, format, data, two))
   } catch (error) {
     status.textContent = text("error.export", {detail:error.message})
@@ -313,7 +337,15 @@ function dispatchDownload(args) {
   const request = args.export_request
   if (!request || request.id === lastRequest) return
   lastRequest = request.id
-  void saveImage(args, request.format, request.three_d, args.export_2d_bytes)
+  if (request.collect_measurements) {
+    // Only a marked 2D export needs a round trip. Picking remains local.
+    Streamlit.setComponentValue({event_type:"measurement_export", event_id:request.id,
+      measurements:measurements.specs()})
+    return
+  }
+  const snapshot = request.measurements
+    ? resolveHistory(request.measurements.map(r => ({...r,shown:true})),args.figure) : null
+  void saveImage(args, request.format, request.three_d, args.export_2d_bytes, snapshot)
 }
 
 function showDraftCamera(camera) {
@@ -331,8 +363,6 @@ function onRender(event) {
   try {
     const args = event.detail.args
     applyViewerMessages(args.locale, args.messages)
-    // A 2D-only download does not need a working WebGL context.
-    if (args.export_request && !args.export_request.three_d) dispatchDownload(args)
     const next = normalizeCamera(args.applied_camera)
     const changed = args.structure_id !== structureId || args.view_revision !== viewRevision
     const selection = normalizeAtomIndices(args.selected_atom_indices ?? [])
@@ -355,6 +385,10 @@ function onRender(event) {
     } else if (waitingForSelection || !atomIndexSetsEqual(selection, pythonSelectedIndices)) {
       draftSelectedIndices = selection
     }
+    measurements.setScene(args.figure, args.structure_id, args.export_measurements)
+    // A 2D-only download does not need a working WebGL context.
+    if (args.export_request && !args.export_request.three_d) dispatchDownload(args)
+    if (selectionModeActive) measurements.close()
     activeArgs = args
     structureId = args.structure_id
     viewRevision = args.view_revision
@@ -416,7 +450,9 @@ viewerWrap.addEventListener("contextmenu", event => event.preventDefault())
 viewerWrap.addEventListener("pointerdown", event => {
   if (selectionModeActive || shouldBlockViewerGesture(event) || !view) return
   hover.hidden = true
-  drag = {id:event.pointerId, x:event.clientX, y:event.clientY, pan:event.shiftKey || event.button === 1}
+  const pan = event.shiftKey || event.button === 1
+  drag = {id:event.pointerId, x:event.clientX, y:event.clientY, pan,
+          measuring:measurements.active && !pan && event.button === 0}
   viewerWrap.setPointerCapture(event.pointerId)
 })
 
@@ -440,6 +476,8 @@ viewerWrap.addEventListener("pointermove", event => {
     return
   }
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y
+  if (drag.measuring && Math.hypot(dx,dy) < DRAG_THRESHOLD) return
+  drag.measuring = false
   drag.x = event.clientX
   drag.y = event.clientY
   if (drag.pan) {
@@ -455,6 +493,14 @@ viewerWrap.addEventListener("pointermove", event => {
 })
 
 viewerWrap.addEventListener("pointerleave", () => { hover.hidden = true })
+viewerWrap.addEventListener("pointerup", event => {
+  if (drag?.id !== event.pointerId || !drag.measuring || !measurements.active) return
+  if (Math.hypot(event.clientX-drag.x, event.clientY-drag.y) >= DRAG_THRESHOLD) return
+  const {x,y} = pointerPosition(event)
+  if (y > layout().height) return
+  const hit = pickAtom(projectedAtoms, x, y)
+  if (hit) measurements.pick(hit.row)
+})
 viewerWrap.addEventListener("lostpointercapture", event => {
   if (drag?.id !== event.pointerId) return
   drag = null
@@ -498,6 +544,7 @@ selectionModeButton.addEventListener("click", () => {
     return
   }
   selectionModeActive = !selectionModeActive
+  if (selectionModeActive) measurements.close()
   hideSelectionBox()
   selectionGesture = null
   updateSelectionControls()
@@ -643,6 +690,7 @@ button.addEventListener("click", () => {
     draftCamera,
     viewRevision,
     draftViewport(),
+    measurements.specs(),
   ))
 })
 

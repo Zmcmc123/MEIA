@@ -171,6 +171,88 @@ body {
   background: #fff8df;
 }
 
+.measure-switch, #measure-form, #measure-readout {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.measure-switch button {
+  padding: .3rem .6rem;
+}
+
+.measure-switch button[aria-pressed="true"] {
+  border-color: #08786f;
+  background: #08786f;
+  color: white;
+}
+
+#measure-panel {
+  color-scheme: light;
+  padding: .5rem .65rem;
+  background: #f2fbfa;
+  border: 1px solid #abd9d4;
+  border-radius: .55rem;
+  color: #193f41;
+  font-size: .9rem;
+}
+
+#measure-numbers {
+  font: inherit;
+  width: 9rem;
+  padding: .32rem .45rem;
+  border: 1px solid #9bb6b7;
+  border-radius: .4rem;
+  background: white;
+  color: #183c42;
+}
+
+#measure-periodic, #measure-number-options label {
+  cursor: pointer;
+  accent-color: #08786f;
+  white-space: nowrap;
+}
+
+#measure-undo { margin-left: auto; }
+#measure-number-options { display: flex; flex-wrap: wrap; gap: .45rem; }
+#measure-history #measure-number-options { margin-top: .5rem; }
+#measure-periodic input, #measure-number-options input { vertical-align: middle; }
+#measure-readout {
+  min-height: 1.6rem;
+  margin-top: .35rem;
+  gap: .25rem .75rem;
+  font-variant-numeric: tabular-nums;
+}
+#measure-result { color: #006961; font-size: 1rem; }
+#measure-hint { color: #466266; }
+#measure-hint.error { color: #9d321b; }
+#viewer-wrap.measure-active { cursor: crosshair; }
+
+#measure-history {
+  background: #f7f9fc;
+  color: #243748;
+  color-scheme: light;
+  font-size: .88rem;
+  padding: .45rem .65rem;
+  border: 1px solid #d7e0e7;
+  border-radius: .55rem;
+  font-variant-numeric: tabular-nums;
+}
+#measure-history summary { cursor: pointer; }
+#measure-export-note { margin-left: .5rem; color: #536372; }
+#measure-list { max-height: 10rem; overflow-y: auto; margin: .45rem 0; }
+#measure-list > div, #measure-list label {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  flex-wrap: wrap;
+}
+#measure-list > div { border-top: 1px solid #dbe3eb; padding: .25rem 0; }
+#measure-list label { flex: 1; cursor: pointer; }
+#measure-list input { accent-color: #08786f; }
+#measure-list button, #measure-clear-all { font-size: .82rem; min-height: 1.65rem; }
+
 #selection-hint {
   flex: 1 1 15rem;
   color: #5f6470;
