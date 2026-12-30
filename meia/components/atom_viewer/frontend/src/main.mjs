@@ -250,13 +250,18 @@ function resizeCanvas(canvas, width, height, scale) {
 function render(exporting = false, snapshot = null) {
   if (!renderer || !scene) return
   const {width, height, total} = layout()
-  const reduce = (moving && activeArgs.extreme_3d_interaction) || (scene.playback && scene.points.length >= 512)
+  const reduce = (moving && activeArgs.extreme_3d_interaction) ||
+    (scene.playback && (renderer.software || scene.points.length >= 5000))
   const scale = Math.min(reduce ? 1 : 2, window.devicePixelRatio || 1)
+  // Resolve thin bonds and atom contours at up to 2x on hardware. Keep
+  // overlay labels at screen density and cap the offscreen pixel budget.
+  const sceneScale = scene.playback && !reduce
+    ? Math.max(1, Math.min(2, Math.sqrt(2500000 / (width * height)))) : scale
   if (viewerWrap.style.height !== total + "px") {
     viewerWrap.style.height = total + "px"
     graph.style.height = height + "px"
   }
-  resizeCanvas(graph, width, height, scale)
+  resizeCanvas(graph, width, height, sceneScale)
   view = frame(bounds, draftCamera, crop, width, height)
   projectedAtoms = projectAtoms(scene, view, width, height)
   // A planar molecule has no distant layer. Do not fade the entire molecule.
@@ -381,7 +386,7 @@ function presentFrame(item) {
   if (!renderer) return
   renderer.setAtoms(scene, draftSelectedIndices)
   renderer.setSurface(null)
-  schedule()
+  render()
 }
 
 const player = trajectoryPlayer(event => Streamlit.setComponentValue(event), presentFrame, lockExports)
@@ -390,9 +395,10 @@ function onRender(event) {
   if (event.detail.args.md_chunk) return player.receive(event.detail.args)
   try {
     const args = event.detail.args
+    if (player.obsolete(args.trajectory)) return
     applyViewerMessages(args.locale, args.messages)
     if (args.trajectory) args.figure.replicas = args.trajectory.replicas
-    player.mount(args.structure_id,args.trajectory)
+    player.mount(args.structure_id,args.trajectory,args.figure.source,args.coordinates,args.figure.radii)
     lockExports(player.busy)
     const next = normalizeCamera(args.applied_camera)
     const changed = args.structure_id !== structureId || viewKey(args.view_revision) !== viewKey(viewRevision)
@@ -433,6 +439,12 @@ function onRender(event) {
     scene = args.figure
     bounds = referenceBounds
     if (!renderer) renderer = createRenderer(graph, text("error.webgl"))
+    if (args.trajectory) {
+      const t = args.trajectory.messages
+      const device = document.getElementById("md-gpu")
+      device.textContent = renderer.software ? t.software + " · " + renderer.device : renderer.device || t.unknown
+      device.parentElement.title = t.gpuHint
+    }
     renderer.setAtoms(scene, draftSelectedIndices)
     renderer.setSurface(scene.surface)
     for (const control of downloads) control.hidden = !args.export_3d

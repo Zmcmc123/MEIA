@@ -383,3 +383,5 @@ body {
 #md button:disabled { opacity:.55; cursor:wait; }
 .md-options { margin-top:.6rem; padding-top:.55rem; border-top:1px solid #e0e7ef; }
 #md [hidden] { display:none; }
+
+#md-device { margin-top:.45rem; font-size:.75rem; color:#566879; overflow-wrap:anywhere; }

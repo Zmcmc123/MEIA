@@ -143,6 +143,48 @@ def valid_cell(cell):
     return array
 
 
+def manual_cell(text):
+    values = text.replace(",", " ").split()
+    if len(values) == 3:
+        lengths = np.asarray(values, float)
+        if not (lengths > 0).all():
+            raise ValueError("Expected three positive lengths (Å)")
+        return valid_cell(np.diag(lengths))
+    return valid_cell(values)
+
+
+def cp2k_input_cell(data):
+    """Read one explicit fixed cell. Never evaluate CP2K inputs or follow includes."""
+    from ase.units import Bohr
+
+    lines = [re.split(r"[!#]", line)[0].strip().upper() for line in data.decode("utf-8-sig").splitlines()]
+    if lines.count("&CELL") != 1:
+        raise ValueError("Expected one explicit &CELL block")
+    vectors = {}
+    for line in lines[lines.index("&CELL") + 1:]:
+        if not line or line.split()[0] == "PERIODIC":
+            continue
+        if line in ("&END", "&END CELL"):
+            break
+        key, *fields = line.split()
+        if key == "MULTIPLE_UNIT_CELL" and fields == ["1"] * 3:
+            continue
+        if key not in ("A", "B", "C", "ABC") or key in vectors:
+            raise ValueError("Expected A, B, C or orthogonal ABC in &CELL")
+        units = fields.pop(0) if fields and fields[0].startswith("[") else "[ANGSTROM]"
+        if units not in ("[ANGSTROM]", "[BOHR]") or len(fields) != 3:
+            raise ValueError("Expected three components in Å or bohr")
+        vectors[key] = np.array([float(x.replace("D", "E")) for x in fields]) * (
+            Bohr if units == "[BOHR]" else 1.)
+    else:
+        raise ValueError("Missing &END CELL")
+    if set(vectors) == {"ABC"} and (vectors["ABC"] > 0).all():
+        return valid_cell(np.diag(vectors["ABC"]))
+    if set(vectors) == {"A", "B", "C"}:
+        return valid_cell([vectors[key] for key in "ABC"])
+    raise ValueError("Incomplete or ambiguous &CELL")
+
+
 def read_cells(data, frames):
     """Match CP2K .cell by step, independent of print stride."""
     cells = {}

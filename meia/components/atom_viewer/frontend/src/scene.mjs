@@ -105,8 +105,10 @@ export function instanceBuffers(scene, selection) {
     rods.push(...a, ...u, ...v, ...axis, ...color, strength, 0, ...zero, ...zero)
   }
   for (const [i, j, mid] of scene.bonds) {
-    connect(i, j)
-    connect(j, i)
+    if (!scene.playback) {
+      connect(i, j)
+      connect(j, i)
+    }
     // Extend into the spheres to avoid cracks at oblique viewing angles.
     bond(scene.points[i], mid, scene.bondRadius, colors[i], strengths[i])
     bond(mid, scene.points[j], scene.bondRadius, colors[j], strengths[j])

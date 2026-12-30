@@ -191,3 +191,81 @@ def test_demo_frame_snapshot_is_self_contained_and_has_no_trajectory_state():
         assert restored.trajectory is None and restored.structure_id == active.structure_id
         assert restored.source_name == active.frame_name
     assert restored.atoms.get_distance(0, 3) == pytest.approx(3.35)
+
+
+def test_fixed_cell_shortcut_and_cp2k_input():
+    from meia.trajectory.readers import manual_cell, cp2k_input_cell
+    from ase.units import Bohr
+    np.testing.assert_allclose(manual_cell("10, 11 12"), np.diag([10, 11, 12]))
+    np.testing.assert_allclose(manual_cell("10 0 0\n2 11 0\n0 0 12")[1], [2, 11, 0])
+    inp = b"&CELL\n A 10 0 0\n B 2 11 0 ! skew\n C 0 0 12\n PERIODIC XY\n &END CELL"
+    np.testing.assert_allclose(cp2k_input_cell(inp)[1], [2, 11, 0])
+    np.testing.assert_allclose(cp2k_input_cell(b"&cell\n ABC [bohr] 10 11 12\n&end"), np.diag([10,11,12])*Bohr)
+    for bad in (inp+b"\n"+inp, inp.replace(b"A 10", b"A [nm] 10"),
+                b"&CELL\n ABC 1 2 3\n ALPHA_BETA_GAMMA 90 90 120\n &END CELL"):
+        with pytest.raises(ValueError):
+            cp2k_input_cell(bad)
+    with pytest.raises(ValueError):
+        manual_cell("1 -2 3")
+
+
+def test_scrub_buffer_only_contains_source_atoms_once_and_tracks_cell():
+    from meia.trajectory.playback import coordinate_window
+    active = workspace(Trajectory("pos.xyz", xyz(1, 10.5) + xyz(2, 11.25)))
+    active = active.at_frame(0, CellOptions(cells={1: np.eye(3)*10, 2: np.eye(3)*11}, pbc=(True,)*3))
+    from dataclasses import replace
+    state = initial_state(active.atoms, load_default_style())
+    settings = replace(state.style.cell_periodic, wrap_into_cell=True, unwrap_bonded_groups=False)
+    state = replace(state, style=replace(state.style, cell_periodic=settings))
+    meta, data = coordinate_window(active, [0, 1], 0., state=state)
+    values = np.frombuffer(data, dtype="<f4", count=24).reshape(2, 2, 2, 3)
+    assert values[:, 0, 1, 0].tolist() == [.5, .25]
+    assert values[:, 1, 1, 0].tolist() == [-1, -1]
+    assert len(meta["cells"]) == 2 and len(meta["cells"][1]["lines"]) == 12
+    assert meta["records"][1]["step"] == 2
+    with pytest.raises(ValueError):
+        coordinate_window(active, [-1], 0., state=state)
+
+
+@pytest.mark.parametrize("wrap,group", [(True, True), (True, False), (False, True), (False, False)])
+def test_motion_matches_static_periodic_positions_and_bonds(wrap, group):
+    from dataclasses import replace
+    from meia.trajectory.playback import coordinate_window
+    data = b"".join(f"3\n i = {i}\nO 10.2 1 1\nH {x} 1 1\nH 10.2 1.96 1\n".encode()
+                    for i, x in enumerate([9.24, 1.16, 6.1]))
+    active = workspace(Trajectory("pos.xyz", data)).at_frame(
+        0, CellOptions(fixed=tuple((np.eye(3)*10).ravel()), pbc=(True,)*3))
+    state = initial_state(active.atoms, load_default_style())
+    settings = replace(state.style.cell_periodic, wrap_into_cell=wrap, unwrap_bonded_groups=group)
+    state = replace(state, style=replace(state.style, cell_periodic=settings))
+    meta, data = coordinate_window(active, [0, 1, 2], 0, state=state)
+    stride = 18 if meta["shifts"] else 9
+    edges = np.frombuffer(data, "<i4", offset=stride*3*4).reshape(-1, 2)
+    for index, record in enumerate(meta["records"]):
+        atoms = active.at_frame(index).atoms
+        ctx = resolve_render_context(atoms, state)
+        xyz = np.frombuffer(data, "<f4", count=9, offset=index*stride*4).reshape(-1, 3)
+        expected = create_3d_figure(atoms, ctx, webgl_only=True, figure_messages=I18n("en").bundle("figure3d"))
+        np.testing.assert_allclose(xyz, expected["points"], atol=1e-6)
+        assert sorted(map(tuple, edges[:record["pairs"]])) == sorted((i,j) for i,j,_ in expected["bonds"])
+        edges = edges[record["pairs"]:]
+    assert not len(edges)
+
+
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_motion_tracks_boundary_chains_and_visible_replicas(repeat):
+    from dataclasses import replace
+    from meia.periodic_display import PeriodicRange
+    from meia.trajectory.motion import MotionGeometry
+    atoms = Atoms("C4", positions=[[8.0, 0, 0], [9.4, 0, 0], [.8, 0, 0], [2.2, 0, 0]],
+                  cell=[10, 12, 14], pbc=[True, False, False])
+    state = initial_state(atoms, load_default_style())
+    settings = replace(state.style.cell_periodic, a=PeriodicRange(0, repeat),
+                       wrap_into_cell=True, unwrap_bonded_groups=True)
+    state = replace(state, style=replace(state.style, cell_periodic=settings))
+    shifts, edges = MotionGeometry(atoms, state).resolve(atoms)
+    ctx = resolve_render_context(atoms, state)
+    np.testing.assert_array_equal(shifts, ctx.periodic_display.base_image_shifts)
+    assert shifts[:, 0].tolist() == [0, 0, 1, 1]
+    scene = create_3d_figure(atoms, ctx, webgl_only=True, figure_messages=I18n("en").bundle("figure3d"))
+    assert sorted(map(tuple, edges)) == sorted((i, j) for i, j, _ in scene["bonds"])

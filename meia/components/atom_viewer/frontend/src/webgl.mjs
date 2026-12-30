@@ -2,7 +2,7 @@
 import {instanceBuffers, surfaceBuffers} from "./scene.mjs"
 
 export function createRenderer(graph, unavailable) {
-  const gl = graph.getContext("webgl2", {alpha: true, antialias: true})
+  const gl = graph.getContext("webgl2", {alpha: true, antialias: true, powerPreference:"high-performance"})
   if (!gl) throw new Error(unavailable)
   const common = `
   uniform mat3 camera;
@@ -36,8 +36,7 @@ export function createRenderer(graph, unavailable) {
       p, u
     }
   }
-  const molecule = program(
-      common + `
+  const moleculeVertex = common + `
   layout(location=0) in vec3 point;
   layout(location=1) in vec3 normal;
   layout(location=2) in vec3 center;
@@ -55,20 +54,33 @@ export function createRenderer(graph, unavailable) {
   out float depth;
   out vec2 material;
   void main(){
+    #ifdef SPHERE
+    // Orthographic projection: a camera-facing quad bounds the entire sphere.
+    gl_Position=project(center);
+    gl_Position.xy+=point.xy*col0.x*scale;
+    n=vec3(point.xy,col0.x);
+    occlusion=0.;
+    depth=(camera*(center-origin)).z;
+    #else
     mat3 basis=mat3(col0,col1,col2);
     vec3 xyz=center+basis*point;
+    #ifndef FLAT_BOND
     vec3 normalWorld=normalize(basis*normal);
     // Occlude the regions facing bonded neighbours, independently of the eye.
     occlusion=max(dot(normalWorld,neighborA),dot(normalWorld,neighborB));
     xyz+=outline*normalWorld;
-    gl_Position=project(xyz);
     n=camera*normalWorld;
-    base=color;
+    #endif
+    gl_Position=project(xyz);
     depth=(camera*(mix(xyz,center,traits.y)-origin)).z;
+    #endif
+    base=color;
     material=traits;
   }
-  `,
-      `
+  `
+  const moleculeFragment = `
+  uniform float pixelRatio;
+  uniform float clipRange;
   in vec3 n;
   in vec3 base;
   in float depth;
@@ -81,6 +93,17 @@ export function createRenderer(graph, unavailable) {
   uniform float brightness;
   out vec4 pixel;
   void main(){
+    #ifdef SPHERE
+    float z2=1.-dot(n.xy,n.xy);
+    float edge=max(.001,fwidth(z2)*pixelRatio);
+    if(z2<0.) discard;
+    gl_FragDepth=gl_FragCoord.z-sqrt(z2)*n.z/(2.*clipRange);
+    // A thin ink edge keeps white atoms legible without a lighting pass.
+    vec3 ink=mix(vec3(.09,.10,.13),base*.3,.38);
+    vec3 rgb=mix(ink,base*brightness,smoothstep(.0,1.1*edge,z2));
+    #elif defined(FLAT_BOND)
+    vec3 rgb=base*.79*brightness;
+    #else
     vec3 N=normalize(n);
     vec3 L=normalize(vec3(-.42,.69,.68));
     float light=dot(N,L);
@@ -95,11 +118,14 @@ export function createRenderer(graph, unavailable) {
     vec3 rgb=base*shade*(.81+.19*rim)*(1.-.35*contact);
     rgb=brightness*(rgb+vec3(.025,.026,.041)+vec3(.042*bright))+vec3(gloss);
     if(outline>0.)rgb=mix(vec3(.085,.078,.105),base*.29,.34);
+    #endif
     float fog=fade*(1.-smoothstep(fadeRange.x,fadeRange.y,depth/depthRange));
     if(material.x>=0.) fog=1.-material.x;
     rgb=mix(rgb,vec3(1),fog);
     pixel=vec4(rgb,1.);
-  }`)
+  }`
+  const molecule = program(moleculeVertex,moleculeFragment)
+  let ballShader, flatBond, quad
   const interfaceProgram = program(
       common + `
   layout(location=0) in vec3 point;
@@ -148,10 +174,13 @@ export function createRenderer(graph, unavailable) {
     gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 4 * stride, 4 * offset)
     gl.vertexAttribDivisor(slot, divisor)
   }
-  function createPrimitive(sphere, large = false) {
+  function createPrimitive(sphere, large = false, billboard = false) {
     const vertices = [], indices = [], m = sphere ? (large ? 14 : 32) : (large ? 10 : 22),
           n = sphere ? (large ? 9 : 20) : 1
-    for (let i = 0; i <= n; i++) {
+    if (billboard) {
+      for (const y of [-1,1]) for (const x of [-1,1]) vertices.push(x,y,0, 0,0,1)
+      indices.push(0,1,2, 2,1,3)
+    } else for (let i = 0; i <= n; i++) {
       const angle = Math.PI * (i / n - .5)
       for (let j = 0; j < m; j++) {
         const u = 2 * Math.PI * j / m, x = Math.cos(u), y = Math.sin(u)
@@ -191,6 +220,16 @@ export function createRenderer(graph, unavailable) {
     const large = scene.points.length > 10000 || (scene.playback && scene.points.length >= 512)
     if (large && !coarse) coarse = [createPrimitive(false, true), createPrimitive(true, true)];
     [rods, spheres] = large ? coarse : detail
+    if (scene.playback) {
+      if (!quad) {
+        const prefix = "#define SPHERE\n"
+        ballShader = program(prefix+moleculeVertex, prefix+moleculeFragment)
+        const flat = "#define FLAT_BOND\n"
+        flatBond = program(flat+moleculeVertex, flat+moleculeFragment)
+        quad = createPrimitive(true, false, true)
+      }
+      spheres = quad
+    }
     const buffers = instanceBuffers(scene, new Set(selected))
     upload(spheres, buffers.balls)
     upload(rods, buffers.rods)
@@ -273,7 +312,7 @@ export function createRenderer(graph, unavailable) {
       gl.uniform2f(u.scale, 2 / camera.width, 2 / camera.height)
       gl.uniform2fv(u.pan, camera.pan)
       gl.uniform1f(u.fade, camera.fade)
-      gl.uniform2fv(u.fadeRange, shader === molecule ? scene.atomRange : scene.surfaceRange)
+      gl.uniform2fv(u.fadeRange, shader === interfaceProgram ? scene.surfaceRange : scene.atomRange)
       gl.uniform1f(u.depthRange, camera.depthRange)
       gl.uniform1f(u.clipRange, camera.clip)
     }
@@ -283,14 +322,21 @@ export function createRenderer(graph, unavailable) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS)
-    bind(molecule)
-    gl.uniform1f(molecule.u.brightness, scene.brightness)
+    const solid = scene.playback ? flatBond : molecule
+    bind(solid)
+    gl.uniform1f(solid.u.brightness, scene.brightness)
     gl.enable(gl.CULL_FACE)
     // Expanded back faces leave a fine ink contour around the lit geometry.
     function drawGeometry(geometry, contour) {
+      if (!geometry.length) return
+      if (geometry === quad) {
+        bind(ballShader)
+        gl.uniform1f(ballShader.u.brightness, scene.brightness)
+        gl.uniform1f(ballShader.u.pixelRatio, graph.width/cssWidth)
+      }
       gl.cullFace(contour ? gl.FRONT : gl.BACK)
       const thickness = (geometry === rods ? .64 : .94) * Math.min(1, 22 / (camera.fullHeight ?? camera.height))
-      gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
+      if (!scene.playback) gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
       gl.bindVertexArray(geometry.vao)
       const count = geometry === rods && (contour || interacting) ? ordinary : geometry.length
       gl.drawElementsInstanced(gl.TRIANGLES, geometry.count, gl.UNSIGNED_SHORT, 0, count)
@@ -307,7 +353,7 @@ export function createRenderer(graph, unavailable) {
       }
     } else {
       for (const contour of [true, false]) {
-        if (interacting && contour) continue
+        if ((interacting || scene.playback) && contour) continue
         drawGeometry(rods, contour)
         drawGeometry(spheres, contour)
       }
@@ -328,7 +374,10 @@ export function createRenderer(graph, unavailable) {
     }
     gl.bindVertexArray(null)
   }
+  const debug = gl.getExtension("WEBGL_debug_renderer_info")
+  const device = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : ""
+  const software = /swiftshader|llvmpipe|softpipe|software rasterizer|basic render driver/i.test(device)
   return {
-    draw, setAtoms, setSurface
+    device, software, draw, setAtoms, setSurface
   }
 }

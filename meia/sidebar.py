@@ -398,6 +398,7 @@ def render_cell_periodic_form(
     i18n: I18n | None = None,
     *,
     initial: CellPeriodicSettings | None = None,
+    live_motion: bool = False,
 ) -> CellPeriodicSettings | None:
     """缓冲晶胞图层、成键组展开和周期范围，提交时原子化应用。"""
     if not isinstance(current, CellPeriodicSettings):
@@ -406,13 +407,7 @@ def render_cell_periodic_form(
         raise TypeError("cell periodic settings must be bound to ASE Atoms")
     i18n = _resolved_i18n(i18n)
     initial = initial or current
-    with _Form("meia_cell_periodic_form", "periodic.apply", i18n,
-               error_key="periodic.apply_failed") as form:
-        layers = [2, 1, 0]
-        show_unit_cell = _choice(
-            i18n.text("periodic.cell_display"), layers, "meia_cell_periodic_show_unit_cell",
-            lambda value: i18n.text(CELL_LABEL_KEYS[value]), index=layers.index(initial.show_unit_cell),
-        )
+    def image_options():
         unwrap_bonded_groups = _checkbox(
             i18n.text("periodic.unwrap_bonded"), "meia_cell_periodic_unwrap_bonded_groups",
             initial.unwrap_bonded_groups,
@@ -422,6 +417,21 @@ def render_cell_periodic_form(
             initial.wrap_into_cell,
         )
         st.caption(i18n.text("periodic.wrap_help"))
+        return wrap_into_cell, unwrap_bonded_groups
+
+    if live_motion:
+        wrap_into_cell, unwrap_bonded_groups = image_options()
+        st.caption(i18n.text("md.live_images" if atoms.pbc.any() else "md.need_pbc"))
+
+    with _Form("meia_cell_periodic_form", "periodic.apply", i18n,
+               error_key="periodic.apply_failed") as form:
+        layers = [2, 1, 0]
+        show_unit_cell = _choice(
+            i18n.text("periodic.cell_display"), layers, "meia_cell_periodic_show_unit_cell",
+            lambda value: i18n.text(CELL_LABEL_KEYS[value]), index=layers.index(initial.show_unit_cell),
+        )
+        if not live_motion:
+            wrap_into_cell, unwrap_bonded_groups = image_options()
         show_axes = _checkbox(i18n.text("periodic.show_axes"), "meia_cell_periodic_show_axes", initial.show_axes)
         st.caption(i18n.text("periodic.axes_key"))
         ranges: dict[str, tuple[int, int]] = {}
@@ -470,7 +480,11 @@ def render_cell_periodic_form(
             raise candidate_error
         return candidate
 
-    return form.result(checked)
+    submitted = form.result(checked)
+    if live_motion and submitted is None and (wrap_into_cell != current.wrap_into_cell
+                                              or unwrap_bonded_groups != current.unwrap_bonded_groups):
+        return replace(current, wrap_into_cell=wrap_into_cell, unwrap_bonded_groups=unwrap_bonded_groups)
+    return submitted
 
 
 def render_export_form(

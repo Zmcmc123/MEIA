@@ -15,6 +15,7 @@ function restore(structureId, history, atomNumbers, angleNumbers) {
       typeof r.mic === "boolean" && typeof r.shown === "boolean" &&
       Array.isArray(r.keys) && [2,3].includes(r.keys.length) &&
       r.keys.every(k => Array.isArray(k) && k.length === 4 && k.every(Number.isSafeInteger)))
+      .map(r => ({...r, active:r.id === saved.activeId}))
   } catch {
     return []
   }
@@ -96,7 +97,7 @@ export function measurementTools(text, schedule, onModeChange) {
     try {
       const data = records.map(({id,keys,mic,shown}) => ({id,keys,mic,shown}))
       sessionStorage.setItem(storageKey,JSON.stringify({
-        structureId,records:data,open:history.open,atomNumbers:atomNumbers.checked,
+        structureId,activeId,records:data,open:history.open,atomNumbers:atomNumbers.checked,
         angleNumbers:angleNumbers.checked,
       }))
     } catch {
@@ -231,20 +232,25 @@ export function measurementTools(text, schedule, onModeChange) {
         records = restore(id, history, atomNumbers, angleNumbers)
         nextId = records.reduce((n,r) => Math.max(r.id+1,n),1)
       }
-      exportNote.textContent = text(include ? "measure.with_marks" : "measure.without_marks")
       if (!changed) records = followReplicas(records,scene,next)
       if (playback && records.length === 0 && !mode) {
         scene = next
         return
       }
+      if (!playback) exportNote.textContent = text(include ? "measure.with_marks" : "measure.without_marks")
       records = resolveHistory(records,next)
       const tracking = !changed && scene?.replicas && next.replicas &&
         rows.every(i => scene.source[i] === next.source[i] && scene.replicas[i].join() === next.replicas[i]?.join())
       if (changed || !scene || (!tracking && !sameInstances(scene, next, rows))) {
         resetDraft()
         if (changed) {
-          mode = null
-          mic.checked = true
+          const saved = next.replicas && records.find(r => r.active && r.current)
+          mode = saved ? (saved.rows.length === 2 ? "distance" : "angle") : null
+          mic.checked = saved ? saved.mic : true
+          if (saved) {
+            rows = [...saved.rows]
+            activeId = saved.id
+          }
         }
       }
       scene = next

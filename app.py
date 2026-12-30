@@ -64,7 +64,7 @@ from meia.state import (
     reset_visual_modules_from_style,
 )
 from meia.trajectory.controls import cell_controls, extraction_controls, indexed_upload, local_source
-from meia.trajectory.playback import FORWARDED, PLAYING, trajectory_viewer
+from meia.trajectory.playback import FORWARDED, trajectory_viewer
 from meia.viewer import atom_viewer, create_3d_figure
 from meia.view_state import (
     AppliedViewState,
@@ -325,7 +325,6 @@ def _reset_visual_state_for_structure(active, default_style: StylePreset, *, for
         or st.session_state.get(VISUAL_STRUCTURE_ID_KEY) != structure_id
         or "meia_visual_state" not in st.session_state
     ):
-        st.session_state.pop(PLAYING, None)
         state = initial_state(active.atoms if active is not None else Atoms(), default_style)
         store_visual_state(st.session_state, state)
         st.session_state[VISUAL_STRUCTURE_ID_KEY] = structure_id
@@ -498,7 +497,7 @@ def _initialize_applied_view(structure_id: str, visual_state) -> AppliedViewStat
 def _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision: str, i18n: I18n,
                         context) -> None:
     """只接受属于当前组件修订的事件；其余滞留值由校验层静默丢弃。"""
-    if not isinstance(raw_event, dict) or raw_event.get("event_type") in ("measurement_export", "md_chunk", "md_seek", "md_start"):
+    if not isinstance(raw_event, dict) or raw_event.get("event_type") in ("measurement_export", "md_chunk", "md_window", "md_seek"):
         return
     session_state = st.session_state
     identity = {"current_structure_id": active.view_id, "component_revision": component_revision}
@@ -532,7 +531,9 @@ def _apply_viewer_event(raw_event, active, visual_state, applied_view, component
             return
         visual_state = apply_camera_only(visual_state, accepted.camera, accepted.viewport)
         store_applied_view_state(session_state, update_applied_view(applied_view, accepted))
-        session_state[MEASUREMENT_REFRESH_KEY] = bool(records or session_state.get(APPLIED_MEASUREMENTS_KEY))
+        session_state[MEASUREMENT_REFRESH_KEY] = bool(
+            active.trajectory or records or session_state.get(APPLIED_MEASUREMENTS_KEY)
+        )
         session_state[APPLIED_MEASUREMENTS_KEY] = records
         store_visual_state(session_state, visual_state)
         session_state["meia_view_control_token"] = _view_control_token(
@@ -554,6 +555,9 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
     with st.sidebar:
         st.divider()
         st.header(i18n.text("sidebar.parameters"))
+        if active and active.trajectory:
+            st.caption(i18n.text("md.sidebar_frame", frame=active.frame + 1))
+            st.button(i18n.text("md.sidebar_refresh"), key="meia_md_refresh_sidebar")
         with st.expander(i18n.text("sidebar.atoms"), expanded=False):
             submitted = render_atom_cell_form(
                 style.atom_cell, style.size_profiles, atoms, default_style.style.atom_cell.element_colors, i18n
@@ -565,12 +569,16 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
             submitted = render_bond_form(style.bonds, style.size_profiles, atoms, i18n)
             if submitted is not None:
                 visual_state = commit(replace_bonds_and_size_profiles(visual_state, submitted.bonds, submitted.size_profiles))
-        with st.expander(i18n.text("sidebar.periodic"), expanded=False):
+        missing = bool(active and active.trajectory and atoms.cell.rank == 0)
+        title = i18n.text("md.complete_cell" if missing else "sidebar.periodic")
+        with st.expander(title, expanded=missing):
             if active is not None:
                 cell_controls(active, i18n, lambda candidate: _change_frame(candidate, visual_state))
             # 固定表单默认值，避免 Streamlit 更换控件 ID 后丢失连续两次提交中的第二次修改。
             initial = st.session_state.setdefault("meia_cell_periodic_initial", style.cell_periodic)
-            submitted = render_cell_periodic_form(style.cell_periodic, atoms, i18n, initial=initial)
+            submitted = render_cell_periodic_form(
+                style.cell_periodic, atoms, i18n, initial=initial, live_motion=bool(active and active.trajectory)
+            )
             if submitted is not None:
                 visual_state = commit(replace_cell_periodic(visual_state, submitted))
         if active is not None:
@@ -612,7 +620,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                 visual_state = commit(replace_export(visual_state, submitted))
             export_name = st.text_input(i18n.text("export.name"), value=DEFAULT_EXPORT_STEM, key="meia_preset_name")
             request = st.button(i18n.text("export.download_image"), key="meia_download_images",
-                                disabled=active is None or not (include_2d or include_3d) or _playing(active),
+                                disabled=active is None or not (include_2d or include_3d),
                                 use_container_width=True)
             download_container = st.container()
 
@@ -704,10 +712,6 @@ def _prepare_image_request(active, state, context, fmt, send_2d, send_3d, includ
     return (request, data) if data else (None, None)
 
 
-def _playing(active):
-    return bool(active and active.trajectory and st.session_state.get(PLAYING) == active.view_id)
-
-
 def _change_frame(candidate, state):
     """Commit only validated frames. Preserve the visual state and recalculate image shifts."""
     session = st.session_state
@@ -732,7 +736,6 @@ def _change_frame(candidate, state):
     if previous.trajectory and stored and stored.workspace.trajectory is previous.trajectory:
         session[UPLOADED_WORKSPACE_KEY] = replace(stored, workspace=candidate)
     session[VISUAL_STRUCTURE_ID_KEY] = candidate.view_id
-    session.pop(PLAYING, None)
     session.pop(MEASUREMENT_REQUEST_KEY, None)
 
 
@@ -810,8 +813,6 @@ def main() -> None:
             if active is not None:
                 _render_pending_upload(active, default_style, i18n)
                 _offer_upload_restore(active, upload_sha256, i18n)
-        if active and active.trajectory:
-            st.checkbox(i18n.text("md.fast"), key="meia_fast_" + active.view_id, help=i18n.text("md.fast_help"))
         if active and active.trajectory and active.trajectory.kind == "dump":
             st.number_input(i18n.text("md.dt"), min_value=0., value=0., format="%.6f",
                             key="meia_dt_" + active.view_id)
@@ -829,14 +830,31 @@ def main() -> None:
         st.info(i18n.text("file.start_prompt"))
         return
 
-    atoms = active.atoms
     if active.trajectory:
         if active.trajectory.truncated:
             st.warning(i18n.text("md.truncated", count=len(active.trajectory.frames)))
-        if error := st.session_state.pop("meia_md_error", None):
-            st.error(i18n.text("md.error", detail=error))
         st.caption(i18n.text("md.help"))
-    st.success(i18n.text("structure.current", source=active.source_name, count=len(atoms)))
+        if active.atoms.cell.rank == 0:
+            st.info(i18n.text("md.cell_hint"))
+    st.success(i18n.text("structure.current", source=active.source_name, count=len(active.atoms)))
+    if active.trajectory:
+        st.subheader(i18n.text("viewer.title"))
+        st.caption(i18n.text("viewer.interaction_caption"))
+
+    def render_frame(current, mount=None, first=True):
+        _render_frame(current, visual_state, i18n, mount, export_name, download_container,
+                      include_3d, include_2d, request and first)
+
+    if active.trajectory:
+        trajectory_viewer(active, visual_state, i18n,
+                          lambda candidate: _change_frame(candidate, visual_state), render_frame)
+    else:
+        render_frame(active)
+
+
+def _render_frame(active, visual_state, i18n, mount, export_name, download_container,
+                  include_3d, include_2d, request):
+    atoms = active.atoms
     render_context = _resolve_cached_render_context(active, visual_state)
     _render_structure_notices(render_context, visual_state, i18n)
     applied_view = _initialize_applied_view(active.view_id, visual_state)
@@ -850,8 +868,9 @@ def main() -> None:
     )
     complexity = measure_display_complexity(len(atoms), output_context)
     selected_indices = visual_state.atom_selection.selected_atom_indices
-    st.subheader(i18n.text("viewer.title"))
-    st.caption(i18n.text("viewer.interaction_caption"))
+    if not active.trajectory:
+        st.subheader(i18n.text("viewer.title"))
+        st.caption(i18n.text("viewer.interaction_caption"))
     if complexity.large_3d_interaction:
         st.caption(i18n.text(
             "viewer.large_system_notice", source=complexity.source_atom_count, instances=complexity.atom_instance_count
@@ -897,18 +916,16 @@ def main() -> None:
         key="meia_3d_viewer",
     )
     if active.trajectory:
-        raw_event = trajectory_viewer(active, visual_state, output_context, i18n,
-                                      lambda candidate: _change_frame(candidate, visual_state), **viewer_args)
-        if _playing(active):
-            st.info(i18n.text("md.fast_help" if st.session_state.get("meia_fast_" + active.view_id) else "md.playing"))
-            return
+        raw_event = mount(output_context, **viewer_args)
         extraction_controls(active, i18n)
+        download_container = st.expander(i18n.text("md.snapshot", frame=active.frame + 1))
     else:
         raw_event = atom_viewer(**viewer_args)
     raw_event = st.session_state.pop(FORWARDED, raw_event)
     _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision, i18n, output_context)
     render_2d_section(atoms, output_context, active.structure_id, visual_state,
                       complexity, i18n=i18n, include_2d=include_2d, measurements=applied_marks,
+                      manual=active.trajectory is not None,
                       refresh_requested=st.session_state.pop(MEASUREMENT_REFRESH_KEY, False))
     render_export_downloads(download_container, active, visual_state, export_name, i18n)
 

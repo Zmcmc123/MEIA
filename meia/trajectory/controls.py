@@ -12,7 +12,7 @@ from ase.io import write
 
 from ..io import _lammps_reader_options, read_structure
 from ..workspace import ActiveWorkspace
-from .readers import CellOptions, FORMATS, Trajectory, read_cells, valid_cell
+from .readers import CellOptions, FORMATS, Trajectory, cp2k_input_cell, manual_cell, read_cells, valid_cell
 
 
 def local_source(i18n):
@@ -97,8 +97,11 @@ def cell_controls(active, i18n, change_frame):
         st.caption(t("md.series_active"))
     elif opts.fixed is not None:
         st.caption(t("md.fixed_active"))
-    mode = st.selectbox(t("md.cell_source"), modes, format_func=lambda m: t("md." + m),
-                        key=prefix + "_mode")
+    missing = md and active.atoms.cell.rank == 0
+    selector = st.radio if md else st.selectbox
+    mode = selector(t("md.cell_source"), modes, format_func=lambda m: t("md." + m),
+                    index=modes.index("series" if "series" in modes else "manual") if missing else 0,
+                    key=prefix + "_mode")
     file = None
     if mode in ("file", "series"):
         file = st.file_uploader(t("md." + mode), type=["cell"] if mode == "series" else None,
@@ -106,7 +109,8 @@ def cell_controls(active, i18n, change_frame):
     with st.form(prefix + "_form"):
         if mode == "manual":
             default = "\n".join(" ".join(f"{x:.12g}" for x in row) for row in active.atoms.cell)
-            matrix = st.text_area(t("md.matrix"), default, key=prefix + "_manual")
+            matrix = st.text_area(t("md.matrix"), default if lengths.any() else "",
+                                  placeholder="10 12 15", key=prefix + "_manual")
         st.caption(t("md.pbc"))
         pbc = tuple(c.checkbox(axis, value=bool(active.atoms.pbc[i]) if mode == "original" else True,
                                key=prefix + mode + axis)
@@ -119,11 +123,13 @@ def cell_controls(active, i18n, change_frame):
         fixed = cells = None
         if not restore:
             if mode == "manual":
-                fixed = tuple(valid_cell(matrix.replace(",", " ").split()).ravel())
+                fixed = tuple(manual_cell(matrix).ravel())
             if mode in ("file", "series") and not file:
                 raise ValueError(t("md.missing"))
             if mode == "file":
-                fixed = tuple(valid_cell(_read_auxiliary(file, read_structure).cell).ravel())
+                basis = (cp2k_input_cell(file.getvalue()) if file.name.lower().endswith(".inp")
+                         else valid_cell(_read_auxiliary(file, read_structure).cell))
+                fixed = tuple(basis.ravel())
             if mode == "series":
                 cells = read_cells(file.getvalue(), md.frames)
         candidate = active.at_frame(active.frame, CellOptions() if restore else CellOptions(fixed, cells, pbc))

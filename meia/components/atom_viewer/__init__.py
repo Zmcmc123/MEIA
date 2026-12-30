@@ -168,6 +168,7 @@ def render_atom_viewer(
     applied_event_id: str | None = None,
     applied_measurements: Sequence[Mapping[str, Any]] = (),
     trajectory: dict | None = None,
+    coordinates: bytes | None = None,
 ) -> Any:
     """渲染 3D 组件并返回其最新用户确认事件。
 
@@ -184,7 +185,7 @@ def render_atom_viewer(
     figure_payload = figure if trajectory and isinstance(figure, dict) else _viewer_payload(figure)
     return _component(
         figure=figure_payload,
-        **({"trajectory": trajectory} if trajectory else {}),
+        **({"trajectory": trajectory, "coordinates": coordinates} if trajectory else {}),
         export_3d=export_3d,
         export_measurements=export_measurements,
         export_name=export_name,
@@ -211,7 +212,7 @@ def render_atom_viewer(
     )
 
 
-def send_trajectory_chunk(key, token, request, data=None, error=None):
+def send_trajectory_chunk(key, token, request, data=None, error=None, window=None):
     """Keep the keyed iframe mounted while answering a single prefetch request."""
-    return _component(key=key, default=None, md_chunk={"token": token, "request": request, "error": error},
+    return _component(key=key, default=None, md_chunk={"token": token, "request": request, "error": error, "window": window},
                       frames=data)

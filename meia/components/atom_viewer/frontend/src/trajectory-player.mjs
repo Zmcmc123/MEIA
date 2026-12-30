@@ -19,12 +19,61 @@ export function upcoming(index, range, limit) {
   return result
 }
 
+// Retain one copy of each source position, even when the viewport shows replicas.
+// Copy individual slices so evicting a frame can release its backing storage.
+export function storeCoordinates(cache, window, bytes, count, capacity) {
+  const stride = 3*count*(window.shifts ? 2 : 1)
+  const values = new Float32Array(new Uint8Array(bytes).buffer)
+  let offset = stride*window.records.length
+  const pairs = new Int32Array(values.buffer)
+  const expected = window.records.reduce((size, item) => size+2*(item.pairs ?? 0),offset)
+  if (values.length !== expected) throw new Error("Invalid coordinate payload")
+  window.records.forEach((record, row) => {
+    const cell = window.cells[record.cell]
+    cache.delete(record.index)
+    const end = offset + 2*(record.pairs ?? 0)
+    cache.set(record.index, {record, cell, edges:pairs.slice(offset,end),
+      values:values.slice(row*stride,(row+1)*stride)})
+    offset = end
+    while (cache.size > capacity) cache.delete(cache.keys().next().value)
+  })
+}
+
+export function previewFrame({record, cell, values, edges}, sources, replicas, count, radii) {
+  const points = [], imageShifts = []
+  const {axes, lines, measurementCell} = cell
+  const wrap = values.length > 3*count
+  for (let row = 0; row < sources.length; row++) {
+    const i = 3*sources[row], j = 3*count+i
+    const [a,b,c] = replicas[row]
+    const p = [values[i], values[i+1], values[i+2]]
+    if (axes && (a || b || c)) {
+      for (let d=0; d<3; d++) p[d] += a*axes[0][d]+b*axes[1][d]+c*axes[2][d]
+    }
+    points.push(p)
+    imageShifts.push(wrap ? [a+values[j],b+values[j+1],c+values[j+2]] : replicas[row])
+  }
+  // Split each bond halfway between the two exposed sphere surfaces.
+  const bonds = []
+  for (let k=0; k<edges.length; k+=2) {
+    const i=edges[k], j=edges[k+1], a=points[i], b=points[j]
+    const dx=b[0]-a[0], dy=b[1]-a[1], dz=b[2]-a[2]
+    const d=Math.hypot(dx,dy,dz)
+    if (d <= radii[i]+radii[j]+1e-12) continue
+    const f=.5*(1+(radii[i]-radii[j])/d)
+    bonds.push([i,j,[a[0]+f*dx,a[1]+f*dy,a[2]+f*dz]])
+  }
+  return {...record, axes, scene:{points, imageShifts, measurementCell, lines, bonds}}
+}
+
 export function trajectoryPlayer(send, present, setBusy) {
   const el = id => document.getElementById("md-" + id)
   const panel = document.getElementById("md")
   const track = el("track"), frame = el("frame"), time = el("time")
   const play = el("play"), state = el("state")
-  const cache = new Map()
+  const cache = new Map(), coordinates = new Map(), fast = el("fast")
+  const capacity = () => md.windowSize + Math.min(128, md.windowSize)
+  let sources, radii, waitingFor
   let source, md, current, playing = false, syncing = false, pending, serial = 0
   let timer, last, failure, dragging = false, reference, fitKey
   const storageKey = "meia.trajectory.v1"
@@ -34,7 +83,7 @@ export function trajectoryPlayer(send, present, setBusy) {
     if (!md) return
     try {
       sessionStorage.setItem(storageKey, JSON.stringify({
-        source, range:range(), fps:el("fps").value, unit:el("unit").value, reference, fitKey,
+        source, fast:fast.checked, range:range(), fps:el("fps").value, unit:el("unit").value, reference, fitKey,
       }))
     } catch { /* storage is optional */ }
   }
@@ -53,13 +102,15 @@ export function trajectoryPlayer(send, present, setBusy) {
     let saved
     try { saved = JSON.parse(sessionStorage.getItem(storageKey)) } catch { /* private session */ }
     if (saved?.source !== source) saved = null
+    fast.checked = saved?.fast ?? (md.replicas.length >= 250)
     const r = saved?.range
     el("start").value = clamp((r?.start ?? 0)+1,md.total)
     el("end").value = Math.max(Number(el("start").value),clamp((r?.end ?? md.total-1)+1,md.total))
     el("stride").value = clamp(r?.stride,md.total)
     el("loop").checked = r?.loop !== false
     el("reverse").checked = r?.reverse === true
-    el("fps").value = ["1","2","5","10","15","24","30"].includes(saved?.fps) ? saved.fps : "10"
+    const defaultFps = fast.checked ? "30" : "10"
+    el("fps").value = ["1","2","5","10","15","24","30"].includes(saved?.fps) ? saved.fps : defaultFps
     el("unit").value = saved?.unit === "ps" ? "ps" : "fs"
     const vector = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite)
     if (vector(saved?.reference?.origin) && vector(saved?.reference?.span)) {
@@ -90,79 +141,137 @@ export function trajectoryPlayer(send, present, setBusy) {
     if (document.activeElement !== time && current.time != null) {
       time.value = Number((current.time/unit()).toPrecision(12))
     }
-    play.disabled = syncing || md.total < 2
+    fast.disabled = playing || syncing || dragging
+    play.disabled = syncing || dragging || md.total < 2
     play.textContent = playing ? "Ⅱ  " + t.pause : "▶  " + t.play
     play.setAttribute("aria-label", playing ? t.pause : t.play)
   }
 
-  function commit(kind, index, targetTime = null) {
-    if (syncing) return
-    clearTimeout(timer)
+  function preview(index) {
+    const entry = coordinates.get(index)
+    if (!entry) return false
+    current = previewFrame(entry, sources, md.replicas, md.ids.length, radii)
+    present(current)
+    readout()
+    state.textContent = ""
+    return true
+  }
+
+  function request(indices, quick) {
+    pending = ++serial
+    send({event_type:quick ? "md_window" : "md_chunk", token:md.token, event_id:pending, indices})
+  }
+
+  function commit(index, targetTime = null) {
+    cancelAnimationFrame(timer)
     pending = null
-    playing = false
+    playing = dragging = false
     syncing = true
     setBusy(true)
     readout()
     state.textContent = md.messages.sync
-    send({event_type:kind, token:md.token, index, time:targetTime, event_id:++serial})
+    waitingFor = ++serial
+    send({event_type:"md_seek", token:md.token, index, time:targetTime, event_id:waitingFor})
   }
 
   function seek(n) {
-    commit("md_seek", clamp(n,md.total)-1)
+    const index = clamp(n,md.total)-1
+    if (index !== current.index) preview(index)
+    commit(index)
   }
 
   function toggle() {
-    if (playing) return seek(current.index+1)
-    if (md.total > 1) commit("md_start",current.index)
+    if (playing) return commit(current.index)
+    if (md.total < 2 || syncing) return
+    playing = true
+    setBusy(true)
+    readout()
+    last = 0
+    timer = requestAnimationFrame(tick)
   }
 
   function prefetch() {
     if (!playing || pending != null) return
-    const ahead = upcoming(current.index, range(), md.limit*2)
-    const missing = ahead.filter(i => !cache.has(i))
-    if (!missing.length || (cache.has(ahead[0]) && missing.length < Math.ceil(md.limit/2))) return
-    pending = ++serial
-    send({event_type:"md_chunk", token:md.token, event_id:pending, indices:missing.slice(0,md.limit)})
+    const quick = fast.checked
+    const store = quick ? coordinates : cache
+    if (store.size === md.total) return
+    const limit = quick ? Math.min(md.windowSize,64) : md.limit
+    const ahead = upcoming(current.index, range(), limit*2)
+    const missing = ahead.filter(i => !store.has(i))
+    if (!missing.length || (store.has(ahead[0]) && missing.length < Math.ceil(limit/2))) return
+    request(missing.slice(0,limit),quick)
   }
 
-  function tick() {
+  function tick(now) {
     if (!playing) return
+    const interval = 1000/Number(el("fps").value)
+    if (now+1 < last+interval) {
+      timer = requestAnimationFrame(tick)
+      return
+    }
     const next = advance(current.index, range())
-    if (next == null || next === current.index) return seek(current.index+1)
-    if (!cache.has(next)) {
+    if (next == null || next === current.index) return commit(current.index)
+    const quick = fast.checked
+    if (!(quick ? coordinates : cache).has(next)) {
       state.textContent = md.messages.buffer
       prefetch()
       return
     }
-    current = cache.get(next)
-    present(current)
-    last = performance.now()
-    state.textContent = ""
-    readout()
+    if (quick) preview(next)
+    else {
+      current = cache.get(next)
+      present(current)
+      readout()
+      state.textContent = ""
+    }
+    // Keep the target cadence without adding draw time to every interval.
+    last = Math.max(last+interval, now-interval*.5)
     prefetch()
-    timer = setTimeout(tick, 1000/Number(el("fps").value))
+    timer = requestAnimationFrame(tick)
+  }
+
+  function scrub() {
+    if (!dragging) return
+    const index = Number(track.value)-1
+    if (preview(index)) return
+    state.textContent = md.messages.buffer
+    if (pending == null) request([index],true)
   }
 
   function receive({md_chunk: reply, frames}) {
-    if (!playing || md.token !== reply.token || pending !== reply.request) return
+    if (!md || md.token !== reply.token || pending !== reply.request) return
     pending = null
     try {
       if (reply.error) throw new Error(reply.error)
-      for (const item of JSON.parse(strFromU8(unzlibSync(new Uint8Array(frames))))) {
-        cache.set(item.index, item)
-        while (cache.size > md.limit*3) cache.delete(cache.keys().next().value)
+      if (reply.window) {
+        storeCoordinates(coordinates,reply.window,frames,md.ids.length,capacity())
+      } else {
+        for (const item of JSON.parse(strFromU8(unzlibSync(new Uint8Array(frames))))) {
+          cache.set(item.index, item)
+          while (cache.size > md.limit*3) cache.delete(cache.keys().next().value)
+        }
       }
-      clearTimeout(timer)
-      timer = setTimeout(tick, Math.max(0, last + 1000/Number(el("fps").value) - performance.now()))
+      cancelAnimationFrame(timer)
+      if (dragging) timer = requestAnimationFrame(scrub)
+      if (playing) timer = requestAnimationFrame(tick)
     } catch (error) {
       failure = md.messages.error + " · " + error.message
-      seek(current.index+1)
+      commit(current.index)
     }
   }
 
-  function mount(id, options) {
-    clearTimeout(timer)
-    cache.clear()
+  function obsolete(options) {
+    return md && options?.token === md.token && (dragging || (syncing && options.ack !== waitingFor))
+  }
+
+  function mount(id, options, rows, bytes, sizes) {
+    cancelAnimationFrame(timer)
+    if (md?.token !== options?.token) {
+      cache.clear()
+      coordinates.clear()
+    }
+    sources = rows
+    radii = sizes
     pending = null
     syncing = playing = dragging = false
     panel.hidden = !options
@@ -171,6 +280,11 @@ export function trajectoryPlayer(send, present, setBusy) {
       source = null
       return
     }
+    if (md.window) storeCoordinates(coordinates,md.window,bytes,md.ids.length,capacity())
+    fast.parentElement.title = md.messages.fastHelp
+    const axes = ["a","b","c"].filter((_,i) => md.pbc?.[i]).join("")
+    const mode = md.wrap ? (md.unwrap ? "groups" : "wrap") : (md.unwrap ? "whole" : "raw")
+    el("periodic").textContent = axes ? "PBC " + axes + " · " + md.messages[mode] : md.messages.noPbc
     if (source !== id) {
       failure = null
       source = id
@@ -186,12 +300,7 @@ export function trajectoryPlayer(send, present, setBusy) {
     panel.title = md.messages.keys
     state.textContent = failure ?? ""
     failure = null
-    playing = options.playing
     readout()
-    if (playing) {
-      last = 0
-      timer = setTimeout(tick,0)
-    }
   }
 
   const step = n => seek(current.index+1 + n*range().stride)
@@ -202,10 +311,18 @@ export function trajectoryPlayer(send, present, setBusy) {
   el("next").onclick = () => step(1)
   el("first").onclick = first
   el("last").onclick = end
-  track.oninput = () => { dragging = true; frame.value = track.value }
+  track.oninput = () => {
+    if (!dragging) pending = null
+    dragging = true
+    playing = false
+    setBusy(true)
+    frame.value = track.value
+    cancelAnimationFrame(timer)
+    timer = requestAnimationFrame(scrub)
+  }
   track.onchange = () => { dragging = false; seek(track.value) }
   frame.onchange = () => { const value = frame.value; frame.blur(); seek(value) }
-  time.onchange = () => { const value = Number(time.value)*unit(); time.blur(); commit("md_seek",null,value) }
+  time.onchange = () => { const value = Number(time.value)*unit(); time.blur(); commit(null,value) }
   for (const field of [time,frame]) field.onkeydown = event => {
     if (event.key === "Enter") field.blur()
   }
@@ -226,5 +343,5 @@ export function trajectoryPlayer(send, present, setBusy) {
     event.preventDefault()
   })
   panel.addEventListener("change",persist)
-  return {mount, receive, fit, get busy() { return playing || syncing }}
+  return {mount, receive, fit, obsolete, get busy() { return playing || syncing || dragging }}
 }

@@ -101,6 +101,25 @@ def _normalized_selection(atoms, selected_atom_indices) -> tuple[int, ...]:
     return indices
 
 
+def unit_cell_lines(cell):
+    """Shared unit-cell edges for still and moving WebGL scenes."""
+    vertices = np.array([
+        [0, 0, 0],
+        cell[0],
+        cell[1],
+        cell[0] + cell[1],
+        cell[2],
+        cell[0] + cell[2],
+        cell[1] + cell[2],
+        cell[0] + cell[1] + cell[2],
+    ])
+    edges = [
+        (0, 1), (0, 2), (0, 4), (1, 3), (1, 5), (2, 3),
+        (2, 6), (3, 7), (4, 5), (4, 6), (5, 7), (6, 7),
+    ]
+    return [[vertices[i].tolist(), vertices[j].tolist(), "#848990", None] for i, j in edges]
+
+
 def create_3d_figure(
     atoms: Any,
     render_context: RenderContext,
@@ -448,28 +467,13 @@ def create_3d_figure(
 
     cell = atoms.get_cell()
     if config.show_unit_cell > 0 and cell is not None and (cell != 0).any():
-        vertices = np.array([
-            [0, 0, 0],
-            cell[0],
-            cell[1],
-            cell[0] + cell[1],
-            cell[2],
-            cell[0] + cell[2],
-            cell[1] + cell[2],
-            cell[0] + cell[1] + cell[2],
-        ])
-        edges = [
-            (0, 1), (0, 2), (0, 4), (1, 3), (1, 5), (2, 3),
-            (2, 6), (3, 7), (4, 5), (4, 6), (5, 7), (6, 7),
-        ]
-        cell_x, cell_y, cell_z = [], [], []
-        for start, end in edges:
-            webgl["lines"].append([vertices[start].tolist(), vertices[end].tolist(), "#848990", None])
-            cell_x.extend([vertices[start, 0], vertices[end, 0], None])
-            cell_y.extend([vertices[start, 1], vertices[end, 1], None])
-            cell_z.extend([vertices[start, 2], vertices[end, 2], None])
-
+        lines = unit_cell_lines(cell)
+        webgl["lines"].extend(lines)
         if not webgl_only:
+            cell_x, cell_y, cell_z = [], [], []
+            for start, end, _, _ in lines:
+                for axis, values in enumerate((cell_x, cell_y, cell_z)):
+                    values.extend([start[axis], end[axis], None])
             fig.add_trace(go.Scatter3d(
                 x=cell_x,
                 y=cell_y,
