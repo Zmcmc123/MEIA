@@ -736,8 +736,6 @@ def workspace_snapshot_to_json(snapshot: WorkspaceSnapshot) -> str:
     root = _METADATA.dump(snapshot.metadata) | _STYLE.dump(snapshot.state.style)
     if snapshot.state.surface != SurfaceSettings():  # 默认曲面不写出
         root["interface_surface"] = asdict(snapshot.state.surface)
-        if not snapshot.state.surface.animate:
-            del root["interface_surface"]["animate"]
     if snapshot.state.viewport is not None:
         root["viewport"] = asdict(snapshot.state.viewport)
     if snapshot.trajectory is not None:
@@ -803,7 +801,9 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         if "interface_surface" in root:
             raw_surface = root["interface_surface"]
             if isinstance(raw_surface, Mapping):  # 旧快照的可选显示参数补默认值
-                raw_surface = {"svg_detail": surface.svg_detail, "animate": False, **raw_surface}
+                raw_surface = {"svg_detail": surface.svg_detail, **raw_surface}
+                # Early trajectory snapshots had a separate animation switch.
+                _require(type(raw_surface.pop("animate", True)) is bool, "interface_surface.animate", "boolean")
             surface_fields = dict(_object(raw_surface, "interface_surface", set(asdict(surface))))
             surface_fields["indices"] = tuple(_array(surface_fields["indices"], "interface_surface.indices"))
             surface = SurfaceSettings(**surface_fields)

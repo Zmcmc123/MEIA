@@ -170,7 +170,7 @@ def test_simplified_mesh_preserves_holes_at_both_detail_levels():
     np.testing.assert_array_equal(covered(fine), covered(full))
 
 
-def test_trajectory_preview_mesh_is_opt_in_frame_specific_and_saved(monkeypatch):
+def test_trajectory_preview_mesh_follows_surface_by_default_and_is_frame_specific(monkeypatch):
     from io import StringIO
 
     from ase.io import write
@@ -187,11 +187,11 @@ def test_trajectory_preview_mesh_is_opt_in_frame_specific_and_saved(monkeypatch)
     tr = Trajectory("pair.extxyz", stream.getvalue().encode())
     active = ActiveWorkspace(tr.raw(0), tr.name, "upload", tr)
     surface = SurfaceSettings(enabled=True, sigma=1.5, opacity=.65)
-    state = VisualizationState(style=load_default_style().style, surface=surface)
+    animated = VisualizationState(style=load_default_style().style, surface=surface)
+    state = replace(animated, surface=replace(surface, enabled=False))
     meta, plain = coordinate_window(active, [0, 1], 0., state=state)
     assert all("mesh" not in row for row in meta["records"])
-    animated = replace(state, surface=replace(surface, animate=True))
-    assert window_size(active, animated) <= 16
+    assert 24 <= window_size(active, animated) <= 64
     assert window_size(active, animated, smooth=True) == window_size(active, state)
     with monkeypatch.context() as patch:
         patch.setattr("meia.trajectory.playback.build_surface",
@@ -213,11 +213,15 @@ def test_trajectory_preview_mesh_is_opt_in_frame_specific_and_saved(monkeypatch)
         heights.append(vertices[:, 2].mean())
     assert len(payload) == offset*4
     assert heights[1]-heights[0] == pytest.approx(.5, abs=1e-4)
-    # Paused geometry is unchanged by the preview flag.
-    full = build_surface(atoms, surface)
-    np.testing.assert_array_equal(build_surface(atoms, animated.surface).vertices, full.vertices)
     snapshot = build_workspace_snapshot(atoms, tr.name, animated, "test", "0.14.0")
-    assert parse_preset(workspace_snapshot_to_json(snapshot)).state.surface.animate
+    legacy = json.loads(workspace_snapshot_to_json(snapshot))
+    assert "animate" not in legacy["interface_surface"]
+    for old in (True, False):
+        legacy["interface_surface"]["animate"] = old
+        assert parse_preset(json.dumps(legacy)).state.surface == animated.surface
+    legacy["interface_surface"]["animate"] = "false"
+    with pytest.raises(PresetError):
+        parse_preset(json.dumps(legacy))
     no_layer = replace(animated, surface=replace(animated.surface, group="custom", indices=(0,), threshold=.08))
     meta, _ = coordinate_window(active, [0], 0., state=no_layer)
     assert meta["records"][0]["mesh"] == [0, 0]

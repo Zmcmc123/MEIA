@@ -871,7 +871,7 @@ def session_surface(active, settings):
     if not (settings.enabled or settings.mark):
         return None
     # 每个会话仅缓存当前结构和形状参数下已使用的精度。相机、透明度和标记共用网格。
-    geometry = replace(settings, enabled=True, mark=False, opacity=1.0, svg_detail="editable", animate=False)
+    geometry = replace(settings, enabled=True, mark=False, opacity=1.0, svg_detail="editable")
     key = (active.structure_id, geometry)
     cached = st.session_state.get(SURFACE_CACHE_KEY)
     if cached is None or cached[0] != key:
@@ -889,6 +889,8 @@ def render_surface_controls(active, state, i18n):
     with st.expander(t("surface.title")):
         st.caption(t("surface.scope"))
         enabled = st.checkbox(t("surface.show"), current.enabled, key=_PREFIX+"show")
+        if active.trajectory and enabled:
+            st.caption(t("surface.playback"))
         modes = ("density", "fit")
         mode = st.selectbox(t("surface.mode"), modes, index=modes.index(current.mode),
                             format_func=lambda v: t("surface."+v), key=_PREFIX+"mode")
@@ -915,10 +917,6 @@ def render_surface_controls(active, state, i18n):
         number = lambda label, limit, value, key, **kw: _number_input(  # noqa: E731
             t(label), limit, value, key=_PREFIX + key, i18n=i18n, **kw)
         with st.form(_PREFIX+"form"):
-            animate = False
-            if active.trajectory:
-                animate = st.checkbox(t("surface.animate"), current.animate, key=_PREFIX+"animate",
-                                      disabled=not enabled, help=t("surface.animate_help"))
             if group == "custom":
                 text = st.text_input(t("surface.ids"), value=", ".join(str(i+1) for i in current.indices),
                                      key=_PREFIX+"ids")
@@ -943,7 +941,7 @@ def render_surface_controls(active, state, i18n):
         if submitted:
             try:
                 indices = parse_indices(text, len(active.atoms)) if group == "custom" and text.strip() else ()
-                settings = SurfaceSettings(enabled=enabled, animate=enabled and animate, mode=mode, group=group, indices=indices,
+                settings = SurfaceSettings(enabled=enabled, mode=mode, group=group, indices=indices,
                                            sigma=sigma, threshold=threshold, offset=offset,
                                            length=length, opacity=opacity, mark=mark, svg_detail=detail)
                 session_surface(active, settings)

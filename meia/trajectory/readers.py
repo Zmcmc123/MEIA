@@ -232,16 +232,18 @@ def _columns(text):
     columns = lines[8].split()[2:]
     if "id" not in columns:
         raise ValueError("LAMMPS dump requires id for stable tracking")
-    data = np.asarray([line.split() for line in lines[9:]])
-    if data.ndim != 2 or data.shape[1] != len(columns) or len(set(columns)) != len(columns):
+    # Do not materialize velocities and other unused fields as a dense array
+    # of fixed-width Unicode strings. Convert only the selected columns below.
+    rows = [line.split() for line in lines[9:]]
+    if not rows or any(len(row) != len(columns) for row in rows) or len(set(columns)) != len(columns):
         raise ValueError("Invalid ITEM: ATOMS columns")
-    return lines, dict(zip(columns, data.T))
+    return lines, dict(zip(columns, zip(*rows)))
 
 
 def _dump(text, mapping):
     lines, cols = _columns(text)
     cell, origin, pbc = _box(lines)
-    ids = cols["id"].astype(np.int64)
+    ids = np.asarray(cols["id"], dtype=np.int64)
     order = ids.argsort()
     symbols = cols.get("element")
     if symbols is None:
@@ -250,7 +252,7 @@ def _dump(text, mapping):
     for suffix in ("", "s", "u", "su"):
         keys = [axis + suffix for axis in "xyz"]
         if all(k in cols for k in keys):
-            xyz = np.column_stack([cols[k] for k in keys]).astype(float)
+            xyz = np.asarray([cols[k] for k in keys], dtype=float).T
             # MEIA draws a zero-origin cell. Shift absolute coords exactly once.
             xyz = xyz @ cell if "s" in suffix else xyz - origin
             break
@@ -259,7 +261,7 @@ def _dump(text, mapping):
     atoms = Atoms(symbols, positions=xyz, cell=cell, pbc=pbc)
     atoms.info["box_origin"] = origin.tolist()
     if all(axis in cols for axis in ("ix", "iy", "iz")):
-        atoms.new_array("image", np.column_stack([cols[k] for k in ("ix", "iy", "iz")]).astype(int))
+        atoms.new_array("image", np.asarray([cols[k] for k in ("ix", "iy", "iz")], dtype=int).T)
     return atoms[order], ids[order]
 
 
@@ -337,17 +339,21 @@ class Trajectory:
             if "element" not in cols:
                 if "type" not in cols:
                     raise ValueError("Expected element or type")
-                values, counts = np.unique(cols["type"].astype(int), return_counts=True)
+                values, counts = np.unique(np.asarray(cols["type"], dtype=int), return_counts=True)
                 self.types = dict(zip(values.tolist(), counts.tolist()))
         self._cache = OrderedDict()
         self.limit = min(12, max(1, 100_000 // self.frames[0].count))
         self.ids = self.numbers = None
 
-    def for_snapshot(self, elements):
-        """Share the immutable index. Never change the live workspace on a failed restore."""
+    def fork(self):
+        """Share the immutable index, keeping mutable frame caches independent."""
         source = copy(self)
         source.token = uuid4().hex
         source._cache = OrderedDict()
+        return source
+
+    def for_snapshot(self, elements):
+        source = self.fork()
         source.ids = source.numbers = None
         source.set_elements(elements)
         return source

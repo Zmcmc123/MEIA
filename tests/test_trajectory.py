@@ -363,3 +363,26 @@ def test_picker_only_accepts_a_direct_local_session(monkeypatch, tmp_path):
     monkeypatch.setattr(picker, "local_desktop", lambda: False)
     with pytest.raises(PermissionError):
         picker.choose_file("Choose")
+
+
+def test_input_mapping_uses_real_type_ids_and_refuses_conflicting_hints(tmp_path):
+    from meia.trajectory.mapping import local_mappings
+
+    path = tmp_path / "all.lammpstrj"
+    path.write_bytes(dump(10, "81 3 .5 .5 .5\n4 1 .1 .2 .3"))
+    source = Trajectory(path.name, path)
+    script = tmp_path / "input.lammps"
+    script.write_text("# pair_coeff * * O H H\npair_coeff * * H C &\n  O Si Ca # explicit order\n")
+    assert local_mappings(source) == {("H", "O"): "input.lammps"}
+    assert local_mappings(Trajectory(path.name, path.read_bytes())) == {}
+    (tmp_path / "in.run").write_text("dump_modify dump1 element H C O Si Ca\n")
+    assert len(local_mappings(source)) == 1
+    (tmp_path / "in.run").write_text("dump_modify dump1 element H C Ca Si O\n")
+    assert set(local_mappings(source)) == {("H", "O"), ("H", "Ca")}
+    (tmp_path / "in.run").write_text("pair_coeff * * model.tersoff Si C H\n")
+    script.write_text("pair_coeff * * H C NULL\npair_coeff * * ${symbols}\n")
+    assert local_mappings(source) == {("Si", "H"): "in.run"}
+    (tmp_path / "in.run").write_text("pair_coeff * * H O\n")
+    (tmp_path / "in.fake").symlink_to(tmp_path / "other")
+    (tmp_path / "other").write_text("pair_coeff * * H C O\n")
+    assert local_mappings(source) == {}

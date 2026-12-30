@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 from matplotlib.tri import Triangulation
+from scipy import fft
 
 from .bond_rules import distance_neighbors
 from .i18n import LocalizedError
@@ -38,10 +39,9 @@ class SurfaceSettings:
     mark: bool = False
     # Retain the v7 snapshot key for the mesh shared by all views and exports.
     svg_detail: str = "editable"
-    animate: bool = False
 
     def __post_init__(self):
-        if any(type(flag) is not bool for flag in (self.enabled, self.mark, self.animate)):
+        if type(self.enabled) is not bool or type(self.mark) is not bool:
             raise _error("invalid")
         if self.mode not in ("density", "fit") or self.group not in ("water", "outer", "custom"):
             raise _error("invalid")
@@ -119,18 +119,20 @@ def _density(points, lengths, pbc_z, top, sigma, threshold, preview):
     frac = (points - (0, 0, bottom)) / steps
     base = np.floor(frac).astype(int)
     rem = frac - base
-    grid = np.zeros(shape)
+    # Keep the smaller moving grid in single precision through both transforms.
+    grid = np.zeros(shape, dtype=np.float32 if preview else np.float64)
     for corner in np.ndindex(2, 2, 2):
         weight = np.prod(np.where(corner, rem, 1-rem), axis=1)
         np.add.at(grid, tuple(((base + corner) % shape).T), weight)
     freq = [np.fft.fftfreq(n, step) for n, step in zip(shape[:2], steps[:2])]
     freq.append(np.fft.rfftfreq(nz, steps[2]))
-    fourier = np.fft.rfftn(grid)
+    transform = fft if preview else np.fft
+    fourier = transform.rfftn(grid)
     for axis, f in enumerate(freq):
         dims = [1, 1, 1]
         dims[axis] = len(f)
         fourier *= np.exp(-2*np.pi**2*sigma**2*f**2).reshape(dims)
-    density = np.fft.irfftn(fourier, s=tuple(shape), axes=(0, 1, 2)) / np.prod(steps)
+    density = transform.irfftn(fourier, s=tuple(shape), axes=(0, 1, 2)) / np.prod(steps)
     # Include the upper gas boundary, which is the repeated first grid plane.
     density = np.concatenate((density, density[:, :, :1]), axis=2)
     above = density >= threshold

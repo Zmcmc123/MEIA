@@ -12,6 +12,8 @@ from ase.io import write
 
 from ..io import _lammps_reader_options, read_structure
 from ..workspace import ActiveWorkspace
+from . import picker
+from .mapping import local_mappings
 from .readers import CellOptions, FORMATS, Trajectory, cp2k_input_cell, manual_cell, read_cells, valid_cell
 
 
@@ -39,17 +41,35 @@ def _map_elements(source, t):
     st.caption(" · ".join(f"{key} × {count}" for key, count in source.types.items()))
     data = st.file_uploader(t("md.data"), type=["data", "lmp"], key="md_data_" + source.token)
     default = ""
+    types = tuple(source.types)
+    saved = st.session_state.setdefault("meia_md_defaults", {})
     if data:
         try:
             numbers = _read_auxiliary(data, _lammps_reader_options)["Z_of_type"]
             default = " ".join(chemical_symbols[numbers[i]] for i in source.types)
         except (KeyError, IndexError, ValueError):
             st.warning(t("md.no_mapping"))
+    else:
+        suggestions = local_mappings(source) if isinstance(source.source, Path) and picker.local_desktop() else {}
+        if len(suggestions) == 1:
+            elements, name = next(iter(suggestions.items()))
+            default = " ".join(elements)
+            st.caption(t("md.map_input", file=name))
+        elif suggestions:
+            st.warning(t("md.map_conflict"))
+        elif types in saved:
+            default = " ".join(saved[types])
+            st.caption(t("md.map_default"))
     with st.form("md_map_" + source.token):
         label = t("md.elements", types=", ".join(str(i) for i in source.types))
         symbols = st.text_input(label, value=default, placeholder="Ca Si O H C")
+        remember = st.checkbox(t("md.map_remember"), value=types in saved)
         if st.form_submit_button(t("md.map")):
             source.set_elements(symbols.replace(",", " ").split())
+            if remember:
+                saved[types] = tuple(source.mapping.values())
+            else:
+                saved.pop(types, None)
     return bool(source.mapping)
 
 

@@ -676,7 +676,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
     return visual_state, export_name, download_container, include_3d, include_2d, request
 
 
-def _render_structure_notices(render_context, visual_state, i18n: I18n) -> None:
+def _render_structure_notices(render_context, visual_state, i18n: I18n, *, frame=None) -> None:
     """曲面状态、周期整理诊断与“无可见原子”提示。"""
     surface = render_context.surface
     if surface is not None:
@@ -686,6 +686,8 @@ def _render_structure_notices(render_context, visual_state, i18n: I18n) -> None:
             status = i18n.text("surface.fit_status", count=len(surface.indices), residual=f"{surface.max_residual:.2g}")
         if visual_state.surface.enabled:
             status += " · " + i18n.text("surface.mesh_status", faces=len(surface.faces))
+        if frame is not None:
+            status = f'{i18n.text("player.frame")} {frame + 1} · {status}'
         st.caption(status)
         if visual_state.surface.enabled and not len(surface.faces):
             st.warning(i18n.text("surface.no_mesh"))
@@ -889,7 +891,8 @@ def _render_frame(active, visual_state, i18n, mount, export_name, download_conta
                   include_3d, include_2d, request):
     atoms = active.atoms
     render_context = _resolve_cached_render_context(active, visual_state)
-    _render_structure_notices(render_context, visual_state, i18n)
+    _render_structure_notices(render_context, visual_state, i18n,
+                              frame=active.frame if active.trajectory else None)
     applied_view = _initialize_applied_view(active.view_id, visual_state)
     # 组件修订同时覆盖视角与选择草稿代次：任何一次重置都会让浏览器里
     # 滞留的旧相机/选择事件因修订不符而被丢弃。

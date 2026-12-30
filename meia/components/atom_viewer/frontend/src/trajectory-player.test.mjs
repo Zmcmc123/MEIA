@@ -73,7 +73,7 @@ function playerHarness(t) {
       else globalThis[key] = previous
     })
   }
-  return {field, tick:now => draw(now)}
+  return {field, tick:now => draw?.(now)}
 }
 
 test("local playback and scrub draw before committing exactly one frame per pause or release", t => {
@@ -246,4 +246,61 @@ test("surface vertices and faces stay with their own frame, even across gaps", (
   assert.equal(show(0).surface.vertices[0][2],2)
   assert.equal(show(2).bonds.length,1)
   assert.throws(()=>storeCoordinates(cache,meta,data.slice(0,-1).buffer,2,3),/Invalid coordinate/)
+})
+
+test("slow windows pace consecutive frames instead of stalling at every batch", t => {
+  const {field, tick} = playerHarness(t)
+  let now=0, pending, delay
+  const indices=[], times=[]
+  const player = trajectoryPlayer(msg => {
+    assert.equal(msg.event_type,"md_window")
+    assert.ok(!pending && msg.indices.length<=8)
+    pending=msg
+    delay=now+300
+  }, item => { indices.push(item.index); times.push(now) }, () => {}, () => now)
+  const window=rows => ({records:rows.map(index=>({index,cell:0})),cells:[{axes:null,lines:[]}]})
+  const bytes=n=>new Float32Array(3*n).buffer
+  const md={index:0,token:"A",total:1000,ids:[1],replicas:[[0,0,0]],messages:{},windowSize:8}
+  player.mount("id",{...md, window:window([0,1,2,3,4,5,6,7])},[0],bytes(8))
+  field("md-play").onclick()
+  for (now=0;now<6000 && times.length<100;now+=10) {
+    if (pending && now>=delay) {
+      const {indices:rows,event_id:request}=pending
+      pending=null
+      player.receive({md_chunk:{token:"A",request,window:window(rows)},frames:bytes(rows.length)})
+    }
+    tick(now)
+  }
+  assert.deepEqual(indices,Array.from({length:100},(_,i)=>i+1))
+  assert.ok(times.every((time,i)=>i===0 || time-times[i-1]<=60))
+})
+
+test("local prefetch bypasses page events, then falls back on a disconnected channel", async t => {
+  const {field,tick} = playerHarness(t)
+  const sent=[], drawn=[]
+  const player=trajectoryPlayer(msg=>sent.push(msg), item=>drawn.push(item), ()=>{})
+  const md={token:"A",index:0,total:3,ids:[1],replicas:[[0,0,0]],messages:{},windowSize:1,
+    channel:{url:"/_meia/frames",key:"example"}}
+  const calls=[]
+  t.mock.method(globalThis,"fetch",async (url, options)=>{
+    calls.push([url,options.headers])
+    if(calls.length>1) return {ok:false}
+    const header=Buffer.from(JSON.stringify({records:[{index:1,cell:0}],cells:[{axes:null,lines:[]}]}))
+    const payload=Buffer.alloc(4+header.length+12)
+    payload.writeUInt32LE(header.length)
+    header.copy(payload,4)
+    payload.writeFloatLE(3.25,4+header.length)
+    return {ok:true,arrayBuffer:async()=>Uint8Array.from(payload).buffer}
+  })
+  player.mount("id",md,[0])
+  field("md-play").onclick()
+  tick(500)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(sent,[])
+  assert.equal(calls[0][1]["X-Meia-Indices"],"[1]")
+  tick(550)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(drawn[0].scene.points[0][0],3.25)
+  assert.equal(sent[0].event_type,"md_window")
+  assert.deepEqual(sent[0].indices,[2])
 })

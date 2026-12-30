@@ -1244,3 +1244,33 @@ def test_local_trajectory_snapshot_relink_from_a_fresh_session(monkeypatch, tmp_
     linked = restored.session_state[ACTIVE_WORKSPACE_KEY]
     assert linked.origin == "snapshot" and linked.trajectory.source == selected
     assert linked.at_frame(1).atoms.positions[0, 0] == 1.
+
+
+def test_lammps_sibling_suggestion_can_be_edited_and_remembered(monkeypatch, tmp_path):
+    from meia.trajectory import picker
+
+    first = tmp_path / "all.lammpstrj"
+    first.write_text("ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n2\nITEM: BOX BOUNDS pp pp pp\n"
+                     "0 10\n0 10\n0 10\nITEM: ATOMS id type x y z\n1 2 1 2 3\n2 1 3 4 5\n")
+    second = tmp_path / "other" / first.name
+    second.parent.mkdir()
+    second.write_bytes(first.read_bytes())
+    (tmp_path / "input.lammps").write_text("pair_coeff * * H O\n")
+    choices = iter([first, second])
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    monkeypatch.setattr(picker, "choose_file", lambda label: next(choices))
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+
+    def choose():
+        app.button(key="meia_choose_trajectory").click().run(timeout=30)
+        assert not app.error and not app.exception
+        return next(i for i in app.text_input if i.label.startswith("类型 "))
+
+    field = choose()
+    assert field.value == "H O"
+    assert any("input.lammps" in c.value for c in app.caption)
+    field.input("C O")
+    next(i for i in app.checkbox if "本次会话" in i.label).check()
+    next(i for i in app.button if i.label == "确认元素映射").click().run(timeout=30)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY].trajectory.mapping == {1: "C", 2: "O"}
+    assert choose().value == "C O"

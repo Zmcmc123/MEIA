@@ -1,7 +1,8 @@
 """Bounded prefetch for the existing Streamlit/WebGL component."""
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from functools import partial
 from uuid import uuid4
 
 import numpy as np
@@ -13,6 +14,7 @@ from ..interface_surface import build_surface
 from ..measurements import measurement_cell
 from ..periodic_display import lattice_axis_vectors
 from ..viewer import atom_viewer, unit_cell_lines
+from .channel import local_channel
 from .motion import MotionGeometry
 from .snapshot import PlaybackSettings
 
@@ -29,7 +31,7 @@ def frame_info(active, index, timestep):
 
 
 def _animated_surface(state, smooth):
-    return state.surface.enabled and state.surface.animate and not smooth
+    return state.surface.enabled and not smooth
 
 
 def window_size(active, state, *, smooth=False):
@@ -38,7 +40,7 @@ def window_size(active, state, *, smooth=False):
     copies = int(np.prod([axis.end - axis.start for axis in (settings.a, settings.b, settings.c)]))
     limit = 512 if copies == 1 and not state.atom_selection.bond_overrides else 16
     if _animated_surface(state, smooth):
-        limit = min(limit, 16)
+        limit = min(limit, 48)
     return min(limit, max(1, 256_000 // (len(active.atoms) * copies)))
 
 
@@ -104,6 +106,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
     fit = repr((active.cell_options.token, settings.a, settings.b, settings.c, settings.show_unit_cell,
                 settings.wrap_into_cell, settings.unwrap_bonded_groups))
     animated = None
+    channel = None
     first = True
     consumed = None
     last_seek = None
@@ -117,7 +120,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         return coordinate_window(active, indices, timestep, state=state, smooth=smooth_playback())
 
     def mount(context, **kwargs):
-        nonlocal animated
+        nonlocal animated, channel
         smooth = smooth_playback()
         size = window_size(active, state, smooth=smooth)
         previous = animated
@@ -136,13 +139,21 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
             # Only warm a short window for costly ASE readers or long files.
             count = min(len(source.frames), size)
             if len(source.frames) > size or source.kind != "xyz" or source.name.lower().endswith(".extxyz"):
-                count = min(count, 24)
+                count = min(count, 32)
             start = min(active.frame, len(source.frames) - count)
             try:
                 options["window"], data = window(list(range(start, start + count)))
             except ValueError:
                 # A malformed future frame must not block loading a valid frame.
                 options["window"], data = window([active.frame])
+            channel = None
+            if len(options["window"]["records"]) < len(source.frames):
+                # Never use the UI's mutable frame cache or session_state in a worker.
+                reader = replace(active, trajectory=source.fork())
+                channel = local_channel(partial(coordinate_window, reader, timestep=timestep,
+                                                state=state, smooth=smooth))
+        if channel is not None:
+            options["channel"] = channel.options
         with slot:
             return atom_viewer(**kwargs, trajectory=options, coordinates=data)
 

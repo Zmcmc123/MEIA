@@ -21,14 +21,16 @@ export function upcoming(index, range, limit) {
 // Copy individual slices so evicting a frame can release its backing storage.
 export function storeCoordinates(cache, window, bytes, count, capacity) {
   const stride = 3*count*(window.shifts ? 2 : 1)
-  const values = new Float32Array(new Uint8Array(bytes).buffer)
+  const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  const view = raw.byteOffset%4 ? raw.slice() : raw
+  const values = new Float32Array(view.buffer,view.byteOffset,view.byteLength/4)
   let offset = stride*window.records.length
-  const pairs = new Int32Array(values.buffer)
+  const pairs = new Int32Array(view.buffer,view.byteOffset,values.length)
   const expected = window.records.reduce((size, item) => {
     const [vertices,faces] = item.mesh ?? [0,0]
     return size + 2*(item.pairs ?? 0) + 3*(vertices+faces)
   },offset)
-  if (values.length !== expected) throw new Error("Invalid coordinate payload")
+  if (view.byteLength !== expected*4) throw new Error("Invalid coordinate payload")
   window.records.forEach((record, row) => {
     const cell = window.cells[record.cell]
     cache.delete(record.index)
@@ -78,7 +80,7 @@ export function previewFrame({record, cell, values, edges, mesh}, sources, repli
   return {...record, axes, scene:{points, imageShifts, measurementCell, lines, bonds, surface}}
 }
 
-export function trajectoryPlayer(send, present, setBusy) {
+export function trajectoryPlayer(send, present, setBusy, clock = () => performance.now()) {
   const el = id => document.getElementById("md-" + id)
   const panel = document.getElementById("md")
   const track = el("track"), frame = el("frame"), time = el("time")
@@ -88,6 +90,7 @@ export function trajectoryPlayer(send, present, setBusy) {
   let sources, radii, waitingFor
   let source, md, current, playing = false, syncing = false, pending, serial = 0
   let timer, last, failure, dragging = false, reference, fitKey
+  let requestedAt, deliveryMs = 0, startedAt, draws, actualFps
   const storageKey = "meia.trajectory.v1"
   // Streamlit can replace the iframe after a full-page rerun. Retain only
   // the latest transport settings and camera bounds, never the trajectory.
@@ -148,6 +151,8 @@ export function trajectoryPlayer(send, present, setBusy) {
     el("meta").textContent = [
       step != null && t.step + " " + step,
       energy != null && "E " + energy,
+      current.scene?.surface && t.surface,
+      playing && actualFps && actualFps + " FPS",
     ].filter(Boolean).join("    ·    ")
     if (!dragging) {
       track.value = index+1
@@ -176,9 +181,27 @@ export function trajectoryPlayer(send, present, setBusy) {
     return true
   }
 
-  function request(indices) {
+  async function request(indices) {
     pending = ++serial
-    send({event_type:"md_window", token:md.token, event_id:pending, indices})
+    requestedAt = clock()
+    const event = {event_type:"md_window", token:md.token, event_id:pending, indices}
+    if (md.channel) {
+      try {
+        const response = await fetch(md.channel.url, {mode:"same-origin", cache:"no-store",
+          headers:{"X-Meia-Key":md.channel.key, "X-Meia-Indices":JSON.stringify(indices)}})
+        if (!response.ok) throw new Error("Window unavailable")
+        const packet = await response.arrayBuffer()
+        const length = new DataView(packet).getUint32(0,true)
+        const window = JSON.parse(new TextDecoder().decode(new Uint8Array(packet,4,length)))
+        receive({md_chunk:{token:event.token,request:event.event_id,window},
+          frames:new Uint8Array(packet,4+length)})
+        return
+      } catch {
+        if (pending !== event.event_id || md?.token !== event.token) return
+        md.channel = null
+      }
+    }
+    send(event)
   }
 
   function commit(index, targetTime = null) {
@@ -205,35 +228,58 @@ export function trajectoryPlayer(send, present, setBusy) {
     if (md.total < 2 || syncing) return
     playing = true
     setBusy(true, fast.checked)
+    deliveryMs = draws = actualFps = 0
+    startedAt = null
     readout()
-    last = 0
+    last = null
     timer = requestAnimationFrame(tick)
   }
 
-  function prefetch() {
+  function prefetch(starting = false) {
     if (!playing || pending != null) return
     if (coordinates.size === md.total) return
     const limit = Math.min(md.windowSize,64)
     const ahead = upcoming(current.index, range(), limit*2)
-    const missing = ahead.filter(i => !coordinates.has(i))
-    if (!missing.length || (coordinates.has(ahead[0]) && missing.length < Math.ceil(limit/2))) return
-    request(missing.slice(0,limit))
+    const ready = ahead.findIndex(i => !coordinates.has(i))
+    if (ready < 0) return
+    // Prefer whole batches. Retain a full window of headroom to absorb
+    // variable read times, without evicting frames we still need to draw.
+    if (ready > limit) return
+    request(ahead.slice(ready).filter(i => !coordinates.has(i)).slice(0,limit))
+    return starting && ready < Math.min(limit, Math.ceil(Number(el("fps").value)*.8))
   }
 
   function tick(now) {
     if (!playing) return
-    const interval = 1000/Number(el("fps").value)
+    if (last === null) {
+      last = 0
+      // A new stride, reverse playback or a distant seek can leave only a
+      // handful of usable frames. Fill one batch before starting the clock.
+      if (prefetch(true)) {
+        state.textContent = md.messages.buffer
+        return
+      }
+    }
+    const interval = Math.max(1000/Number(el("fps").value), deliveryMs*1.08)
     if (now+1 < last+interval) {
       timer = requestAnimationFrame(tick)
       return
     }
     const next = advance(current.index, range())
     if (next == null || next === current.index) return commit(current.index)
-    if (!preview(next)) {
+    if (!coordinates.has(next)) {
       state.textContent = md.messages.buffer
       prefetch()
       return
     }
+    if (startedAt === null) startedAt = now
+    if (now-startedAt >= 1000) {
+      actualFps = Math.round(1000*draws/(now-startedAt))
+      draws = 0
+      startedAt = now
+    }
+    draws++
+    preview(next)
     // Keep the target cadence without adding draw time to every interval.
     last = Math.max(last+interval, now-interval*.5)
     prefetch()
@@ -254,6 +300,13 @@ export function trajectoryPlayer(send, present, setBusy) {
     try {
       if (reply.error) throw new Error(reply.error)
       storeCoordinates(coordinates,reply.window,frames,md.ids.length,capacity())
+      const count = reply.window.records.length
+      // If sustained throughput is below the target, slow the clock evenly.
+      // A partial tail, cache hole or one-frame scrub is not a throughput sample.
+      if (playing && count === Math.min(md.windowSize,64)) {
+        const sample = (clock()-requestedAt)/count
+        deliveryMs = deliveryMs ? .7*deliveryMs + .3*sample : sample
+      }
       cancelAnimationFrame(timer)
       if (dragging) timer = requestAnimationFrame(scrub)
       if (playing) timer = requestAnimationFrame(tick)
