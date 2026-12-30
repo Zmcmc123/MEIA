@@ -1,16 +1,20 @@
 """Bounded prefetch for the existing Streamlit/WebGL component."""
 from __future__ import annotations
 
+from dataclasses import asdict
 from uuid import uuid4
 
 import numpy as np
 import streamlit as st
 
 from ..components.atom_viewer import send_trajectory_chunk
+from ..i18n import LocalizedError
+from ..interface_surface import build_surface
 from ..measurements import measurement_cell
 from ..periodic_display import lattice_axis_vectors
 from ..viewer import atom_viewer, unit_cell_lines
 from .motion import MotionGeometry
+from .snapshot import PlaybackSettings
 
 VIEWER = "meia_3d_viewer"
 FORWARDED = "meia_md_forwarded_event"
@@ -24,24 +28,31 @@ def frame_info(active, index, timestep):
     return dict(index=index, step=record.step, time=time, energy=record.energy)
 
 
-def window_size(active, state):
+def _animated_surface(state, smooth):
+    return state.surface.enabled and state.surface.animate and not smooth
+
+
+def window_size(active, state, *, smooth=False):
     # Positions are shared, but visible bonds scale with periodic replicas.
     settings = state.style.cell_periodic
     copies = int(np.prod([axis.end - axis.start for axis in (settings.a, settings.b, settings.c)]))
     limit = 512 if copies == 1 and not state.atom_selection.bond_overrides else 16
+    if _animated_surface(state, smooth):
+        limit = min(limit, 16)
     return min(limit, max(1, 256_000 // (len(active.atoms) * copies)))
 
 
-def coordinate_window(active, indices, timestep, *, state):
+def coordinate_window(active, indices, timestep, *, state, smooth=False):
     """Pack a bounded set of source positions for the existing RenderContext instances."""
     source = active.trajectory
-    if (not isinstance(indices, list) or not 0 < len(indices) <= window_size(active, state)
+    if (not isinstance(indices, list) or not 0 < len(indices) <= window_size(active, state, smooth=smooth)
             or any(type(i) is not int or not 0 <= i < len(source.frames) for i in indices)):
         raise ValueError("Invalid coordinate window")
-    records, cells, bases, pairs = [], [], {}, []
+    records, cells, bases, geometry = [], [], {}, []
+    animated = _animated_surface(state, smooth)
     motion = MotionGeometry(active.atoms, state)
     show_cell = motion.settings.show_unit_cell
-    # The source positions and signed image translations precede packed row pairs.
+    # All position rows come first, then each frame’s bond pairs and optional mesh.
     shifted = motion.settings.wrap_into_cell or motion.settings.unwrap_bonded_groups
     data = np.empty((len(indices), 2 if shifted else 1, len(active.atoms), 3), dtype="<f4")
     for row, index in enumerate(indices):
@@ -58,14 +69,29 @@ def coordinate_window(active, indices, timestep, *, state):
         info["cell"] = bases[key]
         records.append(info)
         shifts, edges = motion.resolve(atoms)
-        pairs.append(edges.astype("<i4", copy=False).tobytes())
+        geometry.append(edges.astype("<i4", copy=False).tobytes())
         info["pairs"] = len(edges)
+        if animated:
+            try:
+                mesh = build_surface(atoms, state.surface, preview=True)
+            except LocalizedError:
+                # A frame with no liquid layer must not reuse a different frame's mesh.
+                mesh = None
+            if mesh is not None and len(mesh.faces):
+                info["mesh"] = [len(mesh.vertices), len(mesh.faces)]
+                geometry.append(mesh.vertices.astype("<f4", copy=False).tobytes())
+                geometry.append(mesh.faces.astype("<i4", copy=False).tobytes())
+            else:
+                info["mesh"] = [0, 0]
         if shifted:
             data[row, 0] = atoms.positions + shifts @ lattice
             data[row, 1] = shifts
         else:
             data[row, 0] = atoms.positions
-    return dict(records=records, cells=cells, shifts=shifted), b"".join([data.tobytes(), *pairs])
+    window = dict(records=records, cells=cells, shifts=shifted)
+    if animated:
+        window["opacity"] = state.surface.opacity
+    return window, b"".join([data.tobytes(), *geometry])
 
 
 def trajectory_viewer(active, state, i18n, change_frame, render_frame):
@@ -73,28 +99,40 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
     source = active.trajectory
     token = uuid4().hex
     timestep = st.session_state.get("meia_dt_" + source.token, 0.)
+    controls_key = "meia_playback_" + source.token
     settings = state.style.cell_periodic
     fit = repr((active.cell_options.token, settings.a, settings.b, settings.c, settings.show_unit_cell,
                 settings.wrap_into_cell, settings.unwrap_bonded_groups))
-    size = window_size(active, state)
+    animated = None
     first = True
     consumed = None
     last_seek = None
     buffering = False
 
+    def smooth_playback():
+        controls = st.session_state.get(controls_key)
+        return bool(controls and controls.smooth)
+
     def window(indices):
-        return coordinate_window(active, indices, timestep, state=state)
+        return coordinate_window(active, indices, timestep, state=state, smooth=smooth_playback())
 
     def mount(context, **kwargs):
+        nonlocal animated
+        smooth = smooth_playback()
+        size = window_size(active, state, smooth=smooth)
+        previous = animated
+        animated = _animated_surface(state, smooth)
         instances = context.periodic_display.atom_instances
         options = dict(frame_info(active, active.frame, timestep), total=len(source.frames),
                        messages=i18n.bundle("player"), token=token, fit=fit,
-                       wrap=settings.wrap_into_cell, unwrap=settings.unwrap_bonded_groups,
+                       wrap=settings.wrap_into_cell, unwrap=settings.unwrap_bonded_groups, animatedSurface=animated,
                        pbc=active.atoms.pbc.tolist(), windowSize=size, ids=source.ids.tolist(), ack=last_seek,
                        replicas=[list(a.replica_translation) for a in instances
                                  if a.source_atom_index not in context.hidden_atom_indices])
+        if controls_key in st.session_state:
+            options["playback"] = asdict(st.session_state[controls_key])
         data = None
-        if first:
+        if first or animated != previous:
             # Only warm a short window for costly ASE readers or long files.
             count = min(len(source.frames), size)
             if len(source.frames) > size or source.kind != "xyz" or source.name.lower().endswith(".extxyz"):
@@ -150,9 +188,12 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
                     index = min((abs(t-time), i) for i, t in available if t is not None)[1]
                 if type(index) is not int or not 0 <= index < len(source.frames):
                     raise ValueError("Invalid frame index")
-                candidate = active.at_frame(index)
-                change_frame(candidate)
-                active = candidate
+                controls = PlaybackSettings.parse(event["playback"], len(source.frames))
+                if index != active.frame:
+                    candidate = active.at_frame(index)
+                    change_frame(candidate)
+                    active = candidate
+                st.session_state[controls_key] = controls
             except Exception as exc:
                 st.error(i18n.text("md.error", detail=str(exc)))
         render_frame(active, mount, first)

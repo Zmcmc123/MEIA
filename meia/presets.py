@@ -28,6 +28,7 @@ from .view_state import CameraState, Viewport
 from .state import VisualizationState, apply_portable_style
 from .i18n import LocalizedError
 from .interface_surface import SurfaceSettings
+from .trajectory.snapshot import TrajectorySnapshot
 
 
 SCHEMA_VERSION = 7
@@ -675,12 +676,15 @@ class WorkspaceSnapshot:
     metadata: PresetMetadata
     structure: SnapshotStructure
     state: VisualizationState
+    trajectory: TrajectorySnapshot | None = None
 
     def __post_init__(self) -> None:
         _require(isinstance(self.metadata, PresetMetadata), "metadata", "PresetMetadata")
         if self.metadata.preset_kind is not PresetKind.WORKSPACE_SNAPSHOT:
             raise _expected_kind(self.metadata.preset_kind, PresetKind.WORKSPACE_SNAPSHOT)
         _require(isinstance(self.structure, SnapshotStructure), "structure", "SnapshotStructure")
+        if self.trajectory is not None:
+            _require(isinstance(self.trajectory, TrajectorySnapshot), "trajectory", "TrajectorySnapshot")
         _require(isinstance(self.state, VisualizationState), "state", "VisualizationState")
         _validate_complete_palette(self.state.style)
         atoms = self.structure.to_atoms()
@@ -732,8 +736,12 @@ def workspace_snapshot_to_json(snapshot: WorkspaceSnapshot) -> str:
     root = _METADATA.dump(snapshot.metadata) | _STYLE.dump(snapshot.state.style)
     if snapshot.state.surface != SurfaceSettings():  # 默认曲面不写出
         root["interface_surface"] = asdict(snapshot.state.surface)
+        if not snapshot.state.surface.animate:
+            del root["interface_surface"]["animate"]
     if snapshot.state.viewport is not None:
         root["viewport"] = asdict(snapshot.state.viewport)
+    if snapshot.trajectory is not None:
+        root["trajectory"] = asdict(snapshot.trajectory)
     structure = snapshot.structure
     root["structure"] = {
         "source_name": structure.source_name,
@@ -784,7 +792,7 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
     is_snapshot = kind is PresetKind.WORKSPACE_SNAPSHOT
     try:
         # 只有工作状态快照可以携带结构与原子选择；interface_surface 对两者都是可选键。
-        optional = {"interface_surface", "viewport"} if is_snapshot else {"interface_surface"}
+        optional = {"interface_surface", "viewport", "trajectory"} if is_snapshot else {"interface_surface"}
         root = _object(root_value, "preset", _ROOT_KEYS | ({"structure", "atom_selection"} if is_snapshot else set())
                        | (optional & root_value.keys()))
         if not is_snapshot:
@@ -794,14 +802,15 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         surface = SurfaceSettings()
         if "interface_surface" in root:
             raw_surface = root["interface_surface"]
-            if isinstance(raw_surface, Mapping):  # 旧快照没有可选的 svg_detail，补默认值
-                raw_surface = {"svg_detail": surface.svg_detail, **raw_surface}
+            if isinstance(raw_surface, Mapping):  # 旧快照的可选显示参数补默认值
+                raw_surface = {"svg_detail": surface.svg_detail, "animate": False, **raw_surface}
             surface_fields = dict(_object(raw_surface, "interface_surface", set(asdict(surface))))
             surface_fields["indices"] = tuple(_array(surface_fields["indices"], "interface_surface.indices"))
             surface = SurfaceSettings(**surface_fields)
         return WorkspaceSnapshot(
             metadata=_METADATA.parse(root),
             structure=structure,
+            trajectory=TrajectorySnapshot.parse(root["trajectory"]) if "trajectory" in root else None,
             state=VisualizationState(style=style, surface=surface,
                                      viewport=Viewport.from_mapping(root["viewport"]) if "viewport" in root else None,
                                      atom_selection=_atom_selection(structure.symbols).parse(root["atom_selection"])),
@@ -810,7 +819,7 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         raise
     except LocalizedError as exc:
         raise PresetError(f"预设内容无效：{exc}", message_key=exc.message_key, message_params=exc.message_params) from exc
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         _fail(f"预设内容无效：{exc}", "preset.invalid_value_type", error_type=type(exc).__name__)
 
 

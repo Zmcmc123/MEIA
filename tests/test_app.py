@@ -1210,3 +1210,37 @@ def test_species_table_and_batch_selection_can_skip_or_apply_atom_operations():
     app.multiselect(key=key("species")).set_value(["NO3-"])
     app.multiselect(key=key("elements")).set_value(["N"])
     assert submit("仅更新选区").selected_atom_indices == (*range(6), *range(10, 14))
+
+
+def test_local_trajectory_snapshot_relink_from_a_fresh_session(monkeypatch, tmp_path):
+    from meia.trajectory import picker
+    from meia.workspace import DOWNLOAD_BYTES_KEY
+
+    selected = tmp_path / "local path.xyz"
+    selected.write_bytes(b"1\nfirst\nH 0 0 0\n1\nnext\nH 1 0 0\n")
+    files = {}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: files.get(key))
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    monkeypatch.setattr(picker, "choose_file", lambda label: selected)
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    app.button(key="meia_choose_trajectory").click().run(timeout=30)
+    assert not app.exception and not app.error
+    original = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert original.trajectory.source == selected
+    data = app.session_state[DOWNLOAD_BYTES_KEY].workspace_bytes
+    files["meia_snapshot_upload"] = _Upload("local.workspace.meia.json", data)
+
+    def button(label):
+        return next(b for b in restored.button if b.label == label)
+
+    restored = _app_test(str(APP_PATH)).run(timeout=30)
+    assert button("确认导入工作状态快照").disabled
+    selected = selected.rename(tmp_path / "moved.xyz")
+    button("重新选择原轨迹文件").click().run(timeout=30)
+    assert not button("确认导入工作状态快照").disabled
+    restored.checkbox(key=app_module.SNAPSHOT_CONFIRM_KEY).check()
+    button("确认导入工作状态快照").click().run(timeout=30)
+    assert not restored.exception and not restored.error
+    linked = restored.session_state[ACTIVE_WORKSPACE_KEY]
+    assert linked.origin == "snapshot" and linked.trajectory.source == selected
+    assert linked.at_frame(1).atoms.positions[0, 0] == 1.

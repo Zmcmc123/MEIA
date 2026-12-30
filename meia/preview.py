@@ -447,8 +447,10 @@ def render_export_downloads(
             file_name=f"{safe_name}{STYLE_JSON_SUFFIX}",
             mime="application/json",
         )
+        if active.trajectory:
+            st.caption(i18n.text("md.snapshot_hint"))
         st.download_button(
-            label=i18n.text("export.download_workspace"),
+            label=i18n.text("md.download_snapshot" if active.trajectory else "export.download_workspace"),
             data=workspace_bytes,
             file_name=f"{safe_name}{WORKSPACE_JSON_SUFFIX}",
             mime="application/json",

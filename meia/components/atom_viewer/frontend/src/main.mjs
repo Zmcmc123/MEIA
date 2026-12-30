@@ -370,7 +370,12 @@ function syncSelectionTrace() {
 }
 
 let referenceBounds
-function lockExports(busy) {
+function setPlaybackBusy(busy, hideSurface = false) {
+  if (hideSurface && scene?.surface && renderer) {
+    // Clear the paused mesh immediately, even when the next frame needs buffering.
+    renderer.setSurface(null)
+    schedule()
+  }
   for (const control of downloads) control.disabled = busy
   if (busy) {
     button.disabled = true
@@ -379,17 +384,17 @@ function lockExports(busy) {
 }
 
 function presentFrame(item) {
-  scene = {...activeArgs.figure, ...item.scene, smoothPlayback:item.smoothPlayback, surface:null, marks:[]}
+  scene = {...activeArgs.figure, ...item.scene, smoothPlayback:item.smoothPlayback, marks:[]}
   axes = activeArgs.show_axes ? item.axes : null
   hover.hidden = true
   measurements.setScene(scene, structureId, activeArgs.export_measurements, true)
   if (!renderer) return
   renderer.setAtoms(scene, draftSelectedIndices)
-  renderer.setSurface(null)
+  renderer.setSurface(scene.surface)
   render()
 }
 
-const player = trajectoryPlayer(event => Streamlit.setComponentValue(event), presentFrame, lockExports)
+const player = trajectoryPlayer(event => Streamlit.setComponentValue(event), presentFrame, setPlaybackBusy)
 
 function onRender(event) {
   if (event.detail.args.md_chunk) return player.receive(event.detail.args)
@@ -399,7 +404,7 @@ function onRender(event) {
     applyViewerMessages(args.locale, args.messages)
     if (args.trajectory) args.figure.replicas = args.trajectory.replicas
     player.mount(args.structure_id,args.trajectory,args.figure.source,args.coordinates,args.figure.radii)
-    lockExports(player.busy)
+    setPlaybackBusy(player.busy)
     const next = normalizeCamera(args.applied_camera)
     const changed = args.structure_id !== structureId || viewKey(args.view_revision) !== viewKey(viewRevision)
     referenceBounds = player.fit(args.figure.bounds)

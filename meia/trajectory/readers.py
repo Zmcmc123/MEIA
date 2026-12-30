@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from copy import copy
 from dataclasses import dataclass, field
+from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
 import re
@@ -300,6 +302,20 @@ class CellOptions:
         return result
 
 
+class _IndexStream:
+    """Fingerprint exactly the bytes being indexed without another disk pass."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.tell = stream.tell
+        self.digest = sha256()
+
+    def readline(self):
+        line = self.stream.readline()
+        self.digest.update(line)
+        return line
+
+
 class Trajectory:
     """Per-upload reader. Retain bytes (or an opt-in local file) and bounded raw frames."""
 
@@ -309,7 +325,9 @@ class Trajectory:
         self.token = uuid4().hex
         self._stat = self._signature()
         with self.open() as stream:
-            self.frames, self.header, self.truncated = _scan(stream, self.kind)
+            indexed = _IndexStream(stream)
+            self.frames, self.header, self.truncated = _scan(indexed, self.kind)
+            self.sha256 = indexed.digest.hexdigest()
         if not self.frames:
             raise ValueError("No complete frames")
         self.mapping = {}
@@ -325,15 +343,32 @@ class Trajectory:
         self.limit = min(12, max(1, 100_000 // self.frames[0].count))
         self.ids = self.numbers = None
 
+    def for_snapshot(self, elements):
+        """Share the immutable index. Never change the live workspace on a failed restore."""
+        source = copy(self)
+        source.token = uuid4().hex
+        source._cache = OrderedDict()
+        source.ids = source.numbers = None
+        source.set_elements(elements)
+        return source
+
     def _signature(self):
         if isinstance(self.source, Path):
             s = self.source.stat()
             return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
 
+    def unchanged(self):
+        """A moved or replaced on-disk file must be selected and indexed again."""
+        try:
+            return (not isinstance(self.source, Path)
+                    or (not self.source.is_symlink() and self._signature() == self._stat))
+        except OSError:
+            return False
+
     def open(self):
         if not isinstance(self.source, Path):
             return BytesIO(self.source)
-        if self.source.is_symlink() or self._signature() != self._stat:
+        if not self.unchanged():
             raise ValueError("File changed. Reload trajectory.")
         return self.source.open("rb")
 
@@ -353,7 +388,7 @@ class Trajectory:
     def raw(self, index):
         if not 0 <= index < len(self.frames):
             raise IndexError(index)
-        if self._signature() != self._stat:
+        if not self.unchanged():
             raise ValueError("File changed. Reload trajectory.")
         if index in self._cache:
             self._cache.move_to_end(index)

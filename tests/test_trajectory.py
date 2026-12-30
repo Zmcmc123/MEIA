@@ -1,6 +1,8 @@
 """Regression cases for real text conventions, stable identity and bounded playback."""
 from dataclasses import replace
+from hashlib import sha256
 from io import StringIO
+import json
 from pathlib import Path
 
 import numpy as np
@@ -13,14 +15,15 @@ from meia.bond_rules import distance_neighbors
 from meia.components.atom_viewer import _viewer_payload
 from meia.i18n import I18n
 from meia import __version__
-from meia.presets import load_default_style, parse_preset
+from meia.presets import PresetError, load_default_style, parse_preset
 from meia.trajectory.controls import export_frame
 from meia.render_topology import build_render_topology
 from meia.trajectory.playback import coordinate_window, window_size
 from meia.trajectory.readers import CellOptions, Trajectory, read_cells
 from meia.state import initial_state, resolve_render_context
 from meia.viewer import create_3d_figure
-from meia.workspace import ActiveWorkspace, cached_download_bytes
+from meia.trajectory.snapshot import PlaybackSettings
+from meia.workspace import ActiveWorkspace, WorkspaceError, cached_download_bytes, confirm_pending_snapshot, stage_snapshot
 
 
 def xyz(i, distance):
@@ -190,7 +193,7 @@ def test_playback_skips_hydrogen_search_and_pause_uses_current_frame(monkeypatch
     assert not resolve_render_context(active.at_frame(1).atoms, state).hydrogen_bonds
 
 
-def test_demo_frame_snapshot_is_self_contained_and_has_no_trajectory_state():
+def test_demo_snapshot_restores_cell_series_or_standalone_frame():
     demo = Path(__file__).resolve().parents[1] / "examples" / "meia-water-pair.xyz"
     tr = Trajectory(demo.name, demo)
     options = CellOptions(cells=read_cells(demo.with_suffix(".cell").read_bytes(), tr.frames),
@@ -205,6 +208,10 @@ def test_demo_frame_snapshot_is_self_contained_and_has_no_trajectory_state():
         _, data = cached_download_bytes(session, active, state, "test", __version__)
         assert tr.token.encode() not in data
         snapshot = parse_preset(data)
+        linked, _ = confirm_pending_snapshot(stage_snapshot(snapshot), confirmed=True, source=tr)
+        assert linked.frame == active.frame and linked.structure_id == active.structure_id
+        assert linked.view_id != active.view_id
+        assert linked.at_frame(14).structure_id == first.at_frame(14).structure_id
         restored = ActiveWorkspace.from_snapshot(snapshot)
         assert restored.trajectory is None and restored.structure_id == active.structure_id
         assert restored.source_name == active.frame_name
@@ -282,3 +289,77 @@ def test_motion_tracks_boundary_chains_and_visible_replicas(repeat):
     assert shifts[:, 0].tolist() == [0, 0, 1, 1]
     scene = create_3d_figure(atoms, ctx, webgl_only=True, figure_messages=I18n("en").bundle("figure3d"))
     assert sorted(map(tuple, edges)) == sorted((i, j) for i, j, _ in scene["bonds"])
+
+
+def test_relink_disk_dump_by_content_restores_mapping_and_playback(tmp_path):
+    rows = "81 7 .5 .5 .5\n4 2 .1 .2 .3"
+    raw = dump(10, rows) + dump(35, rows)
+    path = tmp_path / "all.lammpstrj"
+    path.write_bytes(raw)
+    tr = Trajectory(path.name, path)
+    tr.set_elements(["Ca", "O"])
+    options = CellOptions(fixed=tuple(np.diag([10., 20., 30.]).ravel()), pbc=(True, True, False))
+    active = workspace(tr).at_frame(1, options)
+    state = initial_state(active.atoms, load_default_style())
+    session = {"meia_dt_" + tr.token: .5}
+    _, old = cached_download_bytes(session, active, state, "test", __version__)
+    controls = PlaybackSettings(0, 1, 2, True, False, 15, "ps", True)
+    session["meia_playback_" + tr.token] = controls
+    _, data = cached_download_bytes(session, active, state, "test", __version__)
+    assert data != old and str(tmp_path).encode() not in data and b"ITEM: ATOMS" not in data
+    snapshot = parse_preset(data)
+    assert snapshot.trajectory.sha256 == sha256(raw).hexdigest()
+    assert snapshot.trajectory.timestep_fs == .5 and snapshot.trajectory.playback == controls
+    pending = stage_snapshot(snapshot)
+    assert snapshot.trajectory.matches(tr)
+    changed = Trajectory(path.name, raw.replace(b"10\n", b"11\n", 1))
+    with pytest.raises(WorkspaceError):
+        confirm_pending_snapshot(pending, confirmed=True, source=changed)
+    alternative = Trajectory("renamed.dump", raw)
+    with pytest.raises(WorkspaceError):
+        confirm_pending_snapshot(pending, confirmed=False, source=alternative)
+    linked, _ = confirm_pending_snapshot(pending, confirmed=True, source=alternative)
+    assert not alternative.mapping
+    assert linked.trajectory.mapping == {2:"Ca", 7:"O"}
+    assert linked.frame == 1 and linked.cell_options == options
+    assert linked.at_frame(0).structure_id == active.at_frame(0).structure_id
+    path.rename(tmp_path / "moved.dump")
+    assert not snapshot.trajectory.matches(tr)
+    edited = json.loads(data)
+    edited["structure"]["positions_angstrom"][0][0] += .1
+    with pytest.raises(WorkspaceError):
+        confirm_pending_snapshot(stage_snapshot(parse_preset(json.dumps(edited))), confirmed=True, source=alternative)
+    for key, value in (("source_name", "../test.dump"), ("path", "/tmp/secret"), ("frame", 2),
+                       ("sha256", "abc"), ("timestep_fs", -1), ("playback", {}), ("cells", [[0, []]])):
+        corrupt = json.loads(data)
+        corrupt["trajectory"][key] = value
+        with pytest.raises(PresetError):
+            parse_preset(json.dumps(corrupt))
+
+
+def test_picker_only_accepts_a_direct_local_session(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from meia.trajectory import picker
+
+    request = SimpleNamespace(host="localhost:8501", remote_ip="::1", headers={})
+    assert picker._direct_request(request)
+    request.remote_ip = "192.0.2.1"
+    assert not picker._direct_request(request)
+    request.remote_ip = "127.0.0.1"
+    request.headers = {"X-Forwarded-For": "192.0.2.1"}
+    assert not picker._direct_request(request)
+    assert not picker._direct_request(None)
+    path = tmp_path / "a file.xyz"
+    path.write_bytes(xyz(0, 1.) + xyz(10, 2.))
+    result = SimpleNamespace(stdout=str(path) + "\n")
+    monkeypatch.setattr(picker.subprocess, "run", lambda *a, **k: result)
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    assert picker.choose_file("Choose") == path
+    result.stdout = "\n"
+    assert picker.choose_file("Choose") is None
+    result.stdout = str(tmp_path / "bad.txt")
+    with pytest.raises(ValueError):
+        picker.choose_file("Choose")
+    monkeypatch.setattr(picker, "local_desktop", lambda: False)
+    with pytest.raises(PermissionError):
+        picker.choose_file("Choose")

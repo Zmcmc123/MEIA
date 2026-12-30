@@ -29,6 +29,7 @@ from .presets import (
 from .periodic_display import normalize_periodic_settings
 from .state import VisualizationState
 from .trajectory.readers import CellOptions, Trajectory
+from .trajectory.snapshot import PlaybackSettings, TrajectorySnapshot
 
 
 class WorkspaceError(LocalizedError):
@@ -234,6 +235,7 @@ def confirm_pending_snapshot(
     pending: PendingSnapshot,
     *,
     confirmed: bool,
+    source: Trajectory | None = None,
 ) -> tuple[ActiveWorkspace, VisualizationState]:
     if not isinstance(pending, PendingSnapshot):
         raise TypeError("待确认工作状态快照无效")
@@ -268,7 +270,19 @@ def confirm_pending_snapshot(
             cell_periodic=normalized_periodic,
         ),
     )
-    return activate_snapshot(snapshot), normalized_state
+    activated = activate_snapshot(snapshot)
+    if source is not None:
+        reference = snapshot.trajectory
+        if reference is None or not reference.matches(source):
+            raise WorkspaceError("Trajectory mismatch", message_key="md.snapshot_mismatch")
+        linked = source.for_snapshot(reference.elements)
+        options = reference.cell_options(linked)
+        record = linked.frames[reference.frame]
+        restored = options.apply(linked.raw(reference.frame), record.step)
+        if structure_identity(restored) != activated.structure_id:
+            raise WorkspaceError("Frame mismatch", message_key="md.snapshot_mismatch")
+        activated = ActiveWorkspace(restored, linked.name, "snapshot", linked, reference.frame, options)
+    return activated, normalized_state
 
 
 def _metadata(kind: PresetKind, name: str, meia_version: str) -> PresetMetadata:
@@ -336,14 +350,20 @@ def cached_download_bytes(
 ) -> tuple[bytes, bytes]:
     """返回风格预设与工作状态快照的 JSON 字节，状态不变时不重新构建和序列化。"""
     key = download_bytes_key(active, state, name, meia_version)
+    if active.trajectory:
+        source = active.trajectory
+        timestep = session_state.get("meia_dt_" + source.token, 0.)
+        playback = session_state.get("meia_playback_" + source.token, PlaybackSettings(0, len(source.frames)-1))
+        key += (source.token, active.frame, active.cell_options.token, timestep, playback)
     cached = session_state.get(DOWNLOAD_BYTES_KEY)
     if isinstance(cached, DownloadBytes) and cached.key == key:
         return cached.style_bytes, cached.workspace_bytes
     style_bytes = style_preset_to_json(
         build_style_preset(state, name, meia_version)
     ).encode("utf-8")
-    workspace_bytes = workspace_snapshot_to_json(
-        build_workspace_snapshot(active.atoms, active.frame_name, state, name, meia_version)
-    ).encode("utf-8")
+    snapshot = build_workspace_snapshot(active.atoms, active.frame_name, state, name, meia_version)
+    if active.trajectory:
+        snapshot = replace(snapshot, trajectory=TrajectorySnapshot.capture(active, timestep, playback))
+    workspace_bytes = workspace_snapshot_to_json(snapshot).encode("utf-8")
     session_state[DOWNLOAD_BYTES_KEY] = DownloadBytes(key, style_bytes, workspace_bytes)
     return style_bytes, workspace_bytes

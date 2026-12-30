@@ -24,20 +24,33 @@ export function storeCoordinates(cache, window, bytes, count, capacity) {
   const values = new Float32Array(new Uint8Array(bytes).buffer)
   let offset = stride*window.records.length
   const pairs = new Int32Array(values.buffer)
-  const expected = window.records.reduce((size, item) => size+2*(item.pairs ?? 0),offset)
+  const expected = window.records.reduce((size, item) => {
+    const [vertices,faces] = item.mesh ?? [0,0]
+    return size + 2*(item.pairs ?? 0) + 3*(vertices+faces)
+  },offset)
   if (values.length !== expected) throw new Error("Invalid coordinate payload")
   window.records.forEach((record, row) => {
     const cell = window.cells[record.cell]
     cache.delete(record.index)
     const end = offset + 2*(record.pairs ?? 0)
-    cache.set(record.index, {record, cell, edges:pairs.slice(offset,end),
+    const [nv,nf] = record.mesh ?? [0,0]
+    const verticesEnd = end+3*nv, facesEnd = verticesEnd+3*nf
+    const mesh = nf ? {vertices:values.slice(end,verticesEnd), faces:pairs.slice(verticesEnd,facesEnd),
+      opacity:window.opacity} : null
+    cache.set(record.index, {record, cell, mesh, edges:pairs.slice(offset,end),
       values:values.slice(row*stride,(row+1)*stride)})
-    offset = end
+    offset = facesEnd
     while (cache.size > capacity) cache.delete(cache.keys().next().value)
   })
 }
 
-export function previewFrame({record, cell, values, edges}, sources, replicas, count, radii) {
+function triples(data) {
+  const rows = []
+  for (let i=0; i<data.length; i+=3) rows.push([data[i],data[i+1],data[i+2]])
+  return rows
+}
+
+export function previewFrame({record, cell, values, edges, mesh}, sources, replicas, count, radii) {
   const points = [], imageShifts = []
   const {axes, lines, measurementCell} = cell
   const wrap = values.length > 3*count
@@ -61,7 +74,8 @@ export function previewFrame({record, cell, values, edges}, sources, replicas, c
     const f=.5*(1+(radii[i]-radii[j])/d)
     bonds.push([i,j,[a[0]+f*dx,a[1]+f*dy,a[2]+f*dz]])
   }
-  return {...record, axes, scene:{points, imageShifts, measurementCell, lines, bonds}}
+  const surface = mesh ? {vertices:triples(mesh.vertices), faces:triples(mesh.faces), opacity:mesh.opacity} : null
+  return {...record, axes, scene:{points, imageShifts, measurementCell, lines, bonds, surface}}
 }
 
 export function trajectoryPlayer(send, present, setBusy) {
@@ -99,8 +113,13 @@ export function trajectoryPlayer(send, present, setBusy) {
   function restore() {
     let saved
     try { saved = JSON.parse(sessionStorage.getItem(storageKey)) } catch { /* private session */ }
-    if (saved?.source !== source) saved = null
-    fast.checked = saved?.smoothPlayback === true
+    if (saved?.source !== source) {
+      const settings = md.playback
+      saved = settings && {smoothPlayback:settings.smooth, range:settings,
+        fps:String(settings.fps), unit:settings.unit}
+      reference = fitKey = undefined
+    }
+    fast.checked = md.playback?.smooth ?? (saved?.smoothPlayback === true)
     const r = saved?.range
     el("start").value = clamp((r?.start ?? 0)+1,md.total)
     el("end").value = Math.max(Number(el("start").value),clamp((r?.end ?? md.total-1)+1,md.total))
@@ -149,10 +168,11 @@ export function trajectoryPlayer(send, present, setBusy) {
   function preview(index) {
     const entry = coordinates.get(index)
     if (!entry) return false
-    current = previewFrame(entry, sources, md.replicas, md.ids.length, radii)
+    const frame = fast.checked && entry.mesh ? {...entry, mesh:null} : entry
+    current = previewFrame(frame, sources, md.replicas, md.ids.length, radii)
     present({...current, smoothPlayback:fast.checked})
     readout()
-    state.textContent = ""
+    state.textContent = !fast.checked && current.mesh && !current.scene.surface ? md.messages.noSurface : ""
     return true
   }
 
@@ -170,7 +190,8 @@ export function trajectoryPlayer(send, present, setBusy) {
     readout()
     state.textContent = md.messages.sync
     waitingFor = ++serial
-    send({event_type:"md_seek", token:md.token, index, time:targetTime, event_id:waitingFor})
+    const playback = {...range(), fps:Number(el("fps").value), unit:el("unit").value, smooth:fast.checked}
+    send({event_type:"md_seek", token:md.token, index, time:targetTime, event_id:waitingFor, playback})
   }
 
   function seek(n) {
@@ -183,7 +204,7 @@ export function trajectoryPlayer(send, present, setBusy) {
     if (playing) return commit(current.index)
     if (md.total < 2 || syncing) return
     playing = true
-    setBusy(true)
+    setBusy(true, fast.checked)
     readout()
     last = 0
     timer = requestAnimationFrame(tick)
@@ -248,7 +269,8 @@ export function trajectoryPlayer(send, present, setBusy) {
 
   function mount(id, options, rows, bytes, sizes) {
     cancelAnimationFrame(timer)
-    if (md?.token !== options?.token) coordinates.clear()
+    // Smooth windows omit the mesh. Discard those frames when switching back to lit playback.
+    if (md?.token !== options?.token || md?.animatedSurface !== options?.animatedSurface) coordinates.clear()
     sources = rows
     radii = sizes
     pending = null
@@ -291,10 +313,12 @@ export function trajectoryPlayer(send, present, setBusy) {
   el("first").onclick = first
   el("last").onclick = end
   track.oninput = () => {
-    if (!dragging) pending = null
+    if (!dragging) {
+      pending = null
+      setBusy(true, fast.checked)
+    }
     dragging = true
     playing = false
-    setBusy(true)
     frame.value = track.value
     cancelAnimationFrame(timer)
     timer = requestAnimationFrame(scrub)
@@ -321,6 +345,12 @@ export function trajectoryPlayer(send, present, setBusy) {
     else return
     event.preventDefault()
   })
-  panel.addEventListener("change",persist)
+  // Update the downloadable snapshot while paused. During motion the next
+  // pause/release sends the controls with the frame, never on every tick.
+  const controls = ["start","end","stride","reverse","loop","fast","unit","fps"].map(el)
+  panel.addEventListener("change", event => {
+    persist()
+    if (!playing && !dragging && controls.includes(event.target)) commit(current.index)
+  })
   return {mount, receive, fit, obsolete, get busy() { return playing || syncing || dragging }}
 }

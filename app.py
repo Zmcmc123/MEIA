@@ -64,7 +64,9 @@ from meia.state import (
     reset_visual_modules_from_style,
 )
 from meia.trajectory.controls import cell_controls, extraction_controls, indexed_upload, local_source
+from meia.trajectory.picker import trajectory_picker
 from meia.trajectory.playback import FORWARDED, trajectory_viewer
+from meia.trajectory.readers import FORMATS, Trajectory
 from meia.viewer import atom_viewer, create_3d_figure
 from meia.view_state import (
     AppliedViewState,
@@ -264,12 +266,12 @@ def _offer_upload_restore(active, payload_sha256: str | None, i18n: I18n) -> Non
 
 
 def _overwrite_form(
-    form_id: str, checkbox_key: str, apply_label: str, cancel_label: str, i18n: I18n,
+    form_id: str, checkbox_key: str, apply_label: str, cancel_label: str, i18n: I18n, *, ready=True,
 ) -> tuple[bool, bool]:
     """构型和快照共用提示与提交门槛，确认值只属于当前表单。"""
     with st.form(form_id, clear_on_submit=False):
         confirmed = st.checkbox(i18n.text("file.overwrite_confirm"), key=checkbox_key)
-        apply = st.form_submit_button(apply_label, type="primary")
+        apply = st.form_submit_button(apply_label, type="primary", disabled=not ready)
         cancel = st.form_submit_button(cancel_label)
     if apply and not confirmed:
         st.warning(i18n.text("file.overwrite_required"))
@@ -368,13 +370,42 @@ def _adopt_visual_state(session_state, active, state, baseline) -> None:
     _clear_buffered_visual_widgets(session_state)
 
 
-def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: bool, i18n: I18n) -> None:
+def _snapshot_source(active, reference, i18n):
+    """Use an already authorized source or require the user to select the original again."""
+    t = i18n.text
+    st.caption(t("md.snapshot_ref", file=reference.source_name, frame=reference.frame + 1, count=reference.count))
+    key = "meia_relink_" + reference.sha256
+    if st.checkbox(t("md.frame_only"), key=key + "_still"):
+        return True, None
+    indexed = st.session_state.get("meia_md_index")
+    for source in (active.trajectory if active else None, indexed[1] if indexed else None):
+        if reference.matches(source):
+            st.caption(t("md.linked", file=source.name))
+            return True, source
+    st.info(t("md.relink"))
+    file = trajectory_picker(i18n, key, relink=True)
+    if file is None:
+        file = st.file_uploader(t("md.reupload"), type=[ext[1:] for ext in FORMATS], key=key + "_upload")
+    return file is not None, file
+
+
+def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: bool, i18n: I18n,
+                            source=None) -> None:
     """先完成快照规范化与校验，成功后才同时替换会话状态。"""
     try:
-        activated, normalized_state = confirm_pending_snapshot(flow.pending, confirmed=confirmed)
+        if confirmed and source is not None and not isinstance(source, Trajectory):
+            source = Trajectory(source.name, source if isinstance(source, Path) else source.getvalue())
+        activated, normalized_state = confirm_pending_snapshot(flow.pending, confirmed=confirmed, source=source)
+    except (OSError, EOFError):
+        st.error(i18n.text("md.source_unavailable"))
+        return
     except (PresetError, TypeError, ValueError) as exc:
         st.error(i18n.error_text(exc, "file.snapshot_not_applied"))
         return
+    if activated.trajectory:
+        reference = flow.pending.snapshot.trajectory
+        session_state["meia_dt_" + activated.view_id] = reference.timestep_fs
+        session_state["meia_playback_" + activated.view_id] = reference.playback
     flow.complete()
     _adopt_visual_state(session_state, activated, normalized_state, normalized_state.style)
     session_state.pop(APPLIED_MEASUREMENTS_KEY, None)
@@ -384,7 +415,7 @@ def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: b
     if isinstance(pending, PendingUpload) and not pending.cancelled:
         session_state[PENDING_UPLOAD_KEY] = PendingUpload(pending.upload)
     session_state["meia_processed_selection_event_id"] = None
-    session_state["meia_notice"] = i18n.text("file.snapshot_applied")
+    session_state["meia_notice"] = i18n.text("md.snapshot_applied" if activated.trajectory else "file.snapshot_applied")
     st.rerun()
 
 
@@ -453,17 +484,19 @@ def _render_json_imports(active, visual_state, style_upload, snapshot_upload, co
             with snapshot_slot.container():
                 st.info(i18n.text("file.snapshot_pending", filename=snapshot_upload.name,
                                   source=flow.pending.source_name, count=flow.pending.atom_count))
+                reference = flow.pending.snapshot.trajectory
+                ready, source = _snapshot_source(active, reference, i18n) if reference else (True, None)
                 st.warning(i18n.text("file.snapshot_warning"))
                 apply_snapshot, cancel_snapshot = _overwrite_form(
                     f"meia_snapshot_import_form_{payload_sha256}", SNAPSHOT_CONFIRM_KEY,
-                    i18n.text("file.apply_snapshot"), i18n.text("file.cancel_snapshot"), i18n,
+                    i18n.text("file.apply_snapshot"), i18n.text("file.cancel_snapshot"), i18n, ready=ready,
                 )
             if cancel_snapshot:
                 flow.cancel()
                 st.session_state["meia_notice"] = i18n.text("file.snapshot_cancelled")
                 st.rerun()
-            if apply_snapshot:
-                _apply_pending_snapshot(st.session_state, flow, confirmed=apply_snapshot, i18n=i18n)
+            if apply_snapshot and ready:
+                _apply_pending_snapshot(st.session_state, flow, confirmed=apply_snapshot, i18n=i18n, source=source)
         if status is SnapshotImportStatus.CANCELLED:
             st.caption(i18n.text("file.snapshot_cancelled"))
             if st.button(i18n.text("file.retry_snapshot"), key="meia_snapshot_retry"):
@@ -791,7 +824,7 @@ def main() -> None:
         i18n.text("file.module"), expanded=st.session_state.get(ACTIVE_WORKSPACE_KEY) is None
     )
     with file_module:
-        structure_upload = st.file_uploader(
+        structure_upload = trajectory_picker(i18n, "meia_choose_trajectory") or st.file_uploader(
             i18n.text("file.upload_structure"), help=i18n.text("file.upload_structure_help"), key="meia_structure_upload"
         )
         try:

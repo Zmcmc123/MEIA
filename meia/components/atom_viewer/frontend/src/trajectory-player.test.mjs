@@ -55,7 +55,7 @@ function playerHarness(t) {
   const fields = new Map()
   const field = key => {
     if (!fields.has(key)) fields.set(key, {
-      setAttribute(){}, addEventListener(){}, querySelectorAll(){return []}, parentElement:{},
+      setAttribute(){}, addEventListener(type,cb){this[type]=cb}, querySelectorAll(){return []}, parentElement:{},
     })
     return fields.get(key)
   }
@@ -165,4 +165,85 @@ test("lit playback fetches only coordinate windows and commits on reaching the e
   tick(700)
   assert.equal(sent[1].event_type,"md_seek")
   assert.equal(sent[1].index,1)
+})
+
+test("restored trajectory controls round-trip on pause and when edited while idle", t => {
+  const {field} = playerHarness(t)
+  const sent = []
+  const player = trajectoryPlayer(msg => sent.push(msg), () => {}, () => {})
+  const playback = {start:2,end:9,stride:3,reverse:true,loop:false,fps:15,unit:"ps",smooth:true}
+  const md = {token:"key", index:6, total:12, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:12, playback}
+  player.mount("restored",md,[0])
+  assert.equal(field("md-start").value,3)
+  assert.equal(field("md-end").value,10)
+  assert.equal(field("md-fast").checked,true)
+  field("md-fps").value="24"
+  field("md").change({target:field("md-fps")})
+  assert.deepEqual(sent[0].playback,{...playback,fps:24})
+  assert.equal(sent[0].index,6)
+  player.mount("restored",{...md,ack:sent[0].event_id},[0])
+  field("md-play").onclick()
+  field("md-loop").checked=true
+  field("md").change({target:field("md-loop")})
+  assert.equal(sent.length,1)
+  field("md-play").onclick()
+  assert.deepEqual(sent[1].playback,{...playback,fps:24,loop:true})
+})
+
+test("smooth playback and scrub hide surfaces, switching back fetches fresh meshes", t => {
+  const {field, tick} = playerHarness(t)
+  const sent = [], drawn = [], hidden = []
+  const player = trajectoryPlayer(msg => sent.push(msg), item => drawn.push(item.scene.surface),
+    (busy, hide) => { if (hide) hidden.push(busy) })
+  const md = {token:"A", index:0, total:2, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:2}
+  const cells = [{axes:null,lines:[]}]
+  const window = {records:[0,1].map(index => ({index,cell:0})), cells}
+  player.mount("id",{...md, window, animatedSurface:false},[0],new Float32Array(6).buffer)
+  const fast = field("md-fast")
+  fast.checked = true
+  field("md-play").onclick()
+  tick(500)
+  field("md-play").onclick()
+  player.mount("id",{...md, index:1, animatedSurface:false, ack:sent.at(-1).event_id},[0])
+  const track = field("md-track")
+  track.value = "1"
+  track.oninput()
+  tick(600)
+  track.onchange()
+  assert.deepEqual(hidden,[true,true])
+  assert.deepEqual(drawn,[null,null])
+  assert.ok(sent.every(msg => msg.playback.smooth))
+  player.mount("id",{...md, animatedSurface:false, ack:sent.at(-1).event_id},[0])
+  fast.checked = false
+  field("md").change({target:fast})
+  player.mount("id",{...md, animatedSurface:true, ack:sent.at(-1).event_id},[0])
+  field("md-play").onclick()
+  tick(700)
+  assert.equal(sent.at(-1).event_type,"md_window")
+  const meshWindow = {cells, records:[{index:1, cell:0, mesh:[3,1]}], opacity:.5}
+  const frames = new Float32Array([0,0,0, 0,0,2, 1,0,2, 0,1,2, 0,0,0])
+  new Int32Array(frames.buffer).set([0,1,2],12)
+  player.receive({md_chunk:{token:"A", request:sent.at(-1).event_id, window:meshWindow}, frames:frames.buffer})
+  tick(800)
+  assert.equal(drawn.at(-1).faces.length,1)
+})
+
+test("surface vertices and faces stay with their own frame, even across gaps", () => {
+  const records=[{index:0,cell:0,pairs:1,mesh:[3,1]},{index:1,cell:0,pairs:0,mesh:[0,0]},
+    {index:2,cell:0,pairs:1,mesh:[3,1]}]
+  const data=new Float32Array(18+2*14), ints=new Int32Array(data.buffer)
+  for (const i of [0,1,2]) data.set([0,0,0,1,0,0],i*6)
+  for (const [offset,z] of [[18,2],[32,4]]) {
+    ints.set([0,1],offset)
+    data.set([0,0,z, 1,0,z, 0,1,z],offset+2)
+    ints.set([0,1,2],offset+11)
+  }
+  const cache=new Map(), meta={records,cells:[{axes:null,lines:[]}],opacity:.46}
+  storeCoordinates(cache,meta,data.buffer,2,3)
+  const show=i=>previewFrame(cache.get(i),[0,1],[[0,0,0],[0,0,0]],2,[.2,.2]).scene
+  assert.deepEqual(show(2).surface,{vertices:[[0,0,4],[1,0,4],[0,1,4]],faces:[[0,1,2]],opacity:.46})
+  assert.equal(show(1).surface,null)
+  assert.equal(show(0).surface.vertices[0][2],2)
+  assert.equal(show(2).bonds.length,1)
+  assert.throws(()=>storeCoordinates(cache,meta,data.slice(0,-1).buffer,2,3),/Invalid coordinate/)
 })
