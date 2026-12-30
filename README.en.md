@@ -15,6 +15,7 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 ## Features
 
 - **Import structures** from POSCAR, CONTCAR, CIF, XYZ, LAMMPS data and other formats.
+- **Play MD trajectories** from CP2K XYZ, EXTXYZ, PDB or LAMMPS text dumps. Track atoms, measure and extract one frame. Try the [synthetic water pair](examples/meia-water-pair.xyz) with its [cell file](examples/meia-water-pair.cell).
 - **Frame a view** in 3D and apply the same rotation, zoom and pan to 2D.
 - **Style the model** with separate 2D and 3D palettes, adjustable atom sizes, bonds, hydrogen bonds and unit cells.
 - **Highlight selected atoms** by changing their color, hiding neighbors or excluding them from depth fade.

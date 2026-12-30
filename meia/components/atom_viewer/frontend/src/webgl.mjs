@@ -187,7 +187,8 @@ export function createRenderer(graph, unavailable) {
   let coarse = null, spheres, rods
   let ordinary = 0
   function setAtoms(scene, selected) {
-    const large = scene.points.length > 10000
+    // Keep all instances. A coarser mesh during motion reduces triangle cost.
+    const large = scene.points.length > 10000 || (scene.playback && scene.points.length >= 512)
     if (large && !coarse) coarse = [createPrimitive(false, true), createPrimitive(true, true)];
     [rods, spheres] = large ? coarse : detail
     const buffers = instanceBuffers(scene, new Set(selected))

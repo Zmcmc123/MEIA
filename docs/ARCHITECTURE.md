@@ -69,3 +69,12 @@ RenderContext ──► meia.renderer.render_2d（projection → geometry → Ma
 - 3D SVG 共用相机、分块尺寸和 WebGL 着色器。`webgl.mjs` 依次读取原子、键与曲面，层间仅清空颜色缓冲，保留深度测试。`svg-lighting.mjs` 从近到远分配球体可见像素，按透明度合成公式拆出高光、阴影和轮廓。`svg-export.mjs` 将这些局部 PNG 与对应的矢量底色编组，键与曲面以透明 PNG 单独叠放，晶轴和图例仍是矢量。位图按已应用 DPI 渲染，所有结构层裁至取景窗口。
 - 相机确认事件向 2D 同步方向与可选的取景窗口。工作状态快照的 `viewport` 记录世界坐标原点、相机平面平移及宽高（Å），风格预设不携带构型专属的裁切。2D 保持等比例，按同一窗口裁切结构图层，图例和晶轴独立排版。全景恢复自动取景。图例和晶轴使用与预览相同的布局，临时选区轮廓不写入文件。
 - 风格和快照沿用 schema v7。可选的 `atoms.element_colors_3d` 只记录颜色覆盖，`atoms.brightness_3d`、`atoms.depth_fade` 和 `atoms.show_legend` 默认分别为 0.97、0.93 和 true。导出目标开关仅属于当前页面。
+
+## MD 轨迹
+
+- `meia/trajectory/readers.py` 建立文本帧的字节范围及元数据索引。上传内容由会话保留，配置的本地目录支持按文件位置读取。每条轨迹最多缓存 12 个解码帧，随原子数降低上限。XYZ 以行序为默认身份，PDB 和 LAMMPS 按编号排序，读取时验证原子数、编号集合及元素。LAMMPS 保留盒原点并把坐标相对化。
+- `meia/trajectory/controls.py` 提供映射、晶胞和提取。静态结构与轨迹共用 `CellOptions` 及现有的周期显示表单。源原子保持不变，晶胞转换作用于副本。工作状态快照嵌入当前帧的元素、坐标、晶胞和周期性，沿用 schema v7。批处理仍通过 `read_structure` 读取单个构型。
+- `ActiveWorkspace.view_id` 在同一条轨迹内稳定，`structure_id` 继续按实际坐标、元素、晶胞和周期性区分拓扑与预览缓存。组件修订附带帧号与结构身份。切帧后按源编号和所选晶胞副本更新测量镜像。过期请求和旧组件事件按令牌或修订拒绝。
+- `meia/trajectory/playback.py` 用 Streamlit fragment 隔离帧请求。常规播放共用成键、周期实例、氢键、`RenderContext` 和 `create_3d_figure`，省去物种统计、曲面和 Plotly 图对象。快速模式另跳过成键及成键展开。两种模式均保留全部源原子，遵循用户的隐藏和晶胞设置。暂停时重新解析完整的当前帧。
+- `trajectory-player.mjs` 按播放方向预取，单批最多 16 帧，按实例数缩减。浏览器缓存最多三批，复用相同的源编号、着色与半径。坐标、键、晶胞和测量基通过 zlib 压缩数据传输。播放时限制视图导出，停止后再以同步帧导出。WebGL 播放阶段达到 512 个可见原子实例时使用较低细分网格和 1 倍像素比。
+- 普通键与氢键的候选搜索复用 `distance_neighbors`。64 个原子以上的非周期构型和满足唯一镜像条件的正交盒用 SciPy cKDTree 生成候选，并用源坐标复算距离及周期偏移。小体系、斜晶胞和可能命中多个镜像的盒子使用 ASE。

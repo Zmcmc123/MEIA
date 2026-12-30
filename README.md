@@ -15,6 +15,7 @@ MEIA 是用于原子构型交互检查和出版级二维/三维示意图制作�
 ## 功能概览
 
 - **导入构型**　支持 POSCAR、CONTCAR、CIF、XYZ 和 LAMMPS data 等格式。
+- **播放 MD 轨迹**　载入 CP2K XYZ、EXTXYZ、PDB 或 LAMMPS 文本 dump，追踪原子、测量并提取当前帧。可试用[双水分子演示轨迹](examples/meia-water-pair.xyz)和[配套晶胞](examples/meia-water-pair.cell)。
 - **调整视角**　在 3D 中旋转、平移和缩放，将相同的取景范围应用到 2D。
 - **调整样式**　独立设置 2D 和 3D 配色，调整原子大小、化学键、氢键和晶胞。
 - **突出重点**　选中原子后，可单独调色、隐藏，或让它们不随远景变淡。

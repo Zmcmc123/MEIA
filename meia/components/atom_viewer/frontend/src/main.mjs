@@ -14,6 +14,7 @@ import { resolveHistory, sameMeasurementSpecs } from "./measurement.mjs"
 import { createRenderer } from "./webgl.mjs"
 import {downloadFile, encodeRaster, packImages, printCanvas} from "./image-export.mjs"
 import {svgImage} from "./svg-export.mjs"
+import {trajectoryPlayer} from "./trajectory-player.mjs"
 import "./styles.css"
 
 const graph = document.querySelector("#viewer")
@@ -71,9 +72,12 @@ function browserSessionStorage() {
 }
 
 
+// Frame IDs reject stale events, but should never invalidate a draft camera.
+const viewKey = revision => revision?.split(":frame")[0]
+
 function persistViewerSession() {
   if (!structureId || !viewRevision) return
-  saveViewerSessionState(browserSessionStorage(), structureId, viewRevision, {
+  saveViewerSessionState(browserSessionStorage(), structureId, viewKey(viewRevision), {
     draftCamera, crop,
     selectionModeActive, pythonSelectedIndices, draftSelectedIndices,
     angleStep: angleStepInput.value,
@@ -129,7 +133,7 @@ function setDirtyState() {
     !viewportMatches(draftViewport(), scene.viewport),
     !sameMeasurementSpecs(measurements.specs(), activeArgs.applied_measurements),
   )
-  button.disabled = state.disabled
+  button.disabled = state.disabled || player.busy
   button.textContent = text(
     state.state === "dirty" ? "camera.apply" : `camera.${state.state}`,
   )
@@ -170,7 +174,7 @@ function updateSelectionControls() {
     draftSelectedIndices.length === 0
     || waitingForSelection
   )
-  confirmSelectionButton.disabled = !dirty || waitingForSelection
+  confirmSelectionButton.disabled = !dirty || waitingForSelection || player.busy
   confirmSelectionButton.textContent = waitingForSelection
     ? text("selection.confirming")
     : text("selection.confirm")
@@ -246,7 +250,8 @@ function resizeCanvas(canvas, width, height, scale) {
 function render(exporting = false, snapshot = null) {
   if (!renderer || !scene) return
   const {width, height, total} = layout()
-  const scale = Math.min(moving && activeArgs.extreme_3d_interaction ? 1 : 2, window.devicePixelRatio || 1)
+  const reduce = (moving && activeArgs.extreme_3d_interaction) || (scene.playback && scene.points.length >= 512)
+  const scale = Math.min(reduce ? 1 : 2, window.devicePixelRatio || 1)
   if (viewerWrap.style.height !== total + "px") {
     viewerWrap.style.height = total + "px"
     graph.style.height = height + "px"
@@ -359,18 +364,45 @@ function syncSelectionTrace() {
   schedule()
 }
 
+let referenceBounds
+function lockExports(busy) {
+  for (const control of downloads) control.disabled = busy
+  if (busy) {
+    button.disabled = true
+    confirmSelectionButton.disabled = true
+  }
+}
+
+function presentFrame(item) {
+  scene = {...activeArgs.figure, ...item.scene, playback:true, surface:null, marks:[]}
+  axes = activeArgs.show_axes ? item.axes : null
+  hover.hidden = true
+  measurements.setScene(scene, structureId, activeArgs.export_measurements, true)
+  if (!renderer) return
+  renderer.setAtoms(scene, draftSelectedIndices)
+  renderer.setSurface(null)
+  schedule()
+}
+
+const player = trajectoryPlayer(event => Streamlit.setComponentValue(event), presentFrame, lockExports)
+
 function onRender(event) {
+  if (event.detail.args.md_chunk) return player.receive(event.detail.args)
   try {
     const args = event.detail.args
     applyViewerMessages(args.locale, args.messages)
+    if (args.trajectory) args.figure.replicas = args.trajectory.replicas
+    player.mount(args.structure_id,args.trajectory)
+    lockExports(player.busy)
     const next = normalizeCamera(args.applied_camera)
-    const changed = args.structure_id !== structureId || args.view_revision !== viewRevision
+    const changed = args.structure_id !== structureId || viewKey(args.view_revision) !== viewKey(viewRevision)
+    referenceBounds = player.fit(args.figure.bounds)
     const selection = normalizeAtomIndices(args.selected_atom_indices ?? [])
     const confirmed = pendingCameraId && args.applied_event_id === pendingCameraId
       && args.structure_id === structureId && camerasEqual(next, draftCamera)
     if (changed && !confirmed) {
       const saved = loadViewerSessionState(
-        browserSessionStorage(), args.structure_id, args.view_revision, args.applied_event_id,
+        browserSessionStorage(), args.structure_id, viewKey(args.view_revision), args.applied_event_id,
       )
       const state = saved && reconcileViewerSessionState(saved, selection, waitingForSelection)
       const viewport = args.figure.viewport
@@ -399,7 +431,7 @@ function onRender(event) {
     axes = args.show_axes ? args.axis_vectors : null
     axisCameras = args.axis_cameras
     scene = args.figure
-    bounds = scene.bounds
+    bounds = referenceBounds
     if (!renderer) renderer = createRenderer(graph, text("error.webgl"))
     renderer.setAtoms(scene, draftSelectedIndices)
     renderer.setSurface(scene.surface)
@@ -414,7 +446,7 @@ function onRender(event) {
     setDirtyState()
     setToolControlsEnabled(true)
     updateSelectionControls()
-    dispatchDownload(args)
+    if (!player.busy) dispatchDownload(args)
   } catch (error) {
     status.textContent = viewerMessages ? text("error.load", {detail:error.message}) : error.message
     setToolControlsEnabled(false)
@@ -435,6 +467,7 @@ for (const preset of presets) {
   preset.addEventListener("click", () => {
     const mode = preset.dataset.preset
     const target = scene.views[mode]
+    if (mode === "full") bounds = referenceBounds = player.fit(scene.bounds, true)
     crop = defaultCrop()
     if (target) {
       crop.origin = target.center
@@ -469,7 +502,10 @@ viewerWrap.addEventListener("pointermove", event => {
     const hit = y <= layout().height ? pickAtom(projectedAtoms, x, y, 1) : null
     hover.hidden = !hit
     if (hit) {
-      hover.textContent = scene.labels[hit.row]
+      const id = activeArgs.trajectory?.ids[scene.source[hit.row]]
+      hover.textContent = id == null ? scene.labels[hit.row] :
+        scene.symbols[hit.row] + " " + (scene.source[hit.row]+1) + " · ID " + id +
+        " · [" + (scene.imageShifts?.[hit.row] ?? [0,0,0]).join(",") + "]"
       hover.style.left = Math.max(0, Math.min(x + 12, viewerWrap.clientWidth - hover.offsetWidth - 4)) + "px"
       hover.style.top = Math.max(0, y - 32) + "px"
     }

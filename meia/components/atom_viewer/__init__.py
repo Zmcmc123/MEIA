@@ -167,6 +167,7 @@ def render_atom_viewer(
     export_2d_bytes: bytes | None = None,
     applied_event_id: str | None = None,
     applied_measurements: Sequence[Mapping[str, Any]] = (),
+    trajectory: dict | None = None,
 ) -> Any:
     """渲染 3D 组件并返回其最新用户确认事件。
 
@@ -180,9 +181,10 @@ def render_atom_viewer(
     if not isinstance(show_axes, bool):
         raise TypeError("show_axes must be a boolean")
     # 只序列化绘制用的实例和网格，跳过 Python 图对象中的重复轨迹。
-    figure_payload = _viewer_payload(figure)
+    figure_payload = figure if trajectory and isinstance(figure, dict) else _viewer_payload(figure)
     return _component(
         figure=figure_payload,
+        **({"trajectory": trajectory} if trajectory else {}),
         export_3d=export_3d,
         export_measurements=export_measurements,
         export_name=export_name,
@@ -207,3 +209,9 @@ def render_atom_viewer(
         key=key,
         default=None,
     )
+
+
+def send_trajectory_chunk(key, token, request, data=None, error=None):
+    """Keep the keyed iframe mounted while answering a single prefetch request."""
+    return _component(key=key, default=None, md_chunk={"token": token, "request": request, "error": error},
+                      frames=data)

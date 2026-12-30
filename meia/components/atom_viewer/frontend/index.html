@@ -94,6 +94,38 @@
           <rect id="selection-box" x="0" y="0" width="0" height="0"></rect>
         </svg>
       </div>
+      <section id="md" hidden>
+        <div class="md-line md-readout">
+          <strong id="md-counter"></strong><span id="md-meta"></span>
+          <span id="md-state" role="status"></span>
+        </div>
+        <input id="md-track" type="range" min="1" step="1" />
+        <div class="md-line">
+          <div class="md-transport">
+            <button type="button" id="md-first">|◀</button>
+            <button type="button" id="md-prev">◀</button>
+            <button type="button" id="md-play"></button>
+            <button type="button" id="md-next">▶</button>
+            <button type="button" id="md-last">▶|</button>
+          </div>
+          <label><span data-md="frame"></span><input id="md-frame" type="number" min="1" /></label>
+          <label id="md-time-label"><span data-md="time"></span>
+            <input id="md-time" type="number" step="any" />
+            <select id="md-unit"><option>fs</option><option>ps</option></select>
+          </label>
+          <label><select id="md-fps">
+            <option>1</option><option>2</option><option>5</option><option selected>10</option>
+            <option>15</option><option>24</option><option>30</option>
+          </select> FPS</label>
+        </div>
+        <div class="md-line md-options">
+          <label><span data-md="start"></span><input type="number" id="md-start" min="1" /></label>
+          <label><span data-md="end"></span><input type="number" id="md-end" min="1" /></label>
+          <label><span data-md="stride"></span><input type="number" id="md-stride" min="1" value="1" /></label>
+          <label><input type="checkbox" id="md-loop" checked /><span data-md="loop"></span></label>
+          <label><input type="checkbox" id="md-reverse" /><span data-md="reverse"></span></label>
+        </div>
+      </section>
       <div class="viewer-controls">
         <button id="apply-camera" type="button" disabled></button>
         <button id="download" data-format="png" type="button" class="tool-button" hidden></button>

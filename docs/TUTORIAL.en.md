@@ -47,6 +47,18 @@ The first structure file opens immediately. To replace an existing structure, co
 3. Check **I confirm replacing the currently imported structure** and click **Import Workspace Snapshot**. This replaces the structure in the current session and leaves the original file on disk unchanged.
 4. Look for CO₂ above the translucent surface and the water layer below. Sections 3–6 use this snapshot. The atom numbers in those sections refer to this structure only.
 
+### Play a trajectory and extract a frame
+
+1. Under **File**, upload [meia-water-pair.xyz](../examples/meia-water-pair.xyz). This synthetic 32-frame example demonstrates the controls. Plain XYZ uses row order for tracking, so reordering atoms of the same element cannot be detected. Use coordinates in Å.
+2. Under **Unit Cell & Periodicity**, choose **CP2K .cell (match steps)** and upload the [matching cell file](../examples/meia-water-pair.cell). Check periodic axes and apply. Duplicate or missing steps produce an error. Alternatively enter three lattice vectors or load a fixed reference cell. Without a cell, playback uses nonperiodic positions.
+3. Measure atoms `1 4` in 3D. Their separation changes from 2.900 Å in frame 1 to 3.350 Å in frame 9. Bond and hydrogen bond rules update each frame. Geometric thresholds alone cannot establish a chemical reaction. Choose **Full view** to fit the current coordinates.
+4. Frame numbers and play ranges start at 1. Stride 5 advances five frames. FPS controls target playback speed. If time is available, enter a value to find the nearest frame. In the viewer use Space to play or pause, arrows to step, Shift with arrows to move ten frames, and Home or End for the range limits.
+5. Pause and extract all source atoms before wrapping, replication or hiding. EXTXYZ preserves IDs, cell and periodic axes. XYZ includes only elements and positions. POSCAR requires a full cell and sorts atoms by element. Apply the view for a 2D preview with visible measurements. Workspace snapshots contain only the current structure.
+
+**Other inputs.** Multi-frame PDB accepts CP2K END blocks and MODEL / ENDMDL models. EXTXYZ uses Lattice, pbc and available IDs. LAMMPS `.lammpstrj` or `.dump` text snapshots require id and metal or real length units. Supply element, enter symbols in type order, or verify suggestions from a data file's Masses section. MEIA numbers atoms from 1 in sorted ID order. Hover to see the source ID. Coordinates are relative to the box origin. The first complete triplet among x, xs, xu and xsu is used. Unwrapped input is preserved. No continuity is inferred between frames. Enter the timestep in fs or leave it at zero if unknown. CP2K time is interpreted in fs. Energy is displayed as written.
+
+**Long trajectories.** Fast playback under **File** skips bonds, hydrogen bonds and bonded-group unwrapping. Cell wrapping and replicas remain available. Pause for full detail. Both modes defer surfaces and 2D previews until paused. Large previews may need manual refresh. At 512 visible instances, playback uses coarser geometry. Actual FPS depends on hardware and connectivity. Uploads retain the original file in memory. To index files on disk, set `MEIA_TRAJECTORY_DIR` before starting Streamlit and clear the uploader. Use a dedicated directory. Anyone with access to the app can view the listed trajectories. Keep the files unchanged while browsing.
+
 ## 3. Frame the 3D view and apply it to 2D
 
 The 3D view shows shaded spheres with outlines. Each half of a bond takes its color from the adjacent atom. Compose the figure in the upper view, then apply that framing to the 2D preview below.

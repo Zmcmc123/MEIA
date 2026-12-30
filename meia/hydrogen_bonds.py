@@ -8,7 +8,6 @@ from typing import Mapping, Sequence
 
 import numpy as np
 from ase import Atoms
-from ase.neighborlist import neighbor_list
 
 from .style import (
     HYDROGEN_BOND_MAX_DISTANCE,
@@ -20,7 +19,7 @@ from .style import (
 )
 from .bond_rules import (
     OverrideVisibility,
-    periodic_neighbor_source,
+    distance_neighbors,
 )
 from .geometry import clip_bond_to_spheres
 from .periodic_display import (
@@ -123,12 +122,7 @@ def resolve_hydrogen_bond_candidates(
     cutoff = float(
         np.nextafter(max(maximum, HYDROGEN_BOND_DONOR_MAX_DISTANCE), math.inf)
     )
-    first, second, distances, offsets = neighbor_list(
-        "ijdS",
-        periodic_neighbor_source(atoms),
-        cutoff=cutoff,
-        self_interaction=False,
-    )
+    first, second, distances, offsets = distance_neighbors(atoms, cutoff)
     is_hydrogen_oxygen = (atoms.numbers[first] == 1) & (atoms.numbers[second] == 8)
     hydrogens, oxygens = first[is_hydrogen_oxygen], second[is_hydrogen_oxygen]
     distances, offsets = distances[is_hydrogen_oxygen], offsets[is_hydrogen_oxygen]

@@ -837,7 +837,7 @@ def build_periodic_display(
     display_edges = _validate_graph_edges(len(atoms), matched_bonds)
     topology_edges = (
         display_edges
-        if topology_bonds is None
+        if topology_bonds is None or topology_bonds is matched_bonds
         else _validate_graph_edges(len(atoms), topology_bonds)
     )
     base_shifts, base_reasons, diagnostics = _base_image_shifts(

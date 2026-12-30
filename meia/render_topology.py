@@ -155,6 +155,8 @@ def build_render_topology(
     state: VisualizationState,
     *,
     structure_id: str | None = None,
+    playback: bool = False,
+    atoms_only: bool = False,
 ) -> RenderTopology:
     """Resolve expensive connectivity once without mutating the input structure.
 
@@ -163,18 +165,28 @@ def build_render_topology(
     """
     key = topology_key(atoms, state, structure_id=structure_id)
     cell_periodic = normalize_periodic_settings(atoms, state.style.cell_periodic)
-    bonds, _unused_settings, bond_resolution = _resolve_context_bonds(
-        atoms,
-        state.style.bonds,
-        state.atom_selection.bond_overrides,
-        resolve_active_bond_width(state.style.size_profiles),
-    )
-    rules_by_pair = {rule.pair: rule for rule in bonds.pair_rules}
-    periodic_topology_bonds = tuple(
-        bond
-        for bond in bond_resolution.matched
-        if rules_by_pair[bond.pair].participates_in_periodic_unwrap
-    )
+    if atoms_only:
+        if not playback:
+            raise ValueError("Atom-only preview is restricted to playback")
+        cell_periodic = replace(cell_periodic, unwrap_bonded_groups=False)
+        bonds = state.style.bonds
+        bond_resolution = BondResolution((), (), {})
+        periodic_topology_bonds = ()
+    else:
+        bonds, _unused_settings, bond_resolution = _resolve_context_bonds(
+            atoms,
+            state.style.bonds,
+            state.atom_selection.bond_overrides,
+            resolve_active_bond_width(state.style.size_profiles),
+        )
+        rules_by_pair = {rule.pair: rule for rule in bonds.pair_rules}
+        periodic_topology_bonds = tuple(
+            bond
+            for bond in bond_resolution.matched
+            if rules_by_pair[bond.pair].participates_in_periodic_unwrap
+        )
+        if len(periodic_topology_bonds) == len(bond_resolution.matched):
+            periodic_topology_bonds = bond_resolution.matched
     periodic_display = build_periodic_display(
         atoms,
         bond_resolution.matched,
@@ -190,7 +202,7 @@ def build_render_topology(
             ),
             min_angle_degrees=hydrogen_settings.min_angle_degrees,
         )
-        if hydrogen_settings.draw
+        if hydrogen_settings.draw and not atoms_only
         else ()
     )
     return RenderTopology(
@@ -201,8 +213,8 @@ def build_render_topology(
         periodic_topology_bonds=periodic_topology_bonds,
         periodic_display=periodic_display,
         hydrogen_bond_candidates=hydrogen_bond_candidates,
-        species=identify_species(atoms.get_chemical_symbols(), periodic_topology_bonds),
-        water_oxygens=slab_water_indices(atoms),
+        species=() if playback else identify_species(atoms.get_chemical_symbols(), periodic_topology_bonds),
+        water_oxygens=() if playback else slab_water_indices(atoms),
     )
 
 
