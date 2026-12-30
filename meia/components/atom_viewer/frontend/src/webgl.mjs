@@ -230,7 +230,9 @@ export function createRenderer(graph, unavailable) {
       }
       spheres = quad
     }
-    const buffers = instanceBuffers(scene, new Set(selected))
+    const highlights = new Set(selected)
+    for (const index of scene.dynamic ?? []) highlights.add(index)
+    const buffers = instanceBuffers(scene, highlights)
     upload(spheres, buffers.balls)
     upload(rods, buffers.rods)
     ordinary = buffers.ordinary

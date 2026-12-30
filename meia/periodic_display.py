@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from itertools import product
 from numbers import Integral
 from types import MappingProxyType
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 import numpy as np
 from ase import Atoms
@@ -169,6 +169,13 @@ class _GraphEdge:
     offset: LatticeShift
 
 
+class PeriodicLink(NamedTuple):
+    """Only connectivity is needed to identify species during playback."""
+    i: int
+    j: int
+    offset: LatticeShift
+
+
 _AdjacencyEntry = tuple[int, int, LatticeShift]
 
 
@@ -292,7 +299,7 @@ def _validate_graph_edges(
 
 def _build_adjacency(
     atom_count: int,
-    edges: Sequence[_GraphEdge | ResolvedBond],
+    edges: Sequence[_GraphEdge | ResolvedBond | PeriodicLink],
 ) -> tuple[tuple[_AdjacencyEntry, ...], ...]:
     adjacency: list[list[_AdjacencyEntry]] = [[] for _ in range(atom_count)]
     for edge_id, edge in enumerate(edges):
@@ -442,7 +449,7 @@ def _propagate_shifts(
 
 
 def finite_bonded_groups(
-    atom_count: int, topology_bonds: Sequence[ResolvedBond],
+    atom_count: int, topology_bonds: Sequence[ResolvedBond | PeriodicLink],
 ) -> Iterator[dict[int, tuple[int, ...]]]:
     """从源拓扑逐组返回有限基团的邻居表，独立于显示像及晶胞副本。
 

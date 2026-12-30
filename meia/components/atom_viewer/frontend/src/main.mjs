@@ -14,6 +14,8 @@ import { resolveHistory, sameMeasurementSpecs } from "./measurement.mjs"
 import { createRenderer } from "./webgl.mjs"
 import {downloadFile, encodeRaster, packImages, printCanvas} from "./image-export.mjs"
 import {svgImage} from "./svg-export.mjs"
+import {movieControls} from "./movie.mjs"
+import {TrackingHistory} from "./tracking.mjs"
 import {trajectoryPlayer} from "./trajectory-player.mjs"
 import "./styles.css"
 
@@ -43,6 +45,7 @@ const presets = [...document.querySelectorAll("[data-preset]")]
 const DRAG_THRESHOLD = 5
 const defaultCrop = () => ({origin:null, pan:[0,0], span:null, zoom:1})
 let crop = defaultCrop()
+let historyLines = new TrackingHistory()
 let renderer, scene, bounds, view, axes, axisCameras, activeArgs
 let structureId, viewRevision, viewerLocale, viewerMessages
 let appliedCamera, draftCamera, projectedAtoms = []
@@ -247,22 +250,23 @@ function resizeCanvas(canvas, width, height, scale) {
   }
 }
 
-function render(exporting = false, snapshot = null) {
+function render(exporting = false, snapshot = null, capture = null) {
   if (!renderer || !scene) return
-  const {width, height, total} = layout()
+  const {width, height, total} = capture ?? layout()
   const reduce = (moving && activeArgs.extreme_3d_interaction) ||
     (scene.smoothPlayback && (renderer.software || scene.points.length >= 5000))
-  const scale = Math.min(reduce ? 1 : 2, window.devicePixelRatio || 1)
+  const scale = capture?.scale ?? Math.min(reduce ? 1 : 2, window.devicePixelRatio || 1)
   // Resolve thin bonds and atom contours at up to 2x on hardware. Keep
   // overlay labels at screen density and cap the offscreen pixel budget.
-  const sceneScale = scene.smoothPlayback && !reduce
+  const sceneScale = !capture && scene.smoothPlayback && !reduce
     ? Math.max(1, Math.min(2, Math.sqrt(2500000 / (width * height)))) : scale
   if (viewerWrap.style.height !== total + "px") {
     viewerWrap.style.height = total + "px"
     graph.style.height = height + "px"
   }
   resizeCanvas(graph, width, height, sceneScale)
-  view = frame(bounds, draftCamera, crop, width, height)
+  const focus = historyLines.origin ? {...crop, origin:historyLines.origin, pan:[0,0]} : crop
+  view = frame(bounds, draftCamera, focus, width, height)
   projectedAtoms = projectAtoms(scene, view, width, height)
   // A planar molecule has no distant layer. Do not fade the entire molecule.
   let near = -Infinity, far = Infinity
@@ -275,16 +279,17 @@ function render(exporting = false, snapshot = null) {
   if (exporting) {
     target = printCanvas(graph, renderer, scene, view, width, height, total, activeArgs.export_dpi)
   } else {
-    renderer.draw(view, scene, width, false, moving && activeArgs.extreme_3d_interaction)
+    renderer.draw(view, scene, width, false, !capture && moving && activeArgs.extreme_3d_interaction)
     resizeCanvas(target, width, total, scale)
     const ctx = target.getContext("2d")
     ctx.setTransform(scale, 0, 0, scale, 0, 0)
     ctx.clearRect(0, 0, width, total)
   }
   const ctx = target.getContext("2d")
+  if (!exporting) historyLines.draw(ctx, view, width, height)
   drawAnnotations(ctx, width, height, draftCamera, axes, scene, projectedAtoms,
-                  new Set(exporting ? [] : draftSelectedIndices))
-  if (!exporting || activeArgs.export_measurements) {
+                  new Set(exporting ? [] : [...draftSelectedIndices, ...(scene.dynamic ?? [])]))
+  if ((!exporting && !capture) || activeArgs.export_measurements) {
     const marks = measurements.marks(view, projectedAtoms, width, height, exporting, snapshot)
     drawMeasurementMarks(ctx, marks, width, height)
   }
@@ -383,24 +388,65 @@ function setPlaybackBusy(busy, hideSurface = false) {
   }
 }
 
-function presentFrame(item) {
-  scene = {...activeArgs.figure, ...item.scene, smoothPlayback:item.smoothPlayback, marks:[]}
+function presentFrame(item, capture = null) {
+  scene = {...activeArgs.figure, ...item.scene, smoothPlayback:item.smoothPlayback, marks:[],
+    dynamic:item.selected}
+  historyLines.record(scene, activeArgs.trajectory, item)
   axes = activeArgs.show_axes ? item.axes : null
   hover.hidden = true
   measurements.setScene(scene, structureId, activeArgs.export_measurements, true)
   if (!renderer) return
   renderer.setAtoms(scene, draftSelectedIndices)
   renderer.setSurface(scene.surface)
-  render()
+  render(false, null, capture)
+}
+
+function movieSetup(width, dimension) {
+  const size = layout()
+  const height = Math.max(64, 2*Math.round(width*size.total/size.width/2))
+  if (height > 1920 || width*height > 2400000) throw new RangeError("Frame size")
+  const viewport = {origin:view.origin, pan:view.pan, width:view.width, height:view.height}
+  const parameters = {height, matrix:view.matrix, viewport}
+  if (dimension === "2d") return parameters
+  const original = {scene, axes, historyLines}
+  historyLines = new TrackingHistory()
+  const canvas = document.createElement("canvas")
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext("2d", {willReadFrequently:true})
+  const scale = width/size.width
+  return {...parameters,
+    capture(item) {
+      if (!renderer) throw new Error("WebGL")
+      presentFrame(item, {...size, scale})
+      ctx.fillStyle = "white"
+      ctx.fillRect(0,0,width,height)
+      ctx.drawImage(graph,0,0,width,Math.round(size.height*scale))
+      ctx.drawImage(annotations,0,0,width,height)
+      return ctx.getImageData(0,0,width,height).data.buffer
+    },
+    restore() {
+      scene = original.scene
+      axes = original.axes
+      historyLines = original.historyLines
+      measurements.setScene(scene, structureId, activeArgs.export_measurements, true)
+      if (!renderer) return
+      renderer.setAtoms(scene, draftSelectedIndices)
+      renderer.setSurface(scene.surface)
+      render()
+    }}
 }
 
 const player = trajectoryPlayer(event => Streamlit.setComponentValue(event), presentFrame, setPlaybackBusy)
+
+const movie = movieControls(player, movieSetup)
 
 function onRender(event) {
   if (event.detail.args.md_chunk) return player.receive(event.detail.args)
   try {
     const args = event.detail.args
     if (player.obsolete(args.trajectory)) return
+    movie.mount(args)
     applyViewerMessages(args.locale, args.messages)
     if (args.trajectory) args.figure.replicas = args.trajectory.replicas
     player.mount(args.structure_id,args.trajectory,args.figure.source,args.coordinates,args.figure.radii)
@@ -441,7 +487,8 @@ function onRender(event) {
     appliedCamera = next
     axes = args.show_axes ? args.axis_vectors : null
     axisCameras = args.axis_cameras
-    scene = args.figure
+    scene = {...args.figure, dynamic:args.trajectory?.selected}
+    historyLines.record(scene, args.trajectory, args.trajectory)
     bounds = referenceBounds
     if (!renderer) renderer = createRenderer(graph, text("error.webgl"))
     if (args.trajectory) {

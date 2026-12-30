@@ -815,6 +815,8 @@ def render_2d(
     fig=None,
     ax=None,
     measurements=(),
+    motion_selection=(),
+    motion_paths=(),
 ) -> plt.Figure:
     """用渲染引擎生成 2D 扁平化图；原子副本、键、氢键与隐藏原子全部来自渲染上下文。"""
     config = render_context.config
@@ -869,6 +871,22 @@ def render_2d(
         symbols = atoms.get_chemical_symbols()
         entries = effective_config.element_legend(symbols[i] for i in proj.source_atom_indices)
         _draw_element_legend(fig, entries, render_context.lattice_axes is not None)
+    if motion_selection or motion_paths:
+        axes = fig.axes[0]
+        marked = set(motion_selection)
+        for i, atom in enumerate(proj.source_atom_indices):
+            if atom in marked:
+                axes.add_patch(Circle(proj.positions_2d[i], 1.12*proj.radii_2d[i], fill=False,
+                                      edgecolor="#eb9604", linewidth=1.5, zorder=1e8))
+        colors = ("#087f85", "#c05224", "#7459bf", "#2473ba")
+        for n, path in enumerate(motion_paths):
+            points = []
+            for point, jump in path:
+                if jump:
+                    points.append([np.nan, np.nan])
+                points.append((point @ proj.rotation_matrix * proj.scale - proj.offset)[:2])
+            if points:
+                axes.plot(*np.asarray(points).T, color=colors[n % len(colors)], linewidth=1.5, zorder=1e8)
     if measurements:
         _draw_measurements(fig.axes[0], atoms, proj, measurements)
     return fig

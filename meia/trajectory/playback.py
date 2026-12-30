@@ -15,7 +15,8 @@ from ..measurements import measurement_cell
 from ..periodic_display import lattice_axis_vectors
 from ..viewer import atom_viewer, unit_cell_lines
 from .channel import local_channel
-from .motion import MotionGeometry
+from .motion import MotionGeometry, Tracking, selected_members
+from .movie import MovieWriter
 from .snapshot import PlaybackSettings
 
 VIEWER = "meia_3d_viewer"
@@ -44,7 +45,7 @@ def window_size(active, state, *, smooth=False):
     return min(limit, max(1, 256_000 // (len(active.atoms) * copies)))
 
 
-def coordinate_window(active, indices, timestep, *, state, smooth=False):
+def coordinate_window(active, indices, timestep, *, state, smooth=False, tracking=Tracking()):
     """Pack a bounded set of source positions for the existing RenderContext instances."""
     source = active.trajectory
     if (not isinstance(indices, list) or not 0 < len(indices) <= window_size(active, state, smooth=smooth)
@@ -52,7 +53,7 @@ def coordinate_window(active, indices, timestep, *, state, smooth=False):
         raise ValueError("Invalid coordinate window")
     records, cells, bases, geometry = [], [], {}, []
     animated = _animated_surface(state, smooth)
-    motion = MotionGeometry(active.atoms, state)
+    motion = MotionGeometry(active.atoms, state, tracking.species)
     show_cell = motion.settings.show_unit_cell
     # All position rows come first, then each frame’s bond pairs and optional mesh.
     shifted = motion.settings.wrap_into_cell or motion.settings.unwrap_bonded_groups
@@ -71,6 +72,8 @@ def coordinate_window(active, indices, timestep, *, state, smooth=False):
         info["cell"] = bases[key]
         records.append(info)
         shifts, edges = motion.resolve(atoms)
+        if tracking.species:
+            info["selected"] = motion.selected
         geometry.append(edges.astype("<i4", copy=False).tobytes())
         info["pairs"] = len(edges)
         if animated:
@@ -101,6 +104,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
     source = active.trajectory
     token = uuid4().hex
     timestep = st.session_state.get("meia_dt_" + source.token, 0.)
+    tracking = st.session_state.get("meia_track_" + source.token, Tracking())
     controls_key = "meia_playback_" + source.token
     settings = state.style.cell_periodic
     fit = repr((active.cell_options.token, settings.a, settings.b, settings.c, settings.show_unit_cell,
@@ -117,7 +121,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         return bool(controls and controls.smooth)
 
     def window(indices):
-        return coordinate_window(active, indices, timestep, state=state, smooth=smooth_playback())
+        return coordinate_window(active, indices, timestep, state=state, smooth=smooth_playback(), tracking=tracking)
 
     def mount(context, **kwargs):
         nonlocal animated, channel
@@ -127,6 +131,8 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         animated = _animated_surface(state, smooth)
         instances = context.periodic_display.atom_instances
         options = dict(frame_info(active, active.frame, timestep), total=len(source.frames),
+                       tracking=asdict(tracking),
+                       selected=selected_members(active.atoms, context.periodic_topology_bonds, tracking.species),
                        messages=i18n.bundle("player"), token=token, fit=fit,
                        wrap=settings.wrap_into_cell, unwrap=settings.unwrap_bonded_groups, animatedSurface=animated,
                        pbc=active.atoms.pbc.tolist(), windowSize=size, ids=source.ids.tolist(), ack=last_seek,
@@ -138,7 +144,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         if first or animated != previous:
             # Only warm a short window for costly ASE readers or long files.
             count = min(len(source.frames), size)
-            if len(source.frames) > size or source.kind != "xyz" or source.name.lower().endswith(".extxyz"):
+            if tracking.species or len(source.frames) > size or source.kind != "xyz" or source.name.lower().endswith(".extxyz"):
                 count = min(count, 32)
             start = min(active.frame, len(source.frames) - count)
             try:
@@ -146,12 +152,11 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
             except ValueError:
                 # A malformed future frame must not block loading a valid frame.
                 options["window"], data = window([active.frame])
-            channel = None
-            if len(options["window"]["records"]) < len(source.frames):
-                # Never use the UI's mutable frame cache or session_state in a worker.
-                reader = replace(active, trajectory=source.fork())
-                channel = local_channel(partial(coordinate_window, reader, timestep=timestep,
-                                                state=state, smooth=smooth))
+            # Keep the channel for movie export even when all frames fit in the first window.
+            reader = replace(active, trajectory=source.fork())
+            channel = local_channel(partial(coordinate_window, reader, timestep=timestep,
+                                            state=state, smooth=smooth, tracking=tracking),
+                                    movie=partial(MovieWriter, reader, state, tracking, smooth))
         if channel is not None:
             options["channel"] = channel.options
         with slot:

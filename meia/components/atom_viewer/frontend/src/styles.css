@@ -385,3 +385,12 @@ body {
 #md [hidden] { display:none; }
 
 #md-device { margin-top:.45rem; font-size:.75rem; color:#566879; overflow-wrap:anywhere; }
+
+#movie { margin-top:.55rem; border-top:1px solid #dce3eb; padding-top:.5rem; }
+#movie summary { color:#105a65; font-weight:600; cursor:pointer; }
+#movie-help { color:#526577; margin:.45rem 0; font-size:.8rem; }
+#movie-list { width:10rem; font:inherit; padding:.35rem; border-radius:.3rem; border:1px solid #ced8e0; }
+#movie #movie-start { background:#136975; color:white; }
+#movie-status, #movie-download { margin-top:.4rem; overflow-wrap:anywhere; }
+#movie-download { font-weight:600; color:#126b77; }
+#movie-image, #movie-video { max-width:100%; max-height:430px; display:block; margin:.55rem auto; }

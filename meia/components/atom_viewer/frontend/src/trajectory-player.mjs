@@ -80,6 +80,16 @@ export function previewFrame({record, cell, values, edges, mesh}, sources, repli
   return {...record, axes, scene:{points, imageShifts, measurementCell, lines, bonds, surface}}
 }
 
+export async function fetchWindow(channel, indices) {
+  const response = await fetch(channel.url, {mode:"same-origin", cache:"no-store",
+    headers:{"X-Meia-Key":channel.key, "X-Meia-Indices":JSON.stringify(indices)}})
+  if (!response.ok) throw new Error("Window unavailable")
+  const packet = await response.arrayBuffer()
+  const length = new DataView(packet).getUint32(0,true)
+  const window = JSON.parse(new TextDecoder().decode(new Uint8Array(packet,4,length)))
+  return {window, frames:new Uint8Array(packet,4+length)}
+}
+
 export function trajectoryPlayer(send, present, setBusy, clock = () => performance.now()) {
   const el = id => document.getElementById("md-" + id)
   const panel = document.getElementById("md")
@@ -87,6 +97,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
   const play = el("play"), state = el("state")
   const coordinates = new Map(), fast = el("fast")
   const capacity = () => md.windowSize + Math.min(128, md.windowSize)
+  let exporting = false
   let sources, radii, waitingFor
   let source, md, current, playing = false, syncing = false, pending, serial = 0
   let timer, last, failure, dragging = false, reference, fitKey
@@ -152,6 +163,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
       step != null && t.step + " " + step,
       energy != null && "E " + energy,
       current.scene?.surface && t.surface,
+      md.tracking?.species.length && t.matches + " " + (current.selected?.length ?? 0),
       playing && actualFps && actualFps + " FPS",
     ].filter(Boolean).join("    ·    ")
     if (!dragging) {
@@ -175,7 +187,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
     if (!entry) return false
     const frame = fast.checked && entry.mesh ? {...entry, mesh:null} : entry
     current = previewFrame(frame, sources, md.replicas, md.ids.length, radii)
-    present({...current, smoothPlayback:fast.checked})
+    present({...current, stepBy:(range().reverse ? -1 : 1)*range().stride, smoothPlayback:fast.checked})
     readout()
     state.textContent = !fast.checked && current.mesh && !current.scene.surface ? md.messages.noSurface : ""
     return true
@@ -187,14 +199,8 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
     const event = {event_type:"md_window", token:md.token, event_id:pending, indices}
     if (md.channel) {
       try {
-        const response = await fetch(md.channel.url, {mode:"same-origin", cache:"no-store",
-          headers:{"X-Meia-Key":md.channel.key, "X-Meia-Indices":JSON.stringify(indices)}})
-        if (!response.ok) throw new Error("Window unavailable")
-        const packet = await response.arrayBuffer()
-        const length = new DataView(packet).getUint32(0,true)
-        const window = JSON.parse(new TextDecoder().decode(new Uint8Array(packet,4,length)))
-        receive({md_chunk:{token:event.token,request:event.event_id,window},
-          frames:new Uint8Array(packet,4+length)})
+        const {window, frames} = await fetchWindow(md.channel, indices)
+        receive({md_chunk:{token:event.token,request:event.event_id,window}, frames})
         return
       } catch {
         if (pending !== event.event_id || md?.token !== event.token) return
@@ -317,7 +323,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
   }
 
   function obsolete(options) {
-    return md && options?.token === md.token && (dragging || (syncing && options.ack !== waitingFor))
+    return md && options?.token === md.token && (exporting || playing || dragging || (syncing && options.ack !== waitingFor))
   }
 
   function mount(id, options, rows, bytes, sizes) {
@@ -388,7 +394,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
     if (range().end < range().start) el(key === "start" ? "end" : "start").value = el(key).value
   }
   window.addEventListener("keydown", event => {
-    if (!md || syncing || event.metaKey || event.ctrlKey || event.altKey ||
+    if (!md || syncing || exporting || event.target.closest?.("#movie") || event.metaKey || event.ctrlKey || event.altKey ||
         event.target.matches("input,select,textarea,[contenteditable]")) return
     if (event.code === "Space") toggle()
     else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -405,5 +411,5 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
     persist()
     if (!playing && !dragging && controls.includes(event.target)) commit(current.index)
   })
-  return {mount, receive, fit, obsolete, get busy() { return playing || syncing || dragging }}
+  return {mount, receive, fit, obsolete, range, set exporting(value) { exporting = value }, get busy() { return playing || syncing || dragging }}
 }

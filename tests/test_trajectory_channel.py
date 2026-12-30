@@ -2,14 +2,19 @@
 from dataclasses import replace
 from functools import partial
 import json
+from io import BytesIO
+from zipfile import ZipFile
 from unittest.mock import patch
 
-from tornado.testing import AsyncHTTPTestCase
+from tornado.testing import AsyncHTTPTestCase, gen_test
+from tornado.websocket import websocket_connect
 from tornado.web import Application
 
 from meia.presets import load_default_style
 from meia.state import initial_state
 from meia.trajectory import channel
+from meia.trajectory.motion import Tracking
+from meia.trajectory.movie import MovieWriter
 from meia.trajectory.playback import coordinate_window
 from meia.trajectory.readers import Trajectory
 from meia.workspace import ActiveWorkspace
@@ -23,7 +28,8 @@ class TestFrameChannel(AsyncHTTPTestCase):
         self.original = tr
         state = initial_state(active.atoms, load_default_style())
         read = partial(coordinate_window, replace(active, trajectory=tr.fork()), timestep=0., state=state)
-        self.reader = channel.WindowChannel("test", "/_meia/frames", read)
+        movie = partial(MovieWriter, active, state, Tracking(), False)
+        self.reader = channel.WindowChannel("test", "/_meia/frames", read, movie)
         channel._register(app, self.reader)
         return app
 
@@ -46,3 +52,21 @@ class TestFrameChannel(AsyncHTTPTestCase):
                 assert self.fetch(url, headers={**headers, "X-Meia-Indices": indices}).code == 400
             client.return_value = None
             assert self.fetch(url, headers=headers).code == 404
+
+    @gen_test
+    async def test_movie_channel_accepts_one_frame_at_a_time_and_returns_zip(self):
+        url = self.get_url(self.reader.options["url"] + "/movie").replace("http://", "ws://")
+        spec = dict(key=self.reader.options["key"], dimension="3d", format="png", fps=10,
+                    indices=[1, 0], width=100, height=64)
+        with patch.object(channel.runtime, "get_instance"):
+            ws = await websocket_connect(url)
+            try:
+                await ws.write_message(json.dumps(spec))
+                for _ in spec["indices"]:
+                    assert await ws.read_message() == "ready"
+                    await ws.write_message(bytes([255,0,0,255]) * 6400, binary=True)
+                with ZipFile(BytesIO(await ws.read_message())) as images:
+                    assert len(images.namelist()) == 2
+                assert await ws.read_message() == "done"
+            finally:
+                ws.close()

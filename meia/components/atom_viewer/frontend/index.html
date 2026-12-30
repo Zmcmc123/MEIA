@@ -127,6 +127,32 @@
           <label><input type="checkbox" id="md-fast" /><span data-md="fast"></span></label>
         </div>
         <div id="md-device"><strong id="md-periodic"></strong> · <span data-md="renderer"></span> · <span id="md-gpu"></span></div>
+        <details id="movie">
+          <summary data-md="movie"></summary>
+          <div id="movie-help"></div>
+          <div class="md-line" id="movie-settings">
+            <label><span data-md="projection"></span>
+              <select id="movie-dimension"><option value="3d">3D</option><option value="2d">2D</option></select>
+            </label>
+            <label><span data-md="format"></span>
+              <select id="movie-format"><option value="mp4">MP4</option><option value="gif">GIF</option>
+                <option value="webm">WebM</option><option value="png">PNG (ZIP)</option></select>
+            </label>
+            <label><span data-md="width"></span>
+              <select id="movie-width"><option>640</option><option selected>960</option><option>1280</option></select>
+            </label>
+            <label><span data-md="keyframes"></span><input type="text" id="movie-list" placeholder="1, 5-10, 16" /></label>
+            <button type="button" id="movie-start" data-md="generate"></button>
+            <button type="button" id="movie-preview" data-md="preview2d"></button>
+          </div>
+          <div class="md-line">
+            <span id="movie-status" role="status"></span>
+            <button type="button" hidden id="movie-cancel" data-md="cancel"></button>
+            <a hidden id="movie-download" download data-md="saveMovie"></a>
+          </div>
+          <video id="movie-video" controls loop playsinline muted hidden></video>
+          <img id="movie-image" hidden alt="" />
+        </details>
       </section>
       <div class="viewer-controls">
         <button id="apply-camera" type="button" disabled></button>

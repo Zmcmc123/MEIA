@@ -83,8 +83,14 @@ test("local playback and scrub draw before committing exactly one frame per paus
   const md = {token:"A", index:0, total:4, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:4}
   const window = {records:[0,1,2,3].map(index=>({index,cell:0})), cells:[{axes:null,lines:[]}]}
   player.mount("id",{...md,window},[0],new Float32Array(12).buffer)
+  // Inline status/preview height changes can repeat the same component render.
+  player.exporting = true
+  assert.ok(player.obsolete(md))
+  assert.ok(!player.obsolete({...md, token:"new"}))
+  player.exporting = false
   field("md-fast").checked = true
   field("md-play").onclick()
+  assert.ok(player.obsolete(md))
   draw(500)
   assert.deepEqual(drawn,[1])
   assert.equal(sent.length,0)

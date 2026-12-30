@@ -65,6 +65,7 @@ from meia.state import (
 )
 from meia.trajectory.controls import cell_controls, extraction_controls, indexed_upload, local_source
 from meia.trajectory.picker import trajectory_picker
+from meia.trajectory.panels import analysis_panel, tracking_controls
 from meia.trajectory.playback import FORWARDED, trajectory_viewer
 from meia.trajectory.readers import FORMATS, Trajectory
 from meia.viewer import atom_viewer, create_3d_figure
@@ -634,6 +635,8 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                             or st.session_state[elements_key] or st.session_state.get(species_key)):
                         st.session_state["meia_pending_atom_selection_indices"] = submitted.selected_atom_indices
                         st.rerun()
+            if active.trajectory:
+                tracking_controls(active, visual_state, topology.species, i18n)
             surface_state = render_surface_controls(active, visual_state, i18n)
             if surface_state.surface != visual_state.surface:
                 commit(surface_state)
@@ -885,6 +888,7 @@ def main() -> None:
                           lambda candidate: _change_frame(candidate, visual_state), render_frame)
     else:
         render_frame(active)
+    analysis_panel(active, i18n)
 
 
 def _render_frame(active, visual_state, i18n, mount, export_name, download_container,

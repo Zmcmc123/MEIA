@@ -1,21 +1,40 @@
 """Pack ordinary bond endpoints and periodic image shifts for the WebGL instances."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import combinations_with_replacement
 
 import numpy as np
 from ase.data import atomic_numbers, chemical_symbols
 
 from ..bond_rules import distance_neighbors
-from ..periodic_display import _graph_center, _in_cell_shifts, _propagate_shifts
+from ..periodic_display import PeriodicLink, _graph_center, _in_cell_shifts, _propagate_shifts
 from ..render_topology import build_render_topology
+from ..species import identify_species
 from ..state import _generated_pair_rule
+
+
+@dataclass(frozen=True)
+class Tracking:
+    species: tuple[str, ...] = ()
+    trails: tuple[int, ...] = ()
+    length: int = 50
+    follow: int | None = None
+
+
+def selected_members(atoms, links, species):
+    if not species:
+        return []
+    groups = identify_species(atoms.get_chemical_symbols(), links)
+    return sorted(int(i) for group in groups if group.key in species for member in group.members for i in member)
 
 
 class MotionGeometry:
     """Resolve the single-cell case in arrays and defer complex cases to the full graph."""
 
-    def __init__(self, atoms, state):
+    def __init__(self, atoms, state, species=()):
+        self.species = species
+        self.selected = []
         self.state = state
         self.settings = state.style.cell_periodic
         self.hidden = {item.atom_index for item in state.atom_selection.hidden_atoms}
@@ -57,17 +76,26 @@ class MotionGeometry:
         i, j, offsets = i[match], j[match], offsets[match]
         shifts = (np.asarray(_in_cell_shifts(atoms)) if self.settings.wrap_into_cell
                   else np.zeros((len(atoms), 3), dtype=int))
-        if self.settings.unwrap_bonded_groups and atoms.pbc.any():
+        unwrap = self.settings.unwrap_bonded_groups and atoms.pbc.any()
+        if unwrap or self.species:
             topology = self.group[z[i], z[j]]
-            if not _place_finite_groups(z, shifts, i[topology], j[topology], offsets[topology]):
+            links = i[topology], j[topology], offsets[topology]
+            if unwrap and not _place_finite_groups(z, shifts, *links):
                 return self._full(atoms)
+            if self.species:
+                # Use all matched topology edges, even if a bond or its endpoints are hidden.
+                rows = zip(*(col.tolist() for col in links))
+                edges = [PeriodicLink(a, b, tuple(offset)) for a, b, offset in rows]
+                self.selected = selected_members(atoms, edges, self.species)
         visible = self.draw[z[i], z[j]] & (self.rows[i] >= 0) & (self.rows[j] >= 0)
         # Never draw a long line between opposite sides of a wrapped box.
         visible &= np.all(shifts[i] + offsets == shifts[j], axis=1)
         return shifts, np.column_stack((self.rows[i[visible]], self.rows[j[visible]]))
 
     def _full(self, atoms):
-        display = build_render_topology(atoms, self.state, playback=True).periodic_display
+        topology = build_render_topology(atoms, self.state, playback=True)
+        self.selected = selected_members(atoms, topology.periodic_topology_bonds, self.species)
+        display = topology.periodic_display
         keys = ((a.source_atom_index, a.replica_translation) for a in display.atom_instances
                 if a.source_atom_index not in self.hidden)
         rows = {key: row for row, key in enumerate(keys)}

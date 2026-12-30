@@ -1274,3 +1274,20 @@ def test_lammps_sibling_suggestion_can_be_edited_and_remembered(monkeypatch, tmp
     next(i for i in app.button if i.label == "确认元素映射").click().run(timeout=30)
     assert app.session_state[ACTIVE_WORKSPACE_KEY].trajectory.mapping == {1: "C", 2: "O"}
     assert choose().value == "C O"
+
+
+def test_static_structure_analysis_exposes_both_distributions_and_csv():
+    atoms = Atoms("HO", positions=[[0., 0., 0.], [1., 0., 0.]], cell=[10]*3, pbc=True)
+    app, _ = _loaded_app(atoms)
+    menu = next(box for box in app.selectbox if box.label == "分析类型")
+    assert menu.options == ["径向分布函数 RDF", "原子数密度分布"]
+    for mode in ("rdf", "density"):
+        if mode == "density":
+            next(box for box in app.selectbox if box.label == "分析类型").select(mode).run(timeout=30)
+        next(button for button in app.button if button.label == "计算曲线").click().run(timeout=30)
+        assert not app.error and not app.exception
+        traces = [row for chart in app.get("plotly_chart") for row in json.loads(chart.proto.spec)["data"]
+                  if row["type"] == "scatter"]
+        assert len(traces) == 1 and len(traces[0]["x"]) == 100
+        assert traces[0]["name"] == ("H–O" if mode == "rdf" else "全部原子")
+        assert "下载曲线数据 CSV" in [b.label for b in app.get("download_button")]
