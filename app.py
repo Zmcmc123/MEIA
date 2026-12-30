@@ -67,7 +67,7 @@ from meia.trajectory.controls import cell_controls, extraction_controls, indexed
 from meia.trajectory.picker import trajectory_picker
 from meia.trajectory.panels import analysis_panel, tracking_controls
 from meia.trajectory.playback import FORWARDED, trajectory_viewer
-from meia.trajectory.readers import FORMATS, Trajectory
+from meia.trajectory.readers import FORMATS, CellOptions, Trajectory
 from meia.viewer import atom_viewer, create_3d_figure
 from meia.view_state import (
     AppliedViewState,
@@ -80,7 +80,7 @@ from meia.view_state import (
     store_applied_view_state,
     update_applied_view,
 )
-from meia.workspace import (ActiveWorkspace, PendingUpload, SnapshotImport, SnapshotImportStatus,
+from meia.workspace import (DOWNLOAD_BYTES_KEY, ActiveWorkspace, PendingUpload, SnapshotImport, SnapshotImportStatus,
                             UploadedStructure, confirm_pending_snapshot)
 
 
@@ -200,6 +200,38 @@ def _consume_reset_widget_reinitialize(session_state) -> bool:
     return True
 
 
+def _recover_reloaded_trajectory(session, previous, prepared, digest):
+    """Rebind a live upload after Streamlit reloads Python modules but retains session objects."""
+    if (prepared is None or prepared.trajectory is None or not digest
+            or getattr(previous, "origin", None) != "upload"
+            or getattr(previous, "view_id", None) != prepared.view_id
+            or getattr(session.get(UPLOADED_WORKSPACE_KEY), "payload_sha256", None) != digest):
+        return None
+    old = previous.cell_options
+    options = CellOptions(old.fixed, old.cells, old.pbc, token=old.token)
+    active = prepared.at_frame(previous.frame, options)
+    if active.structure_id != previous.structure_id:
+        return None
+    # Use the same validated snapshot as the download button to recover typed
+    # settings, including nested enums. Never apply another frame's cached style.
+    if not isinstance(session.get("meia_visual_state"), VisualizationState):
+        cached = session.get(DOWNLOAD_BYTES_KEY)
+        if (cached is None or cached.key[:2] != (active.structure_id, active.frame_name)
+                or cached.key[5:8] != (active.view_id, active.frame, options.token)):
+            return None
+        try:
+            snapshot = parse_preset(cached.workspace_bytes)
+        except PresetError:
+            return None
+        if not isinstance(snapshot, WorkspaceSnapshot):
+            return None
+        store_visual_state(session, snapshot.state)
+        session.pop("meia_view_control_token", None)
+    session[ACTIVE_WORKSPACE_KEY] = active
+    session[UPLOADED_WORKSPACE_KEY] = UploadedStructure(active, digest)
+    return active
+
+
 def _active_workspace_from_upload(
     uploaded,
     payload_sha256: str | None = None,
@@ -208,6 +240,9 @@ def _active_workspace_from_upload(
     """首次上传直接打开。已有构型时只暂存新文件，不改动当前工作区或上次上传记录。"""
     current = st.session_state.get(ACTIVE_WORKSPACE_KEY)
     if current is not None and not isinstance(current, ActiveWorkspace):
+        recovered = _recover_reloaded_trajectory(st.session_state, current, prepared, payload_sha256)
+        if recovered is not None:
+            return recovered, False
         st.session_state.pop(ACTIVE_WORKSPACE_KEY, None)
         current = None
     if uploaded is None:
@@ -231,7 +266,8 @@ def _active_workspace_from_upload(
             message_params={"filename": uploaded.name},
         )
     stored = st.session_state.get(UPLOADED_WORKSPACE_KEY)
-    if (isinstance(stored, UploadedStructure) and stored.matches(uploaded.name, payload_sha256)
+    if (isinstance(stored, UploadedStructure) and isinstance(stored.workspace, ActiveWorkspace)
+            and stored.matches(uploaded.name, payload_sha256)
             and (prepared is None or (stored.workspace.trajectory is not None
                                        and prepared.trajectory.mapping == stored.workspace.trajectory.mapping))):
         if current is not None:

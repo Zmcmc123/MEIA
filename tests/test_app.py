@@ -1291,3 +1291,59 @@ def test_static_structure_analysis_exposes_both_distributions_and_csv():
         assert len(traces) == 1 and len(traces[0]["x"]) == 100
         assert traces[0]["name"] == ("H–O" if mode == "rdf" else "全部原子")
         assert "下载曲线数据 CSV" in [b.label for b in app.get("download_button")]
+
+
+def test_reloaded_trajectory_accepts_surface_apply_and_keeps_frame(monkeypatch, tmp_path):
+    """A running Streamlit tab can outlive the workspace class used to index a trajectory."""
+    from meia import workspace
+    from meia.trajectory import controls
+    from meia.trajectory.readers import CellOptions
+
+    sites = [(x, y, z) for x in (1., 4.) for y in (1., 4.) for z in (3., 6., 9.)]
+    atoms = Atoms("OHH" * len(sites), cell=[6, 6, 18], pbc=True,
+                  positions=[(x + dx, y + dy, z) for x, y, z in sites
+                             for dx, dy in ((0., 0.), (.96, 0.), (-.24, .93))])
+    path = tmp_path / "slab.extxyz"
+    write(path, [atoms, atoms], format="extxyz")
+    monkeypatch.setattr(controls, "local_source", lambda _: path)
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    initial = app.session_state[ACTIVE_WORKSPACE_KEY]
+    options = CellOptions(pbc=(True, True, False))
+    app.session_state[ACTIVE_WORKSPACE_KEY] = initial.at_frame(1, options)
+
+    class ReloadedWorkspace(ActiveWorkspace):
+        pass
+
+    monkeypatch.setattr(workspace, "ActiveWorkspace", ReloadedWorkspace)
+    monkeypatch.setattr(controls, "ActiveWorkspace", ReloadedWorkspace)
+    app.run(timeout=30)
+    app.checkbox(key="meia_surface_show").check()
+    next(b for b in app.button if b.label == "应用曲面设置").click().run(timeout=30)
+    assert not app.exception and not app.error
+    assert app.session_state[VISUAL_STATE_KEY].surface.enabled
+    active = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert active.view_id == initial.view_id and active.frame == 1
+    assert active.cell_options.pbc == (True, True, False)
+    assert app.session_state["meia_md_index"][1] is active.trajectory
+    args = json.loads(app.get("component_instance")[0].proto.json_args)
+    assert args["figure"]["surface"]["faces"] and args["trajectory"]["animatedSurface"]
+
+    # Reload the reader and visual types too. The cached JSON is still valid,
+    # but the Python objects behind it no longer pass isinstance checks.
+    class NewReader(controls.Trajectory):
+        pass
+
+    class NewWorkspace(ReloadedWorkspace):
+        pass
+
+    monkeypatch.setattr(controls, "Trajectory", NewReader)
+    monkeypatch.setattr(workspace, "ActiveWorkspace", NewWorkspace)
+    monkeypatch.setattr(controls, "ActiveWorkspace", NewWorkspace)
+    app.session_state[VISUAL_STATE_KEY] = SimpleNamespace()
+    app.run(timeout=30)
+    assert not app.exception and not app.error
+    recovered = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert isinstance(recovered.trajectory, NewReader)
+    assert recovered.view_id == initial.view_id and recovered.frame == 1
+    assert app.session_state[VISUAL_STATE_KEY].surface.enabled
+    assert any("三角面片" in caption.value for caption in app.caption)

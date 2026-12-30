@@ -80,9 +80,14 @@ def indexed_upload(file, digest, i18n):
         return True, None
     key = file.name, digest
     stored = st.session_state.get("meia_md_index")
-    if stored is None or stored[0] != key:
+    if stored is None or stored[0] != key or not isinstance(stored[1], Trajectory):
         source = Trajectory(file.name, file if isinstance(file, Path) else file.getvalue())
-        st.session_state["meia_md_index"] = key, source
+        if stored is not None and stored[0] == key and source.sha256 == stored[1].sha256:
+            # A code reload invalidated the reader class, not the indexed file.
+            if stored[1].mapping:
+                source.set_elements([stored[1].mapping[t] for t in source.types])
+            source.token = stored[1].token
+        stored = st.session_state["meia_md_index"] = key, source
     else:
         source = stored[1]
     if (len(source.frames) == 1 and not source.truncated and source.kind != "dump"
@@ -94,7 +99,9 @@ def indexed_upload(file, digest, i18n):
         st.caption(i18n.text("md.units"))
         if source.mapping:
             st.caption(" · ".join(f"{k} → {v}" for k, v in source.mapping.items()))
-    if stored is None or stored[0] != key or len(stored) < 3:
+    # Streamlit retains the tuple across module reloads. An old workspace
+    # would otherwise be rejected as a new import on every form submission.
+    if len(stored) < 3 or not isinstance(stored[2], ActiveWorkspace):
         workspace = ActiveWorkspace(source.raw(0), source.name, "upload", trajectory=source)
         st.session_state["meia_md_index"] = key, source, workspace
     else:
