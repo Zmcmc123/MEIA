@@ -1,10 +1,7 @@
 """Bounded prefetch for the existing Streamlit/WebGL component."""
 from __future__ import annotations
 
-import json
-from time import monotonic
 from uuid import uuid4
-import zlib
 
 import numpy as np
 import streamlit as st
@@ -12,8 +9,7 @@ import streamlit as st
 from ..components.atom_viewer import send_trajectory_chunk
 from ..measurements import measurement_cell
 from ..periodic_display import lattice_axis_vectors
-from ..render_topology import build_render_topology, compose_render_context
-from ..viewer import atom_viewer, create_3d_figure, unit_cell_lines
+from ..viewer import atom_viewer, unit_cell_lines
 from .motion import MotionGeometry
 
 VIEWER = "meia_3d_viewer"
@@ -26,31 +22,6 @@ def frame_info(active, index, timestep):
     if time is None and record.step is not None and timestep:
         time = record.step * timestep
     return dict(index=index, step=record.step, time=time, energy=record.energy)
-
-
-def make_chunk(active, state, messages, indices, limit, timestep, base_sources, atoms_only=False):
-    """Serialize changing fields only. A slow frame must not queue seconds of work."""
-    if (not isinstance(indices, list) or not 0 < len(indices) <= limit
-            or any(type(i) is not int or not 0 <= i < len(active.trajectory.frames) for i in indices)):
-        raise ValueError("Invalid frame request")
-    deadline = monotonic() + .24
-    frames = []
-    for index in indices:
-        atoms = active.cell_options.apply(active.trajectory.raw(index), active.trajectory.frames[index].step)
-        topology = build_render_topology(atoms, state, playback=True, atoms_only=atoms_only)
-        context = compose_render_context(atoms, state, topology, surface_builder=lambda *_: None)
-        scene = create_3d_figure(atoms, context, figure_messages=messages, webgl_only=True)
-        # Source order and replica ranges are invariant in a playback window.
-        if scene["source"] != base_sources:
-            raise ValueError(f"Frame {index + 1}: periodic copies changed")
-        frame = frame_info(active, index, timestep)
-        frame["axes"] = None if context.lattice_axes is None else context.lattice_axes.tolist()
-        frame["scene"] = {key: scene[key] for key in
-                          ("points", "bonds", "lines", "measurementCell", "imageShifts", "bounds")}
-        frames.append(frame)
-        if monotonic() >= deadline:
-            break
-    return zlib.compress(json.dumps(frames, separators=(",", ":"), allow_nan=False).encode(), 1)
 
 
 def window_size(active, state):
@@ -102,11 +73,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
     source = active.trajectory
     token = uuid4().hex
     timestep = st.session_state.get("meia_dt_" + source.token, 0.)
-    limit = min(16, max(1, 16000 // len(active.atoms)))
     settings = state.style.cell_periodic
-    # H-bond candidates require H and O. Otherwise the local coordinate
-    # window already contains all geometry needed for either lighting mode.
-    hydrogen_bonds = state.style.bonds.hydrogen_bonds.draw and {1, 8}.issubset(active.atoms.numbers)
     fit = repr((active.cell_options.token, settings.a, settings.b, settings.c, settings.show_unit_cell,
                 settings.wrap_into_cell, settings.unwrap_bonded_groups))
     size = window_size(active, state)
@@ -114,19 +81,14 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
     consumed = None
     last_seek = None
     buffering = False
-    sources = []
 
     def window(indices):
         return coordinate_window(active, indices, timestep, state=state)
 
     def mount(context, **kwargs):
-        nonlocal sources, limit
-        sources = kwargs["figure"]["source"]
-        limit = min(limit, max(1, 16000 // max(1, len(sources))))
         instances = context.periodic_display.atom_instances
         options = dict(frame_info(active, active.frame, timestep), total=len(source.frames),
-                       messages=i18n.bundle("player"), limit=limit, token=token, fit=fit,
-                       hydrogenBonds=hydrogen_bonds,
+                       messages=i18n.bundle("player"), token=token, fit=fit,
                        wrap=settings.wrap_into_cell, unwrap=settings.unwrap_bonded_groups,
                        pbc=active.atoms.pbc.tolist(), windowSize=size, ids=source.ids.tolist(), ack=last_seek,
                        replicas=[list(a.replica_translation) for a in instances
@@ -163,7 +125,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         # Keep this slot until the entire replacement panel has been emitted.
         # Clearing it before rendering the first expander scrolls the viewer.
         reserve = st.empty()
-        fetching = kind in ("md_chunk", "md_window")
+        fetching = kind == "md_window"
         if buffering or fetching:
             with reserve.container(height=460, border=False):
                 st.caption(i18n.text("md.wait_pause"))
@@ -171,11 +133,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         if fetching:
             payload = meta = error = None
             try:
-                if kind == "md_window":
-                    meta, payload = window(event.get("indices"))
-                else:
-                    payload = make_chunk(active, state, i18n.bundle("figure3d"), event.get("indices"),
-                                         limit, timestep, sources)
+                meta, payload = window(event.get("indices"))
             except Exception as exc:
                 error = str(exc)
             with slot:

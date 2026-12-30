@@ -497,7 +497,7 @@ def _initialize_applied_view(structure_id: str, visual_state) -> AppliedViewStat
 def _apply_viewer_event(raw_event, active, visual_state, applied_view, component_revision: str, i18n: I18n,
                         context) -> None:
     """只接受属于当前组件修订的事件；其余滞留值由校验层静默丢弃。"""
-    if not isinstance(raw_event, dict) or raw_event.get("event_type") in ("measurement_export", "md_chunk", "md_window", "md_seek"):
+    if not isinstance(raw_event, dict) or raw_event.get("event_type") in ("measurement_export", "md_window", "md_seek"):
         return
     session_state = st.session_state
     identity = {"current_structure_id": active.view_id, "component_revision": component_revision}

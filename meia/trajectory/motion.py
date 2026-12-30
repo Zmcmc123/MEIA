@@ -1,7 +1,6 @@
 """Pack ordinary bond endpoints and periodic image shifts for the WebGL instances."""
 from __future__ import annotations
 
-from dataclasses import replace
 from itertools import combinations_with_replacement
 
 import numpy as np
@@ -17,6 +16,7 @@ class MotionGeometry:
     """Resolve the single-cell case in arrays and defer complex cases to the full graph."""
 
     def __init__(self, atoms, state):
+        self.state = state
         self.settings = state.style.cell_periodic
         self.hidden = {item.atom_index for item in state.atom_selection.hidden_atoms}
         self.rows = np.full(len(atoms), -1, dtype=int)
@@ -44,8 +44,6 @@ class MotionGeometry:
             self.group[a, b] = self.group[b, a] = rule.participates_in_periodic_unwrap
             self.generated[a, b] = self.generated[b, a] = pair not in explicit
         self.cutoff = np.nextafter(self.maximum.max(), np.inf)
-        self.ordinary = replace(state, style=replace(state.style, bonds=replace(
-            bonds, hydrogen_bonds=replace(bonds.hydrogen_bonds, draw=False))))
 
     def resolve(self, atoms):
         if not self.simple:
@@ -69,7 +67,7 @@ class MotionGeometry:
         return shifts, np.column_stack((self.rows[i[visible]], self.rows[j[visible]]))
 
     def _full(self, atoms):
-        display = build_render_topology(atoms, self.ordinary, playback=True).periodic_display
+        display = build_render_topology(atoms, self.state, playback=True).periodic_display
         keys = ((a.source_atom_index, a.replica_translation) for a in display.atom_instances
                 if a.source_atom_index not in self.hidden)
         rows = {key: row for row, key in enumerate(keys)}

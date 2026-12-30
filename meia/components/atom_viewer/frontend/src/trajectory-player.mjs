@@ -1,5 +1,3 @@
-import {unzlibSync, strFromU8} from "fflate"
-
 // All transport arithmetic is zero based. Only the input fields are one based.
 export function advance(index, {start, end, stride, reverse, loop}) {
   if (index < start || index > end) return reverse ? end : start
@@ -71,7 +69,7 @@ export function trajectoryPlayer(send, present, setBusy) {
   const panel = document.getElementById("md")
   const track = el("track"), frame = el("frame"), time = el("time")
   const play = el("play"), state = el("state")
-  const cache = new Map(), coordinates = new Map(), fast = el("fast")
+  const coordinates = new Map(), fast = el("fast")
   const capacity = () => md.windowSize + Math.min(128, md.windowSize)
   let sources, radii, waitingFor
   let source, md, current, playing = false, syncing = false, pending, serial = 0
@@ -83,7 +81,7 @@ export function trajectoryPlayer(send, present, setBusy) {
     if (!md) return
     try {
       sessionStorage.setItem(storageKey, JSON.stringify({
-        source, fast:fast.checked, range:range(), fps:el("fps").value, unit:el("unit").value, reference, fitKey,
+        source, smoothPlayback:fast.checked, range:range(), fps:el("fps").value, unit:el("unit").value, reference, fitKey,
       }))
     } catch { /* storage is optional */ }
   }
@@ -102,15 +100,14 @@ export function trajectoryPlayer(send, present, setBusy) {
     let saved
     try { saved = JSON.parse(sessionStorage.getItem(storageKey)) } catch { /* private session */ }
     if (saved?.source !== source) saved = null
-    fast.checked = saved?.fast ?? (md.replicas.length >= 250)
+    fast.checked = saved?.smoothPlayback === true
     const r = saved?.range
     el("start").value = clamp((r?.start ?? 0)+1,md.total)
     el("end").value = Math.max(Number(el("start").value),clamp((r?.end ?? md.total-1)+1,md.total))
     el("stride").value = clamp(r?.stride,md.total)
     el("loop").checked = r?.loop !== false
     el("reverse").checked = r?.reverse === true
-    const defaultFps = fast.checked ? "30" : "10"
-    el("fps").value = ["1","2","5","10","15","24","30"].includes(saved?.fps) ? saved.fps : defaultFps
+    el("fps").value = ["1","2","5","10","15","24","30"].includes(saved?.fps) ? saved.fps : "30"
     el("unit").value = saved?.unit === "ps" ? "ps" : "fs"
     const vector = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite)
     if (vector(saved?.reference?.origin) && vector(saved?.reference?.span)) {
@@ -147,27 +144,21 @@ export function trajectoryPlayer(send, present, setBusy) {
     play.setAttribute("aria-label", playing ? t.pause : t.play)
   }
 
-  // Geometry transport and shading are independent. Lit playback can reuse
-  // the coordinate window when no hydrogen-bond overlay is needed.
-  const useCoordinates = () => fast.checked || md.hydrogenBonds === false
-
-  function showFrame(item) {
-    current = item
-    present({...item, smoothPlayback:fast.checked})
-    readout()
-    state.textContent = ""
-  }
-
+  // Both shaders use the same ordinary bonds. Committing a frame restores
+  // the full scene, including any hydrogen bonds enabled in the sidebar.
   function preview(index) {
     const entry = coordinates.get(index)
     if (!entry) return false
-    showFrame(previewFrame(entry, sources, md.replicas, md.ids.length, radii))
+    current = previewFrame(entry, sources, md.replicas, md.ids.length, radii)
+    present({...current, smoothPlayback:fast.checked})
+    readout()
+    state.textContent = ""
     return true
   }
 
-  function request(indices, local) {
+  function request(indices) {
     pending = ++serial
-    send({event_type:local ? "md_window" : "md_chunk", token:md.token, event_id:pending, indices})
+    send({event_type:"md_window", token:md.token, event_id:pending, indices})
   }
 
   function commit(index, targetTime = null) {
@@ -200,14 +191,12 @@ export function trajectoryPlayer(send, present, setBusy) {
 
   function prefetch() {
     if (!playing || pending != null) return
-    const local = useCoordinates()
-    const store = local ? coordinates : cache
-    if (store.size === md.total) return
-    const limit = local ? Math.min(md.windowSize,64) : md.limit
+    if (coordinates.size === md.total) return
+    const limit = Math.min(md.windowSize,64)
     const ahead = upcoming(current.index, range(), limit*2)
-    const missing = ahead.filter(i => !store.has(i))
-    if (!missing.length || (store.has(ahead[0]) && missing.length < Math.ceil(limit/2))) return
-    request(missing.slice(0,limit),local)
+    const missing = ahead.filter(i => !coordinates.has(i))
+    if (!missing.length || (coordinates.has(ahead[0]) && missing.length < Math.ceil(limit/2))) return
+    request(missing.slice(0,limit))
   }
 
   function tick(now) {
@@ -219,14 +208,11 @@ export function trajectoryPlayer(send, present, setBusy) {
     }
     const next = advance(current.index, range())
     if (next == null || next === current.index) return commit(current.index)
-    const local = useCoordinates()
-    if (!(local ? coordinates : cache).has(next)) {
+    if (!preview(next)) {
       state.textContent = md.messages.buffer
       prefetch()
       return
     }
-    if (local) preview(next)
-    else showFrame(cache.get(next))
     // Keep the target cadence without adding draw time to every interval.
     last = Math.max(last+interval, now-interval*.5)
     prefetch()
@@ -238,7 +224,7 @@ export function trajectoryPlayer(send, present, setBusy) {
     const index = Number(track.value)-1
     if (preview(index)) return
     state.textContent = md.messages.buffer
-    if (pending == null) request([index],true)
+    if (pending == null) request([index])
   }
 
   function receive({md_chunk: reply, frames}) {
@@ -246,14 +232,7 @@ export function trajectoryPlayer(send, present, setBusy) {
     pending = null
     try {
       if (reply.error) throw new Error(reply.error)
-      if (reply.window) {
-        storeCoordinates(coordinates,reply.window,frames,md.ids.length,capacity())
-      } else {
-        for (const item of JSON.parse(strFromU8(unzlibSync(new Uint8Array(frames))))) {
-          cache.set(item.index, item)
-          while (cache.size > md.limit*3) cache.delete(cache.keys().next().value)
-        }
-      }
+      storeCoordinates(coordinates,reply.window,frames,md.ids.length,capacity())
       cancelAnimationFrame(timer)
       if (dragging) timer = requestAnimationFrame(scrub)
       if (playing) timer = requestAnimationFrame(tick)
@@ -269,10 +248,7 @@ export function trajectoryPlayer(send, present, setBusy) {
 
   function mount(id, options, rows, bytes, sizes) {
     cancelAnimationFrame(timer)
-    if (md?.token !== options?.token) {
-      cache.clear()
-      coordinates.clear()
-    }
+    if (md?.token !== options?.token) coordinates.clear()
     sources = rows
     radii = sizes
     pending = null

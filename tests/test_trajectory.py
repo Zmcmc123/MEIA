@@ -1,8 +1,7 @@
 """Regression cases for real text conventions, stable identity and bounded playback."""
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
-import json
-import zlib
 
 import numpy as np
 import pytest
@@ -16,7 +15,8 @@ from meia.i18n import I18n
 from meia import __version__
 from meia.presets import load_default_style, parse_preset
 from meia.trajectory.controls import export_frame
-from meia.trajectory.playback import make_chunk
+from meia.render_topology import build_render_topology
+from meia.trajectory.playback import coordinate_window, window_size
 from meia.trajectory.readers import CellOptions, Trajectory, read_cells
 from meia.state import initial_state, resolve_render_context
 from meia.viewer import create_3d_figure
@@ -132,17 +132,18 @@ def test_bound_cache_and_dynamic_render_matches_paused_scene():
     active = workspace(tr)
     state = initial_state(active.atoms, load_default_style())
     msg = I18n("en").bundle("figure3d")
-    frames = json.loads(zlib.decompress(make_chunk(active, state, msg, [1, 2], 2, 0., [0, 1])))
-    assert frames[0]["scene"]["bonds"] and not frames[1]["scene"]["bonds"]
-    for frame in frames:
-        atoms = tr.raw(frame["index"])
+    meta, data = coordinate_window(active, [1, 2], 0., state=state)
+    assert [record["pairs"] for record in meta["records"]] == [1, 0]
+    stride = 12 if meta["shifts"] else 6
+    for row, record in enumerate(meta["records"]):
+        atoms = tr.raw(record["index"])
         context = resolve_render_context(atoms, state)
         full = _viewer_payload(create_3d_figure(atoms, context, figure_messages=msg))
-        assert all(full[k] == v for k, v in frame["scene"].items())
-    data = make_chunk(active, state, msg, [1], 2, 0., [0, 1], atoms_only=True)
-    assert not json.loads(zlib.decompress(data))[0]["scene"]["bonds"]
+        points = np.frombuffer(data, "<f4", count=6, offset=row*stride*4).reshape(-1, 3)
+        np.testing.assert_allclose(points, full["points"])
+        assert record["pairs"] == len(full["bonds"])
     with pytest.raises(ValueError):
-        make_chunk(active, state, msg, [1, 2, 3], 2, 0., [0, 1])
+        coordinate_window(active, [0] * (window_size(active, state) + 1), 0., state=state)
 
 
 @pytest.mark.parametrize("pbc", [(False,)*3, (True,)*3, (True, True, False)])
@@ -158,19 +159,36 @@ def test_tree_matches_ase_directed_image_offsets(pbc):
     assert keyed(distance_neighbors(atoms, 2.5)) == keyed(neighbor_list("ijdS", atoms, cutoff=2.5))
 
 
-def test_dump_time_units_and_dynamic_hydrogen_bonds():
+def test_dump_time_units():
     sample = b"ITEM: UNITS\nmetal\nITEM: TIME\n0.045\n" + dump(10, "1 1 .1 .1 .1\n2 1 .2 .2 .2")
     assert Trajectory("all.dump", sample).frames[0].time == 45
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_playback_skips_hydrogen_search_and_pause_uses_current_frame(monkeypatch, enabled):
     data = "".join(f"3\n\nO 0 0 0\nH .96 0 0\nO {x} 0 0\n" for x in (2.8, 6))
     active = workspace(Trajectory("md.xyz", data.encode()))
     state = initial_state(active.atoms, load_default_style())
-    msg = I18n("en").bundle("figure3d")
-    def scene(index, fast):
-        data = make_chunk(active, state, msg, [index], 1, 0., [0, 1, 2], atoms_only=fast)
-        return json.loads(zlib.decompress(data))[0]["scene"]
-    assert scene(0, False)["lines"]
-    assert not scene(0, True)["lines"]
-    assert not scene(1, False)["lines"]
+    bonds = state.style.bonds
+    bonds = replace(bonds, hydrogen_bonds=replace(bonds.hydrogen_bonds, draw=enabled))
+    state = replace(state, style=replace(state.style, bonds=bonds))
+
+    def unexpected_search(*args, **kwargs):
+        pytest.fail("Hydrogen bond search during playback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("meia.render_topology.resolve_hydrogen_bond_candidates", unexpected_search)
+        meta, _ = coordinate_window(active, [0, 1], 0., state=state)
+        assert [record["pairs"] for record in meta["records"]] == [1, 1]
+        assert not any(cell["lines"] for cell in meta["cells"])
+        # Multiple replicas and atom overrides use the full topology fallback.
+        topology = build_render_topology(active.atoms, state, playback=True)
+        assert topology.bond_resolution.matched and not topology.hydrogen_bond_candidates
+
+    assert state.style.bonds.hydrogen_bonds.draw is enabled
+    assert bool(resolve_render_context(active.at_frame(0).atoms, state).hydrogen_bonds) is enabled
+    assert not resolve_render_context(active.at_frame(1).atoms, state).hydrogen_bonds
+
 
 def test_demo_frame_snapshot_is_self_contained_and_has_no_trajectory_state():
     demo = Path(__file__).resolve().parents[1] / "examples" / "meia-water-pair.xyz"
@@ -210,10 +228,8 @@ def test_fixed_cell_shortcut_and_cp2k_input():
 
 
 def test_scrub_buffer_only_contains_source_atoms_once_and_tracks_cell():
-    from meia.trajectory.playback import coordinate_window
     active = workspace(Trajectory("pos.xyz", xyz(1, 10.5) + xyz(2, 11.25)))
     active = active.at_frame(0, CellOptions(cells={1: np.eye(3)*10, 2: np.eye(3)*11}, pbc=(True,)*3))
-    from dataclasses import replace
     state = initial_state(active.atoms, load_default_style())
     settings = replace(state.style.cell_periodic, wrap_into_cell=True, unwrap_bonded_groups=False)
     state = replace(state, style=replace(state.style, cell_periodic=settings))
@@ -229,8 +245,6 @@ def test_scrub_buffer_only_contains_source_atoms_once_and_tracks_cell():
 
 @pytest.mark.parametrize("wrap,group", [(True, True), (True, False), (False, True), (False, False)])
 def test_motion_matches_static_periodic_positions_and_bonds(wrap, group):
-    from dataclasses import replace
-    from meia.trajectory.playback import coordinate_window
     data = b"".join(f"3\n i = {i}\nO 10.2 1 1\nH {x} 1 1\nH 10.2 1.96 1\n".encode()
                     for i, x in enumerate([9.24, 1.16, 6.1]))
     active = workspace(Trajectory("pos.xyz", data)).at_frame(
@@ -254,7 +268,6 @@ def test_motion_matches_static_periodic_positions_and_bonds(wrap, group):
 
 @pytest.mark.parametrize("repeat", [1, 2])
 def test_motion_tracks_boundary_chains_and_visible_replicas(repeat):
-    from dataclasses import replace
     from meia.periodic_display import PeriodicRange
     from meia.trajectory.motion import MotionGeometry
     atoms = Atoms("C4", positions=[[8.0, 0, 0], [9.4, 0, 0], [.8, 0, 0], [2.2, 0, 0]],

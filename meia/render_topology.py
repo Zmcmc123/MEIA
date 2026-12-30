@@ -156,37 +156,29 @@ def build_render_topology(
     *,
     structure_id: str | None = None,
     playback: bool = False,
-    atoms_only: bool = False,
 ) -> RenderTopology:
     """Resolve expensive connectivity once without mutating the input structure.
 
     Atom selection (hidden atoms, hydrogen-bond overrides, colors) is validated
-    and applied when the context is composed, not here.
+    and applied when the context is composed. Playback needs ordinary bonds
+    and periodic images only. Static frames also resolve hydrogen bonds and species.
     """
     key = topology_key(atoms, state, structure_id=structure_id)
     cell_periodic = normalize_periodic_settings(atoms, state.style.cell_periodic)
-    if atoms_only:
-        if not playback:
-            raise ValueError("Atom-only preview is restricted to playback")
-        cell_periodic = replace(cell_periodic, unwrap_bonded_groups=False)
-        bonds = state.style.bonds
-        bond_resolution = BondResolution((), (), {})
-        periodic_topology_bonds = ()
-    else:
-        bonds, _unused_settings, bond_resolution = _resolve_context_bonds(
-            atoms,
-            state.style.bonds,
-            state.atom_selection.bond_overrides,
-            resolve_active_bond_width(state.style.size_profiles),
-        )
-        rules_by_pair = {rule.pair: rule for rule in bonds.pair_rules}
-        periodic_topology_bonds = tuple(
-            bond
-            for bond in bond_resolution.matched
-            if rules_by_pair[bond.pair].participates_in_periodic_unwrap
-        )
-        if len(periodic_topology_bonds) == len(bond_resolution.matched):
-            periodic_topology_bonds = bond_resolution.matched
+    bonds, _unused_settings, bond_resolution = _resolve_context_bonds(
+        atoms,
+        state.style.bonds,
+        state.atom_selection.bond_overrides,
+        resolve_active_bond_width(state.style.size_profiles),
+    )
+    rules_by_pair = {rule.pair: rule for rule in bonds.pair_rules}
+    periodic_topology_bonds = tuple(
+        bond
+        for bond in bond_resolution.matched
+        if rules_by_pair[bond.pair].participates_in_periodic_unwrap
+    )
+    if len(periodic_topology_bonds) == len(bond_resolution.matched):
+        periodic_topology_bonds = bond_resolution.matched
     periodic_display = build_periodic_display(
         atoms,
         bond_resolution.matched,
@@ -202,7 +194,7 @@ def build_render_topology(
             ),
             min_angle_degrees=hydrogen_settings.min_angle_degrees,
         )
-        if hydrogen_settings.draw and not atoms_only
+        if not playback and hydrogen_settings.draw
         else ()
     )
     return RenderTopology(

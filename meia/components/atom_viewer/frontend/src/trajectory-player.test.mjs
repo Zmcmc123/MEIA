@@ -1,5 +1,4 @@
 import test from "node:test"
-import {strToU8, zlibSync} from "fflate"
 import assert from "node:assert/strict"
 import {advance, previewFrame, storeCoordinates, trajectoryPlayer, upcoming} from "./trajectory-player.mjs"
 import {followReplicas, resolveHistory} from "./measurement.mjs"
@@ -118,28 +117,52 @@ test("playback updates bond endpoints every frame and splits at exposed midpoint
   assert.deepEqual(show(1),[])
 })
 
-test("the checkbox selects lighting independently of the frame source", t => {
+test("large systems start lit at 30 FPS and smooth mode reuses the ordinary bonds", t => {
   const {field, tick} = playerHarness(t)
-  const sent = [], modes = []
-  const player = trajectoryPlayer(msg => sent.push(msg), item => modes.push(item.smoothPlayback), () => {})
-  const data = {records:[0,1].map(index => ({index,cell:0})), cells:[{axes:null,lines:[]}]}
-  const md = {index:0, total:2, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:2, limit:2}
-  for (const [smooth, hydrogenBonds] of [[true,true],[false,true],[false,false],[true,false]]) {
-    const token = String(modes.length)
-    player.mount("id",{...md,token,hydrogenBonds,window:data},[0],new Float32Array(6).buffer)
-    field("md-loop").checked = false
-    field("md-fast").checked = smooth
-    field("md-play").onclick()
-    tick(500)
-    if (!smooth && hydrogenBonds) {
-      const request = sent.shift()
-      assert.equal(request.event_type,"md_chunk")
-      player.receive({md_chunk:{token,request:request.event_id},
-        frames:zlibSync(strToU8(JSON.stringify([{index:1,scene:{}}])))})
-      tick(600)
-    }
-    assert.deepEqual(sent,[])
-    assert.equal(modes.at(-1),smooth)
-  }
-  assert.deepEqual(modes,[true,false,false,true])
+  const sent = [], drawn = []
+  const player = trajectoryPlayer(msg => sent.push(msg), item => drawn.push(item), () => {})
+  const ids = Array.from({length:558}, (_,i) => i)
+  const md = {token:"A", index:0, total:2, ids, replicas:ids.map(() => [0,0,0]), messages:{}, windowSize:2}
+  const window = {records:[0,1].map(index => ({index,cell:0,pairs:1})), cells:[{axes:null,lines:[]}]}
+  const data = new Float32Array(6*ids.length+4)
+  data[3] = data[3*ids.length+3] = 1
+  new Int32Array(data.buffer).set([0,1,0,1],6*ids.length)
+  const radii = ids.map(() => .2)
+  player.mount("id",{...md,window},ids,data.buffer,radii)
+  assert.equal(field("md-fast").checked,false)
+  assert.equal(field("md-fps").value,"30")
+  field("md-play").onclick()
+  tick(500)
+  assert.deepEqual(sent,[])
+  assert.equal(drawn[0].smoothPlayback,false)
+  assert.equal(drawn[0].scene.bonds.length,1)
+  field("md-play").onclick()
+  assert.deepEqual(sent.map(msg => [msg.event_type,msg.index]),[["md_seek",1]])
+  player.mount("id",{...md,index:1,ack:sent[0].event_id},ids,null,radii)
+  field("md-fast").checked = true
+  field("md-play").onclick()
+  tick(600)
+  assert.equal(drawn[1].smoothPlayback,true)
+  assert.deepEqual(drawn[1].scene.bonds,drawn[0].scene.bonds)
+  assert.equal(sent.length,1)
+})
+
+test("lit playback fetches only coordinate windows and commits on reaching the end", t => {
+  const {field, tick} = playerHarness(t)
+  const sent = [], drawn = []
+  const player = trajectoryPlayer(msg => sent.push(msg), item => drawn.push(item), () => {})
+  player.mount("id",{index:0,token:"A",total:2,ids:[1],replicas:[[0,0,0]],messages:{},windowSize:2},[0])
+  field("md-loop").checked = false
+  field("md-play").onclick()
+  tick(500)
+  assert.equal(sent[0].event_type,"md_window")
+  assert.deepEqual(sent[0].indices,[1])
+  const window = {records:[{index:1,cell:0}],cells:[{axes:null,lines:[]}]}
+  player.receive({md_chunk:{token:"A",request:sent[0].event_id,window},frames:new Float32Array(3).buffer})
+  tick(600)
+  assert.equal(drawn[0].smoothPlayback,false)
+  assert.deepEqual(drawn[0].scene.lines,[])
+  tick(700)
+  assert.equal(sent[1].event_type,"md_seek")
+  assert.equal(sent[1].index,1)
 })
