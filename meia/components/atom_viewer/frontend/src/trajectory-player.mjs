@@ -147,19 +147,27 @@ export function trajectoryPlayer(send, present, setBusy) {
     play.setAttribute("aria-label", playing ? t.pause : t.play)
   }
 
+  // Geometry transport and shading are independent. Lit playback can reuse
+  // the coordinate window when no hydrogen-bond overlay is needed.
+  const useCoordinates = () => fast.checked || md.hydrogenBonds === false
+
+  function showFrame(item) {
+    current = item
+    present({...item, smoothPlayback:fast.checked})
+    readout()
+    state.textContent = ""
+  }
+
   function preview(index) {
     const entry = coordinates.get(index)
     if (!entry) return false
-    current = previewFrame(entry, sources, md.replicas, md.ids.length, radii)
-    present(current)
-    readout()
-    state.textContent = ""
+    showFrame(previewFrame(entry, sources, md.replicas, md.ids.length, radii))
     return true
   }
 
-  function request(indices, quick) {
+  function request(indices, local) {
     pending = ++serial
-    send({event_type:quick ? "md_window" : "md_chunk", token:md.token, event_id:pending, indices})
+    send({event_type:local ? "md_window" : "md_chunk", token:md.token, event_id:pending, indices})
   }
 
   function commit(index, targetTime = null) {
@@ -192,14 +200,14 @@ export function trajectoryPlayer(send, present, setBusy) {
 
   function prefetch() {
     if (!playing || pending != null) return
-    const quick = fast.checked
-    const store = quick ? coordinates : cache
+    const local = useCoordinates()
+    const store = local ? coordinates : cache
     if (store.size === md.total) return
-    const limit = quick ? Math.min(md.windowSize,64) : md.limit
+    const limit = local ? Math.min(md.windowSize,64) : md.limit
     const ahead = upcoming(current.index, range(), limit*2)
     const missing = ahead.filter(i => !store.has(i))
     if (!missing.length || (store.has(ahead[0]) && missing.length < Math.ceil(limit/2))) return
-    request(missing.slice(0,limit),quick)
+    request(missing.slice(0,limit),local)
   }
 
   function tick(now) {
@@ -211,19 +219,14 @@ export function trajectoryPlayer(send, present, setBusy) {
     }
     const next = advance(current.index, range())
     if (next == null || next === current.index) return commit(current.index)
-    const quick = fast.checked
-    if (!(quick ? coordinates : cache).has(next)) {
+    const local = useCoordinates()
+    if (!(local ? coordinates : cache).has(next)) {
       state.textContent = md.messages.buffer
       prefetch()
       return
     }
-    if (quick) preview(next)
-    else {
-      current = cache.get(next)
-      present(current)
-      readout()
-      state.textContent = ""
-    }
+    if (local) preview(next)
+    else showFrame(cache.get(next))
     // Keep the target cadence without adding draw time to every interval.
     last = Math.max(last+interval, now-interval*.5)
     prefetch()

@@ -104,6 +104,9 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
     timestep = st.session_state.get("meia_dt_" + source.token, 0.)
     limit = min(16, max(1, 16000 // len(active.atoms)))
     settings = state.style.cell_periodic
+    # H-bond candidates require H and O. Otherwise the local coordinate
+    # window already contains all geometry needed for either lighting mode.
+    hydrogen_bonds = state.style.bonds.hydrogen_bonds.draw and {1, 8}.issubset(active.atoms.numbers)
     fit = repr((active.cell_options.token, settings.a, settings.b, settings.c, settings.show_unit_cell,
                 settings.wrap_into_cell, settings.unwrap_bonded_groups))
     size = window_size(active, state)
@@ -123,6 +126,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         instances = context.periodic_display.atom_instances
         options = dict(frame_info(active, active.frame, timestep), total=len(source.frames),
                        messages=i18n.bundle("player"), limit=limit, token=token, fit=fit,
+                       hydrogenBonds=hydrogen_bonds,
                        wrap=settings.wrap_into_cell, unwrap=settings.unwrap_bonded_groups,
                        pbc=active.atoms.pbc.tolist(), windowSize=size, ids=source.ids.tolist(), ack=last_seek,
                        replicas=[list(a.replica_translation) for a in instances

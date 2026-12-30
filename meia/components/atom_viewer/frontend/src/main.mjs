@@ -251,11 +251,11 @@ function render(exporting = false, snapshot = null) {
   if (!renderer || !scene) return
   const {width, height, total} = layout()
   const reduce = (moving && activeArgs.extreme_3d_interaction) ||
-    (scene.playback && (renderer.software || scene.points.length >= 5000))
+    (scene.smoothPlayback && (renderer.software || scene.points.length >= 5000))
   const scale = Math.min(reduce ? 1 : 2, window.devicePixelRatio || 1)
   // Resolve thin bonds and atom contours at up to 2x on hardware. Keep
   // overlay labels at screen density and cap the offscreen pixel budget.
-  const sceneScale = scene.playback && !reduce
+  const sceneScale = scene.smoothPlayback && !reduce
     ? Math.max(1, Math.min(2, Math.sqrt(2500000 / (width * height)))) : scale
   if (viewerWrap.style.height !== total + "px") {
     viewerWrap.style.height = total + "px"
@@ -379,7 +379,7 @@ function lockExports(busy) {
 }
 
 function presentFrame(item) {
-  scene = {...activeArgs.figure, ...item.scene, playback:true, surface:null, marks:[]}
+  scene = {...activeArgs.figure, ...item.scene, smoothPlayback:item.smoothPlayback, surface:null, marks:[]}
   axes = activeArgs.show_axes ? item.axes : null
   hover.hidden = true
   measurements.setScene(scene, structureId, activeArgs.export_measurements, true)

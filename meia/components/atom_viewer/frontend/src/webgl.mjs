@@ -217,10 +217,10 @@ export function createRenderer(graph, unavailable) {
   let ordinary = 0
   function setAtoms(scene, selected) {
     // Keep all instances. A coarser mesh during motion reduces triangle cost.
-    const large = scene.points.length > 10000 || (scene.playback && scene.points.length >= 512)
+    const large = scene.points.length > 10000 || (scene.smoothPlayback && scene.points.length >= 512)
     if (large && !coarse) coarse = [createPrimitive(false, true), createPrimitive(true, true)];
     [rods, spheres] = large ? coarse : detail
-    if (scene.playback) {
+    if (scene.smoothPlayback) {
       if (!quad) {
         const prefix = "#define SPHERE\n"
         ballShader = program(prefix+moleculeVertex, prefix+moleculeFragment)
@@ -322,7 +322,7 @@ export function createRenderer(graph, unavailable) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS)
-    const solid = scene.playback ? flatBond : molecule
+    const solid = scene.smoothPlayback ? flatBond : molecule
     bind(solid)
     gl.uniform1f(solid.u.brightness, scene.brightness)
     gl.enable(gl.CULL_FACE)
@@ -336,7 +336,7 @@ export function createRenderer(graph, unavailable) {
       }
       gl.cullFace(contour ? gl.FRONT : gl.BACK)
       const thickness = (geometry === rods ? .64 : .94) * Math.min(1, 22 / (camera.fullHeight ?? camera.height))
-      if (!scene.playback) gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
+      if (!scene.smoothPlayback) gl.uniform1f(molecule.u.outline, contour ? thickness * camera.width / cssWidth : 0)
       gl.bindVertexArray(geometry.vao)
       const count = geometry === rods && (contour || interacting) ? ordinary : geometry.length
       gl.drawElementsInstanced(gl.TRIANGLES, geometry.count, gl.UNSIGNED_SHORT, 0, count)
@@ -353,7 +353,7 @@ export function createRenderer(graph, unavailable) {
       }
     } else {
       for (const contour of [true, false]) {
-        if ((interacting || scene.playback) && contour) continue
+        if ((interacting || scene.smoothPlayback) && contour) continue
         drawGeometry(rods, contour)
         drawGeometry(spheres, contour)
       }

@@ -105,7 +105,7 @@ export function instanceBuffers(scene, selection) {
     rods.push(...a, ...u, ...v, ...axis, ...color, strength, 0, ...zero, ...zero)
   }
   for (const [i, j, mid] of scene.bonds) {
-    if (!scene.playback) {
+    if (!scene.smoothPlayback) {
       connect(i, j)
       connect(j, i)
     }

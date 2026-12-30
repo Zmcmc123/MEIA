@@ -1,4 +1,5 @@
 import test from "node:test"
+import {strToU8, zlibSync} from "fflate"
 import assert from "node:assert/strict"
 import {advance, previewFrame, storeCoordinates, trajectoryPlayer, upcoming} from "./trajectory-player.mjs"
 import {followReplicas, resolveHistory} from "./measurement.mjs"
@@ -51,7 +52,7 @@ test("coordinate cache stays bounded across windows and rejects incomplete frame
   assert.throws(() => storeCoordinates(cache,meta,bytes.slice(4),1,1), /Invalid coordinate/)
 })
 
-test("local playback and scrub draw before committing exactly one frame per pause or release", t => {
+function playerHarness(t) {
   const fields = new Map()
   const field = key => {
     if (!fields.has(key)) fields.set(key, {
@@ -73,6 +74,11 @@ test("local playback and scrub draw before committing exactly one frame per paus
       else globalThis[key] = previous
     })
   }
+  return {field, tick:now => draw(now)}
+}
+
+test("local playback and scrub draw before committing exactly one frame per pause or release", t => {
+  const {field, tick:draw} = playerHarness(t)
   const sent = [], drawn = []
   const player = trajectoryPlayer(msg => sent.push(msg), item => drawn.push(item.index), () => {})
   const md = {token:"A", index:0, total:4, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:4}
@@ -110,4 +116,30 @@ test("playback updates bond endpoints every frame and splits at exposed midpoint
   assert.equal(show(0).length,1)
   assert.ok(Math.abs(show(0)[0][2][0]-.7)<1e-6)
   assert.deepEqual(show(1),[])
+})
+
+test("the checkbox selects lighting independently of the frame source", t => {
+  const {field, tick} = playerHarness(t)
+  const sent = [], modes = []
+  const player = trajectoryPlayer(msg => sent.push(msg), item => modes.push(item.smoothPlayback), () => {})
+  const data = {records:[0,1].map(index => ({index,cell:0})), cells:[{axes:null,lines:[]}]}
+  const md = {index:0, total:2, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:2, limit:2}
+  for (const [smooth, hydrogenBonds] of [[true,true],[false,true],[false,false],[true,false]]) {
+    const token = String(modes.length)
+    player.mount("id",{...md,token,hydrogenBonds,window:data},[0],new Float32Array(6).buffer)
+    field("md-loop").checked = false
+    field("md-fast").checked = smooth
+    field("md-play").onclick()
+    tick(500)
+    if (!smooth && hydrogenBonds) {
+      const request = sent.shift()
+      assert.equal(request.event_type,"md_chunk")
+      player.receive({md_chunk:{token,request:request.event_id},
+        frames:zlibSync(strToU8(JSON.stringify([{index:1,scene:{}}])))})
+      tick(600)
+    }
+    assert.deepEqual(sent,[])
+    assert.equal(modes.at(-1),smooth)
+  }
+  assert.deepEqual(modes,[true,false,false,true])
 })
