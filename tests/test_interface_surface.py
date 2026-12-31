@@ -168,3 +168,60 @@ def test_simplified_mesh_preserves_holes_at_both_detail_levels():
         return [(finder(x + dx, y + dy) >= 0) for dx, dy in ((.7, .3), (.3, .7))]
     np.testing.assert_array_equal(covered(editable), covered(full))
     np.testing.assert_array_equal(covered(fine), covered(full))
+
+
+def test_trajectory_preview_mesh_follows_surface_by_default_and_is_frame_specific(monkeypatch):
+    from io import StringIO
+
+    from ase.io import write
+
+    from meia.trajectory.playback import coordinate_window, window_size
+    from meia.trajectory.readers import Trajectory
+    from meia.workspace import ActiveWorkspace
+
+    atoms = slab()
+    next_frame = atoms.copy()
+    next_frame.positions[:, 2] += .5
+    stream = StringIO()
+    write(stream, [atoms, next_frame], format="extxyz")
+    tr = Trajectory("pair.extxyz", stream.getvalue().encode())
+    active = ActiveWorkspace(tr.raw(0), tr.name, "upload", tr)
+    surface = SurfaceSettings(enabled=True, sigma=1.5, opacity=.65)
+    animated = VisualizationState(style=load_default_style().style, surface=surface)
+    state = replace(animated, surface=replace(surface, enabled=False))
+    meta, plain = coordinate_window(active, [0, 1], 0., state=state)
+    assert all("mesh" not in row for row in meta["records"])
+    assert 24 <= window_size(active, animated) <= 64
+    assert window_size(active, animated, smooth=True) == window_size(active, state)
+    with monkeypatch.context() as patch:
+        patch.setattr("meia.trajectory.playback.build_surface",
+                      lambda *a, **kw: pytest.fail("Unexpected surface calculation in smooth mode"))
+        assert coordinate_window(active, [0, 1], 0., state=animated, smooth=True) == (meta, plain)
+    meta, payload = coordinate_window(active, [0, 1], 0., state=animated)
+    assert meta["opacity"] == .65
+    offset = 2 * len(atoms) * 3 * (2 if meta["shifts"] else 1)
+    heights = []
+    for record in meta["records"]:
+        nv, nf = record["mesh"]
+        offset += record["pairs"]*2
+        vertices = np.frombuffer(payload, "<f4", nv*3, offset*4).reshape(-1, 3)
+        offset += nv*3
+        faces = np.frombuffer(payload, "<i4", nf*3, offset*4).reshape(-1, 3)
+        offset += nf*3
+        assert 0 < nf < len(build_surface(atoms, surface).faces)
+        assert faces.min() >= 0 and faces.max() < nv
+        heights.append(vertices[:, 2].mean())
+    assert len(payload) == offset*4
+    assert heights[1]-heights[0] == pytest.approx(.5, abs=1e-4)
+    snapshot = build_workspace_snapshot(atoms, tr.name, animated, "test", "0.14.0")
+    legacy = json.loads(workspace_snapshot_to_json(snapshot))
+    assert "animate" not in legacy["interface_surface"]
+    for old in (True, False):
+        legacy["interface_surface"]["animate"] = old
+        assert parse_preset(json.dumps(legacy)).state.surface == animated.surface
+    legacy["interface_surface"]["animate"] = "false"
+    with pytest.raises(PresetError):
+        parse_preset(json.dumps(legacy))
+    no_layer = replace(animated, surface=replace(animated.surface, group="custom", indices=(0,), threshold=.08))
+    meta, _ = coordinate_window(active, [0], 0., state=no_layer)
+    assert meta["records"][0]["mesh"] == [0, 0]

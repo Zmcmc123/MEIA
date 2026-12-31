@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MEIA 3D Viewer</title>
-    <script type="module" crossorigin src="./assets/index-C4l6w7hY.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CAzMFZBe.css">
+    <script type="module" crossorigin src="./assets/index-DoJlqIjX.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DE-KPv3o.css">
   </head>
   <body>
     <main class="viewer-shell">
@@ -96,6 +96,66 @@
           <rect id="selection-box" x="0" y="0" width="0" height="0"></rect>
         </svg>
       </div>
+      <section id="md" hidden>
+        <div class="md-line md-readout">
+          <strong id="md-counter"></strong><span id="md-meta"></span>
+          <span id="md-state" role="status"></span>
+        </div>
+        <input id="md-track" type="range" min="1" step="1" />
+        <div class="md-line">
+          <div class="md-transport">
+            <button type="button" id="md-first">|◀</button>
+            <button type="button" id="md-prev">◀</button>
+            <button type="button" id="md-play"></button>
+            <button type="button" id="md-next">▶</button>
+            <button type="button" id="md-last">▶|</button>
+          </div>
+          <label><span data-md="frame"></span><input id="md-frame" type="number" min="1" /></label>
+          <label id="md-time-label"><span data-md="time"></span>
+            <input id="md-time" type="number" step="any" />
+            <select id="md-unit"><option>fs</option><option>ps</option></select>
+          </label>
+          <label><select id="md-fps">
+            <option>1</option><option>2</option><option>5</option><option>10</option>
+            <option>15</option><option>24</option><option selected>30</option>
+          </select> FPS</label>
+        </div>
+        <div class="md-line md-options">
+          <label><span data-md="start"></span><input type="number" id="md-start" min="1" /></label>
+          <label><span data-md="end"></span><input type="number" id="md-end" min="1" /></label>
+          <label><span data-md="stride"></span><input type="number" id="md-stride" min="1" value="1" /></label>
+          <label><input type="checkbox" id="md-loop" checked /><span data-md="loop"></span></label>
+          <label><input type="checkbox" id="md-reverse" /><span data-md="reverse"></span></label>
+          <label><input type="checkbox" id="md-fast" /><span data-md="fast"></span></label>
+        </div>
+        <div id="md-device"><strong id="md-periodic"></strong> · <span data-md="renderer"></span> · <span id="md-gpu"></span></div>
+        <details id="movie">
+          <summary data-md="movie"></summary>
+          <div id="movie-help"></div>
+          <div class="md-line" id="movie-settings">
+            <label><span data-md="projection"></span>
+              <select id="movie-dimension"><option value="3d">3D</option><option value="2d">2D</option></select>
+            </label>
+            <label><span data-md="format"></span>
+              <select id="movie-format"><option value="mp4">MP4</option><option value="gif">GIF</option>
+                <option value="webm">WebM</option><option value="png">PNG (ZIP)</option></select>
+            </label>
+            <label><span data-md="width"></span>
+              <select id="movie-width"><option>640</option><option selected>960</option><option>1280</option></select>
+            </label>
+            <label><span data-md="keyframes"></span><input type="text" id="movie-list" placeholder="1, 5-10, 16" /></label>
+            <button type="button" id="movie-start" data-md="generate"></button>
+            <button type="button" id="movie-preview" data-md="preview2d"></button>
+          </div>
+          <div class="md-line">
+            <span id="movie-status" role="status"></span>
+            <button type="button" hidden id="movie-cancel" data-md="cancel"></button>
+            <a hidden id="movie-download" download data-md="saveMovie"></a>
+          </div>
+          <video id="movie-video" controls loop playsinline muted hidden></video>
+          <img id="movie-image" hidden alt="" />
+        </details>
+      </section>
       <div class="viewer-controls">
         <button id="apply-camera" type="button" disabled></button>
         <button id="download" data-format="png" type="button" class="tool-button" hidden></button>

@@ -107,3 +107,17 @@ export function angleArc({points:[a,b,c], angle, length, second}, unitsPerPixel)
     return plus(b, plus(mult(u, radius*Math.cos(t)), mult(v, radius*Math.sin(t))))
   })
 }
+
+// A wrapped particle can change lattice image without changing its display copy.
+export function followReplicas(records, before, after) {
+  if (!records.length || !before?.replicas || !after?.replicas) return records
+  const index = new Map(after.source.map((s,i) => [[s,...after.replicas[i]].join(),i]))
+  return records.map(record => {
+    const keys = record.keys.map((key,j) => {
+      const replica = before.replicas[record.rows?.[j]]
+      const row = replica && index.get([key[0],...replica].join())
+      return row == null ? key : instanceKey(after,row)
+    })
+    return {...record,keys}
+  })
+}

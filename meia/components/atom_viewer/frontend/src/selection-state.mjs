@@ -44,23 +44,62 @@ export function normalizeAtomIndices(value) {
 }
 
 
+// Keep primary picks numeric. A translated copy needs a stable key even
+// when hiding other rows changes the WebGL buffer order.
+export function selectionKey(index, replica) {
+  return replica?.some(Boolean) ? [index, ...replica].join(",") : index
+}
+
+export function normalizeSelection(keys) {
+  if (!Array.isArray(keys)) throw new Error("atom indices must be an array")
+  const primary = [], images = new Set()
+  for (const key of keys) {
+    if (typeof key !== "string") primary.push(key)
+    else {
+      const [index, ...shift] = key.split(",").map(Number)
+      if (!Number.isSafeInteger(index) || index < 0 || shift.length !== 3 ||
+          !shift.every(Number.isSafeInteger) || selectionKey(index, shift) !== key) {
+        throw new Error("invalid atom replica")
+      }
+      images.add(key)
+    }
+  }
+  return [...normalizeAtomIndices(primary), ...[...images].sort()]
+}
+
+export function selectionFromPython(indices, replicas = []) {
+  const explicit = new Set(replicas.map(row => row[0]))
+  return normalizeSelection([
+    ...indices.filter(i => !explicit.has(i)),
+    ...replicas.map(([i, ...shift]) => selectionKey(i, shift)),
+  ])
+}
+
+export function highlights(scene, selected) {
+  const keys = new Set(selected)
+  if (scene.dynamic?.length) {
+    const tracked = new Set(scene.dynamic)
+    scene.source.forEach((i, row) => {
+      if (tracked.has(i)) keys.add(scene.selectionKeys?.[row] ?? i)
+    })
+  }
+  return keys
+}
+
 export function toggleAtomIndex(current, atomIndex) {
-  const selected = new Set(normalizeAtomIndices(current))
-  const [normalized] = normalizeAtomIndices([atomIndex])
+  const selected = new Set(normalizeSelection(current))
+  const [normalized] = normalizeSelection([atomIndex])
   if (selected.has(normalized)) {
     selected.delete(normalized)
   } else {
     selected.add(normalized)
   }
-  return normalizeAtomIndices([...selected])
+  return normalizeSelection([...selected])
 }
 
 
 export function addAtomIndices(current, additions) {
-  return normalizeAtomIndices([
-    ...normalizeAtomIndices(current),
-    ...normalizeAtomIndices(additions),
-  ])
+  return normalizeSelection([...current, ...additions])
 }
 
 
@@ -135,11 +174,15 @@ export function makeAtomSelectionBatchEvent(
   nonEmptyString(structureId, "structureId")
   nonEmptyString(eventId, "eventId")
   nonEmptyString(viewRevision, "viewRevision")
+  const keys = normalizeSelection(atomIndices)
+  const rows = keys.map(k => typeof k === "number" ? [k, 0, 0, 0] : k.split(",").map(Number))
+  const explicit = new Set(rows.filter(row => row.slice(1).some(Boolean)).map(row => row[0]))
   return {
     event_type: "select_atoms",
     event_id: eventId,
     structure_id: structureId,
     view_revision: viewRevision,
-    atom_indices: normalizeAtomIndices(atomIndices),
+    atom_indices: normalizeAtomIndices(rows.map(row => row[0])),
+    ...(explicit.size ? {atom_replicas:rows.filter(row => explicit.has(row[0]))} : {}),
   }
 }

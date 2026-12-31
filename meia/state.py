@@ -32,6 +32,7 @@ from .bond_rules import (
 from .i18n import LocalizedError
 from .interface_surface import InterfaceSurface, SurfaceSettings
 from .periodic_display import (
+    AtomInstanceKey,
     CellPeriodicSettings,
     PeriodicDisplay,
     lattice_axis_vectors,
@@ -115,6 +116,13 @@ class RenderConfig:
     viewport: Viewport | None = None
     fade_exempt_indices: frozenset[int] = frozenset()
     selected_atom_indices: frozenset[int] = frozenset()
+    selected_replicas: tuple[AtomInstanceKey, ...] = ()
+
+    def selection_keys(self, indices=None) -> set[AtomInstanceKey]:
+        sources = self.selected_atom_indices if indices is None else set(indices)
+        keys = {k for k in self.selected_replicas if k[0] in sources}
+        explicit = {i for i, _ in keys}
+        return keys.union((i, (0, 0, 0)) for i in sources if i not in explicit)
 
     def protects_color(self, index: int, strength: float) -> bool:
         return bool(strength < 1 or index in self.atom_color_overrides or index in self.fade_exempt_indices)
@@ -598,7 +606,9 @@ def replace_selected_indices(
             message_key="selection.indices_out_of_range",
             message_params={"count": atom_count},
         )
-    return replace(settings, selected_atom_indices=tuple(sorted(set(selected))))
+    chosen = set(selected)
+    return replace(settings, selected_atom_indices=tuple(sorted(chosen)),
+                   selected_replicas=tuple(k for k in settings.selected_replicas if k[0] in chosen))
 
 
 @dataclass(frozen=True)
@@ -693,7 +703,10 @@ def apply_atom_selection_operation(
         fade_exempt.update(settings.selected_atom_indices)
     elif operation.fade_exempt is False:
         fade_exempt.difference_update(settings.selected_atom_indices)
-    hidden = {item.atom_index: item for item in settings.hidden_atoms}
+    hidden = {(item.atom_index, item.replica): item for item in settings.hidden_atoms}
+    replicas = {}
+    for index, shift in settings.selected_replicas:
+        replicas.setdefault(index, []).append(shift)
     hydrogen_bonds = {
         item.atom_index: item for item in settings.hydrogen_bond_overrides
     }
@@ -715,10 +728,13 @@ def apply_atom_selection_operation(
                     atom_index, symbol, operation.strength
                 )
 
-        if operation.visibility_action == "hide":
-            hidden[atom_index] = HiddenAtom(atom_index, symbol)
-        elif operation.visibility_action == "show":
-            hidden.pop(atom_index, None)
+        if operation.visibility_action != "unchanged":
+            for replica in replicas.get(atom_index, ((0, 0, 0),)):
+                if operation.visibility_action == "show":
+                    hidden.pop((atom_index, None), None)
+                    hidden.pop((atom_index, replica), None)
+                elif (atom_index, None) not in hidden:
+                    hidden[atom_index, replica] = HiddenAtom(atom_index, symbol, replica)
 
         if operation.hydrogen_bond_visibility is not None:
             if operation.hydrogen_bond_visibility is OverrideVisibility.INHERIT:
@@ -749,8 +765,8 @@ def apply_atom_selection_operation(
                     visibility,
                 )
 
-    candidate = AtomSelectionSettings(
-        selected_atom_indices=settings.selected_atom_indices,
+    candidate = replace(
+        settings,
         fade_exempt_indices=tuple(fade_exempt),
         color_overrides=tuple(colors.values()),
         color_strengths=tuple(strengths.values()),

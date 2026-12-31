@@ -1,4 +1,4 @@
-import { normalizeAtomIndices } from "./selection-state.mjs"
+import { normalizeSelection } from "./selection-state.mjs"
 
 
 function finitePoint(point) {
@@ -101,9 +101,9 @@ export class SelectionSpatialIndex {
     const selected = []
     this.#visitRectangle(left, top, right, bottom, atom => {
       if (atom.x >= left && atom.x <= right && atom.y >= top && atom.y <= bottom) {
-        selected.push(atom.atomIndex)
+        selected.push(atom.selectionKey ?? atom.atomIndex)
       }
     })
-    return normalizeAtomIndices(selected)
+    return normalizeSelection(selected)
   }
 }

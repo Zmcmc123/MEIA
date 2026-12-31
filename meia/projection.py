@@ -187,8 +187,9 @@ def project_periodic_display(
     fade = DepthFade.from_scene(bounds, rotation_matrix[:, 2], R[:, 2], config)
     if fade.amount:
         automatic = 1. - fade.fog(R[:, 2])
+        selected_keys = config.selection_keys()
         for row, index in enumerate(source_atom_indices):
-            if index in config.selected_atom_indices or config.protects_color(index, color_strengths[row]):
+            if instance_keys[row] in selected_keys or config.protects_color(index, color_strengths[row]):
                 continue
             strength = float(automatic[row])
             if strength < 1:

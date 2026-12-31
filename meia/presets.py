@@ -28,6 +28,7 @@ from .view_state import CameraState, Viewport
 from .state import VisualizationState, apply_portable_style
 from .i18n import LocalizedError
 from .interface_surface import SurfaceSettings
+from .trajectory.snapshot import TrajectorySnapshot
 
 
 SCHEMA_VERSION = 7
@@ -490,7 +491,15 @@ def _atom_selection(symbols: Sequence[str]) -> _Obj:
                                 check=partial(_check_strengths, symbols=symbols)),
         "bond_overrides": _Arr(f"{_A}bond_overrides", lambda at: _atom_item(at, _bond_override, elements=_element_pair,
                                                                             visibility=_visibility)),
-        "hidden_atoms": _Arr(f"{_A}hidden_atoms", lambda at: _atom_item(at, HiddenAtom)),
+        "hidden_atoms": _Arr(f"{_A}hidden_atoms", lambda at: _atom_item(
+            at, HiddenAtom, replica=lambda label: _Leaf(
+                label, lambda v, name: tuple(_array(v, name)), list, optional=True))),
+        "selected_replicas": _Leaf(
+            f"{_A}selected_replicas",
+            lambda v, name: tuple((i, (a, b, c)) for i, a, b, c in
+                                  (_array(row, name) for row in _array(v, name))),
+            lambda keys: [[i, *shift] for i, shift in keys], optional=True, default=(),
+        ),
         "hydrogen_bond_overrides": _Arr(f"{_A}hydrogen_bond_overrides",
                                         lambda at: _atom_item(at, AtomHydrogenBondOverride, visibility=_visibility)),
     }, make=partial(_selection_settings, symbols=symbols))
@@ -505,6 +514,8 @@ def _selection_mapping(settings: AtomSelectionSettings, symbols: Sequence[str] |
                      for index, strength in enumerate(resolved_color_strengths(settings, len(symbols))) if strength != 1.0]
     mapping = {"selected_indices": list(settings.selected_atom_indices),
                "color_overrides": lists["color_overrides"].dump(settings.color_overrides)}
+    if settings.selected_replicas:
+        mapping["selected_replicas"] = lists["selected_replicas"].dump(settings.selected_replicas)
     if settings.fade_exempt_indices:
         mapping["fade_exempt_indices"] = list(settings.fade_exempt_indices)
     if symbols is None:
@@ -675,12 +686,15 @@ class WorkspaceSnapshot:
     metadata: PresetMetadata
     structure: SnapshotStructure
     state: VisualizationState
+    trajectory: TrajectorySnapshot | None = None
 
     def __post_init__(self) -> None:
         _require(isinstance(self.metadata, PresetMetadata), "metadata", "PresetMetadata")
         if self.metadata.preset_kind is not PresetKind.WORKSPACE_SNAPSHOT:
             raise _expected_kind(self.metadata.preset_kind, PresetKind.WORKSPACE_SNAPSHOT)
         _require(isinstance(self.structure, SnapshotStructure), "structure", "SnapshotStructure")
+        if self.trajectory is not None:
+            _require(isinstance(self.trajectory, TrajectorySnapshot), "trajectory", "TrajectorySnapshot")
         _require(isinstance(self.state, VisualizationState), "state", "VisualizationState")
         _validate_complete_palette(self.state.style)
         atoms = self.structure.to_atoms()
@@ -734,6 +748,8 @@ def workspace_snapshot_to_json(snapshot: WorkspaceSnapshot) -> str:
         root["interface_surface"] = asdict(snapshot.state.surface)
     if snapshot.state.viewport is not None:
         root["viewport"] = asdict(snapshot.state.viewport)
+    if snapshot.trajectory is not None:
+        root["trajectory"] = asdict(snapshot.trajectory)
     structure = snapshot.structure
     root["structure"] = {
         "source_name": structure.source_name,
@@ -784,7 +800,7 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
     is_snapshot = kind is PresetKind.WORKSPACE_SNAPSHOT
     try:
         # 只有工作状态快照可以携带结构与原子选择；interface_surface 对两者都是可选键。
-        optional = {"interface_surface", "viewport"} if is_snapshot else {"interface_surface"}
+        optional = {"interface_surface", "viewport", "trajectory"} if is_snapshot else {"interface_surface"}
         root = _object(root_value, "preset", _ROOT_KEYS | ({"structure", "atom_selection"} if is_snapshot else set())
                        | (optional & root_value.keys()))
         if not is_snapshot:
@@ -794,14 +810,17 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         surface = SurfaceSettings()
         if "interface_surface" in root:
             raw_surface = root["interface_surface"]
-            if isinstance(raw_surface, Mapping):  # 旧快照没有可选的 svg_detail，补默认值
+            if isinstance(raw_surface, Mapping):  # 旧快照的可选显示参数补默认值
                 raw_surface = {"svg_detail": surface.svg_detail, **raw_surface}
+                # Early trajectory snapshots had a separate animation switch.
+                _require(type(raw_surface.pop("animate", True)) is bool, "interface_surface.animate", "boolean")
             surface_fields = dict(_object(raw_surface, "interface_surface", set(asdict(surface))))
             surface_fields["indices"] = tuple(_array(surface_fields["indices"], "interface_surface.indices"))
             surface = SurfaceSettings(**surface_fields)
         return WorkspaceSnapshot(
             metadata=_METADATA.parse(root),
             structure=structure,
+            trajectory=TrajectorySnapshot.parse(root["trajectory"]) if "trajectory" in root else None,
             state=VisualizationState(style=style, surface=surface,
                                      viewport=Viewport.from_mapping(root["viewport"]) if "viewport" in root else None,
                                      atom_selection=_atom_selection(structure.symbols).parse(root["atom_selection"])),
@@ -810,7 +829,7 @@ def parse_preset(payload: str | bytes) -> StylePreset | WorkspaceSnapshot:
         raise
     except LocalizedError as exc:
         raise PresetError(f"预设内容无效：{exc}", message_key=exc.message_key, message_params=exc.message_params) from exc
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         _fail(f"预设内容无效：{exc}", "preset.invalid_value_type", error_type=type(exc).__name__)
 
 

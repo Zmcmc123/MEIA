@@ -60,6 +60,7 @@ export function projectAtoms(scene, view, w, h) {
     // Depth and sphere radius must share units for front-surface picking.
     point.radius = scene.radii[i] * scale
     point.atomIndex = scene.source[i]
+    if (scene.selectionKeys) point.selectionKey = scene.selectionKeys[i]
     point.row = i
     return point
   })
@@ -82,7 +83,7 @@ export function pickAtom(projected, x, y, padding = 4) {
 export function materialStrength(scene, i, selection) {
   const strength = scene.strengths[i]
   if (scene.protected[i] || strength < 1) return strength
-  return selection.has(scene.source[i]) ? 1 : -1
+  return selection.has(scene.selectionKeys?.[i] ?? scene.source[i]) ? 1 : -1
 }
 
 export function instanceBuffers(scene, selection) {
@@ -105,8 +106,10 @@ export function instanceBuffers(scene, selection) {
     rods.push(...a, ...u, ...v, ...axis, ...color, strength, 0, ...zero, ...zero)
   }
   for (const [i, j, mid] of scene.bonds) {
-    connect(i, j)
-    connect(j, i)
+    if (!scene.smoothPlayback) {
+      connect(i, j)
+      connect(j, i)
+    }
     // Extend into the spheres to avoid cracks at oblique viewing angles.
     bond(scene.points[i], mid, scene.bondRadius, colors[i], strengths[i])
     bond(mid, scene.points[j], scene.bondRadius, colors[j], strengths[j])

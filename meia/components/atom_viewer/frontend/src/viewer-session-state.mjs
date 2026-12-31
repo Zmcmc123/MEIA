@@ -1,6 +1,6 @@
 import { normalizeCamera } from "./camera-state.mjs"
 import { normalizeAngleStep } from "./camera-controls.mjs"
-import { normalizeAtomIndices } from "./selection-state.mjs"
+import { normalizeSelection } from "./selection-state.mjs"
 
 
 const STORAGE_KEY = "meia.viewer.session.v2"
@@ -36,8 +36,8 @@ function normalizeState(value) {
     draftCamera: normalizeCamera(value.draftCamera),
     crop: normalizeCrop(value.crop),
     selectionModeActive: Boolean(value.selectionModeActive),
-    pythonSelectedIndices: normalizeAtomIndices(value.pythonSelectedIndices),
-    draftSelectedIndices: normalizeAtomIndices(value.draftSelectedIndices),
+    pythonSelectedIndices: normalizeSelection(value.pythonSelectedIndices),
+    draftSelectedIndices: normalizeSelection(value.draftSelectedIndices),
     angleStep: normalizeAngleStep(value.angleStep),
   }
 }
@@ -49,7 +49,7 @@ export function reconcileViewerSessionState(
   waitingForSelection = false,
 ) {
   const state = normalizeState(cachedState)
-  const nextSelection = normalizeAtomIndices(nextPythonSelectedIndices)
+  const nextSelection = normalizeSelection(nextPythonSelectedIndices)
   const pythonSelectionChanged = (
     state.pythonSelectedIndices.length !== nextSelection.length
     || state.pythonSelectedIndices.some(

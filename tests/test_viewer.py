@@ -600,8 +600,8 @@ def _trace(figure, role):
     )
 
 
-def test_3d_figure_renders_replicas_and_selects_by_source_identity(figure3d):
-    """副本沿用源原子身份；选择高亮与化学键都按显示像落在两个副本上。"""
+def test_3d_figure_renders_replicas_and_selects_the_picked_copy(figure3d):
+    """按源编号选主副本，显式点选可单独高亮镜像。"""
     atoms, context = _replica_context()
 
     fig = figure3d(atoms, context, selected_atom_indices=(0,))
@@ -612,8 +612,12 @@ def test_3d_figure_renders_replicas_and_selects_by_source_identity(figure3d):
     assert list(atoms_trace.customdata[2][2]) == [1, 0, 0]
     assert "显示像 (1,0,0)" in atoms_trace.text[2]
     selection = _trace(fig, "selection")
-    assert list(selection.x) == pytest.approx([0.0, 4.0])
-    assert selection.meta["meia_source_atom_indices"] == [0, 0]
+    assert list(selection.x) == pytest.approx([0.0])
+    assert selection.meta["meia_source_atom_indices"] == [0]
+    _, picked = _replica_context(selected_atom_indices=(0,), selected_replicas=((0, (1, 0, 0)),))
+    mirror = figure3d(atoms, picked, selected_atom_indices=(0,))
+    assert list(_trace(mirror, "selection").x) == pytest.approx([4.0])
+    assert mirror.layout.meta["meia_webgl"]["selectedReplicas"] == [[0, 1, 0, 0]]
     bond_x = [
         value
         for trace in fig.data

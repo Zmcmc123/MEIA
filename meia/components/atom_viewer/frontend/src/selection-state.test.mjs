@@ -6,9 +6,31 @@ import {
   atomSelectionFromPoint,
   makeAtomSelectionBatchEvent,
   normalizeAtomIndices,
+  selectionKey,
+  selectionFromPython,
   projectAtomScreenPositions,
   toggleAtomIndex,
 } from "./selection-state.mjs"
+import { SelectionSpatialIndex } from "./selection-spatial-index.mjs"
+import { materialStrength } from "./scene.mjs"
+
+
+test("primary and mirror picks survive box selection, toggling and a Python round trip", () => {
+  const selectionKeys = [[0,0,0], [0,-1,0]].map(shift => selectionKey(171, shift))
+  const points = selectionKeys.map((selectionKey, row) => ({atomIndex:171, selectionKey, x:row*40, y:5}))
+  const both = new SelectionSpatialIndex(points).insideRectangle({x0:-1, x1:50, y0:0, y1:10})
+  const event = keys => makeAtomSelectionBatchEvent("fixture", keys, "id", "revision")
+  assert.deepEqual(event(both).atom_indices, [171])
+  assert.deepEqual(event(both).atom_replicas, [[171,0,0,0], [171,0,-1,0]])
+  const mirror = toggleAtomIndex(both, 171)
+  const result = event(mirror)
+  assert.deepEqual(result.atom_replicas, [[171,0,-1,0]])
+  assert.deepEqual(selectionFromPython(result.atom_indices, result.atom_replicas), mirror)
+  const scene = {selectionKeys, source:[171,171], protected:[false,false], strengths:[1,1]}
+  assert.equal(materialStrength(scene, 0, new Set(mirror)), -1)
+  assert.equal(materialStrength(scene, 1, new Set(mirror)), 1)
+  assert.deepEqual(toggleAtomIndex(mirror, selectionKeys[1]), [])
+})
 
 
 test("atom trace point is converted to a typed selection", () => {

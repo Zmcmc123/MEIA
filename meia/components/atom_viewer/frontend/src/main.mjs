@@ -2,7 +2,7 @@ import { Streamlit } from "streamlit-component-lib"
 import { cameraApplyButtonState, camerasEqual, makeApplyCameraEvent, normalizeCamera } from "./camera-state.mjs"
 import { cameraFromAxisPreset, normalizeAngleStep, orbitCamera, orbitFromArrow } from "./camera-controls.mjs"
 import { installSelectionTouchGuard, isPrimarySelectionPointer, shouldBlockViewerGesture } from "./selection-interactions.mjs"
-import { addAtomIndices, makeAtomSelectionBatchEvent, normalizeAtomIndices, toggleAtomIndex } from "./selection-state.mjs"
+import { addAtomIndices, makeAtomSelectionBatchEvent, selectionKey, selectionFromPython, highlights, toggleAtomIndex } from "./selection-state.mjs"
 import { SelectionSpatialIndex } from "./selection-spatial-index.mjs"
 import { formatViewerMessage, normalizeViewerLocale, normalizeViewerMessages } from "./viewer-messages.mjs"
 import { loadViewerSessionState, reconcileViewerSessionState, saveViewerSessionState } from "./viewer-session-state.mjs"
@@ -14,6 +14,9 @@ import { resolveHistory, sameMeasurementSpecs } from "./measurement.mjs"
 import { createRenderer } from "./webgl.mjs"
 import {downloadFile, encodeRaster, packImages, printCanvas} from "./image-export.mjs"
 import {svgImage} from "./svg-export.mjs"
+import {movieControls} from "./movie.mjs"
+import {TrackingHistory} from "./tracking.mjs"
+import {trajectoryPlayer} from "./trajectory-player.mjs"
 import "./styles.css"
 
 const graph = document.querySelector("#viewer")
@@ -42,6 +45,7 @@ const presets = [...document.querySelectorAll("[data-preset]")]
 const DRAG_THRESHOLD = 5
 const defaultCrop = () => ({origin:null, pan:[0,0], span:null, zoom:1})
 let crop = defaultCrop()
+let historyLines = new TrackingHistory()
 let renderer, scene, bounds, view, axes, axisCameras, activeArgs
 let structureId, viewRevision, viewerLocale, viewerMessages
 let appliedCamera, draftCamera, projectedAtoms = []
@@ -71,9 +75,12 @@ function browserSessionStorage() {
 }
 
 
+// Frame IDs reject stale events, but should never invalidate a draft camera.
+const viewKey = revision => revision?.split(":frame")[0]
+
 function persistViewerSession() {
   if (!structureId || !viewRevision) return
-  saveViewerSessionState(browserSessionStorage(), structureId, viewRevision, {
+  saveViewerSessionState(browserSessionStorage(), structureId, viewKey(viewRevision), {
     draftCamera, crop,
     selectionModeActive, pythonSelectedIndices, draftSelectedIndices,
     angleStep: angleStepInput.value,
@@ -129,7 +136,7 @@ function setDirtyState() {
     !viewportMatches(draftViewport(), scene.viewport),
     !sameMeasurementSpecs(measurements.specs(), activeArgs.applied_measurements),
   )
-  button.disabled = state.disabled
+  button.disabled = state.disabled || player.busy
   button.textContent = text(
     state.state === "dirty" ? "camera.apply" : `camera.${state.state}`,
   )
@@ -170,7 +177,7 @@ function updateSelectionControls() {
     draftSelectedIndices.length === 0
     || waitingForSelection
   )
-  confirmSelectionButton.disabled = !dirty || waitingForSelection
+  confirmSelectionButton.disabled = !dirty || waitingForSelection || player.busy
   confirmSelectionButton.textContent = waitingForSelection
     ? text("selection.confirming")
     : text("selection.confirm")
@@ -243,16 +250,23 @@ function resizeCanvas(canvas, width, height, scale) {
   }
 }
 
-function render(exporting = false, snapshot = null) {
+function render(exporting = false, snapshot = null, capture = null) {
   if (!renderer || !scene) return
-  const {width, height, total} = layout()
-  const scale = Math.min(moving && activeArgs.extreme_3d_interaction ? 1 : 2, window.devicePixelRatio || 1)
+  const {width, height, total} = capture ?? layout()
+  const reduce = (moving && activeArgs.extreme_3d_interaction) ||
+    (scene.smoothPlayback && (renderer.software || scene.points.length >= 5000))
+  const scale = capture?.scale ?? Math.min(reduce ? 1 : 2, window.devicePixelRatio || 1)
+  // Resolve thin bonds and atom contours at up to 2x on hardware. Keep
+  // overlay labels at screen density and cap the offscreen pixel budget.
+  const sceneScale = !capture && scene.smoothPlayback && !reduce
+    ? Math.max(1, Math.min(2, Math.sqrt(2500000 / (width * height)))) : scale
   if (viewerWrap.style.height !== total + "px") {
     viewerWrap.style.height = total + "px"
     graph.style.height = height + "px"
   }
-  resizeCanvas(graph, width, height, scale)
-  view = frame(bounds, draftCamera, crop, width, height)
+  resizeCanvas(graph, width, height, sceneScale)
+  const focus = historyLines.origin ? {...crop, origin:historyLines.origin, pan:[0,0]} : crop
+  view = frame(bounds, draftCamera, focus, width, height)
   projectedAtoms = projectAtoms(scene, view, width, height)
   // A planar molecule has no distant layer. Do not fade the entire molecule.
   let near = -Infinity, far = Infinity
@@ -265,16 +279,17 @@ function render(exporting = false, snapshot = null) {
   if (exporting) {
     target = printCanvas(graph, renderer, scene, view, width, height, total, activeArgs.export_dpi)
   } else {
-    renderer.draw(view, scene, width, false, moving && activeArgs.extreme_3d_interaction)
+    renderer.draw(view, scene, width, false, !capture && moving && activeArgs.extreme_3d_interaction)
     resizeCanvas(target, width, total, scale)
     const ctx = target.getContext("2d")
     ctx.setTransform(scale, 0, 0, scale, 0, 0)
     ctx.clearRect(0, 0, width, total)
   }
   const ctx = target.getContext("2d")
+  if (!exporting) historyLines.draw(ctx, view, width, height)
   drawAnnotations(ctx, width, height, draftCamera, axes, scene, projectedAtoms,
-                  new Set(exporting ? [] : draftSelectedIndices))
-  if (!exporting || activeArgs.export_measurements) {
+                  exporting ? new Set() : highlights(scene, draftSelectedIndices))
+  if ((!exporting && !capture) || activeArgs.export_measurements) {
     const marks = measurements.marks(view, projectedAtoms, width, height, exporting, snapshot)
     drawMeasurementMarks(ctx, marks, width, height)
   }
@@ -359,18 +374,96 @@ function syncSelectionTrace() {
   schedule()
 }
 
+let referenceBounds
+function setPlaybackBusy(busy, hideSurface = false) {
+  if (hideSurface && scene?.surface && renderer) {
+    // Clear the paused mesh immediately, even when the next frame needs buffering.
+    renderer.setSurface(null)
+    schedule()
+  }
+  for (const control of downloads) control.disabled = busy
+  if (busy) {
+    button.disabled = true
+    confirmSelectionButton.disabled = true
+  }
+}
+
+function presentFrame(item, capture = null) {
+  scene = {...activeArgs.figure, ...item.scene, smoothPlayback:item.smoothPlayback, marks:[],
+    dynamic:item.selected}
+  historyLines.record(scene, activeArgs.trajectory, item)
+  axes = activeArgs.show_axes ? item.axes : null
+  hover.hidden = true
+  measurements.setScene(scene, structureId, activeArgs.export_measurements, true)
+  if (!renderer) return
+  renderer.setAtoms(scene, draftSelectedIndices)
+  renderer.setSurface(scene.surface)
+  render(false, null, capture)
+}
+
+function movieSetup(width, dimension) {
+  const size = layout()
+  const height = Math.max(64, 2*Math.round(width*size.total/size.width/2))
+  if (height > 1920 || width*height > 2400000) throw new RangeError("Frame size")
+  const viewport = {origin:view.origin, pan:view.pan, width:view.width, height:view.height}
+  const parameters = {height, matrix:view.matrix, viewport}
+  if (dimension === "2d") return parameters
+  const original = {scene, axes, historyLines}
+  historyLines = new TrackingHistory()
+  const canvas = document.createElement("canvas")
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext("2d", {willReadFrequently:true})
+  const scale = width/size.width
+  return {...parameters,
+    capture(item) {
+      if (!renderer) throw new Error("WebGL")
+      presentFrame(item, {...size, scale})
+      ctx.fillStyle = "white"
+      ctx.fillRect(0,0,width,height)
+      ctx.drawImage(graph,0,0,width,Math.round(size.height*scale))
+      ctx.drawImage(annotations,0,0,width,height)
+      return ctx.getImageData(0,0,width,height).data.buffer
+    },
+    restore() {
+      scene = original.scene
+      axes = original.axes
+      historyLines = original.historyLines
+      measurements.setScene(scene, structureId, activeArgs.export_measurements, true)
+      if (!renderer) return
+      renderer.setAtoms(scene, draftSelectedIndices)
+      renderer.setSurface(scene.surface)
+      render()
+    }}
+}
+
+const player = trajectoryPlayer(event => Streamlit.setComponentValue(event), presentFrame, setPlaybackBusy)
+
+const movie = movieControls(player, movieSetup)
+
 function onRender(event) {
+  if (event.detail.args.md_chunk) return player.receive(event.detail.args)
   try {
     const args = event.detail.args
+    if (player.obsolete(args.trajectory)) return
+    movie.mount(args)
     applyViewerMessages(args.locale, args.messages)
+    if (args.trajectory) args.figure.replicas = args.trajectory.replicas
+    player.mount(args.structure_id,args.trajectory,args.figure.source,args.coordinates,args.figure.radii)
+    setPlaybackBusy(player.busy)
     const next = normalizeCamera(args.applied_camera)
-    const changed = args.structure_id !== structureId || args.view_revision !== viewRevision
-    const selection = normalizeAtomIndices(args.selected_atom_indices ?? [])
+    const changed = args.structure_id !== structureId || viewKey(args.view_revision) !== viewKey(viewRevision)
+    referenceBounds = player.fit(args.figure.bounds)
+    const replicas = args.trajectory?.replicas ?? args.figure.selectionReplicas
+    if (replicas) {
+      args.figure.selectionKeys = replicas.map((shift, row) => selectionKey(args.figure.source[row], shift))
+    }
+    const selection = selectionFromPython(args.selected_atom_indices ?? [], args.figure.selectedReplicas)
     const confirmed = pendingCameraId && args.applied_event_id === pendingCameraId
       && args.structure_id === structureId && camerasEqual(next, draftCamera)
     if (changed && !confirmed) {
       const saved = loadViewerSessionState(
-        browserSessionStorage(), args.structure_id, args.view_revision, args.applied_event_id,
+        browserSessionStorage(), args.structure_id, viewKey(args.view_revision), args.applied_event_id,
       )
       const state = saved && reconcileViewerSessionState(saved, selection, waitingForSelection)
       const viewport = args.figure.viewport
@@ -398,9 +491,16 @@ function onRender(event) {
     appliedCamera = next
     axes = args.show_axes ? args.axis_vectors : null
     axisCameras = args.axis_cameras
-    scene = args.figure
-    bounds = scene.bounds
+    scene = {...args.figure, dynamic:args.trajectory?.selected}
+    historyLines.record(scene, args.trajectory, args.trajectory)
+    bounds = referenceBounds
     if (!renderer) renderer = createRenderer(graph, text("error.webgl"))
+    if (args.trajectory) {
+      const t = args.trajectory.messages
+      const device = document.getElementById("md-gpu")
+      device.textContent = renderer.software ? t.software + " · " + renderer.device : renderer.device || t.unknown
+      device.parentElement.title = t.gpuHint
+    }
     renderer.setAtoms(scene, draftSelectedIndices)
     renderer.setSurface(scene.surface)
     for (const control of downloads) control.hidden = !args.export_3d
@@ -414,7 +514,7 @@ function onRender(event) {
     setDirtyState()
     setToolControlsEnabled(true)
     updateSelectionControls()
-    dispatchDownload(args)
+    if (!player.busy) dispatchDownload(args)
   } catch (error) {
     status.textContent = viewerMessages ? text("error.load", {detail:error.message}) : error.message
     setToolControlsEnabled(false)
@@ -435,6 +535,7 @@ for (const preset of presets) {
   preset.addEventListener("click", () => {
     const mode = preset.dataset.preset
     const target = scene.views[mode]
+    if (mode === "full") bounds = referenceBounds = player.fit(scene.bounds, true)
     crop = defaultCrop()
     if (target) {
       crop.origin = target.center
@@ -469,7 +570,10 @@ viewerWrap.addEventListener("pointermove", event => {
     const hit = y <= layout().height ? pickAtom(projectedAtoms, x, y, 1) : null
     hover.hidden = !hit
     if (hit) {
-      hover.textContent = scene.labels[hit.row]
+      const id = activeArgs.trajectory?.ids[scene.source[hit.row]]
+      hover.textContent = id == null ? scene.labels[hit.row] :
+        scene.symbols[hit.row] + " " + (scene.source[hit.row]+1) + " · ID " + id +
+        " · [" + (scene.imageShifts?.[hit.row] ?? [0,0,0]).join(",") + "]"
       hover.style.left = Math.max(0, Math.min(x + 12, viewerWrap.clientWidth - hover.offsetWidth - 4)) + "px"
       hover.style.top = Math.max(0, y - 32) + "px"
     }
@@ -619,7 +723,7 @@ viewerWrap.addEventListener("pointerup", event => {
     if (atom !== null) {
       draftSelectedIndices = toggleAtomIndex(
         draftSelectedIndices,
-        atom.atomIndex,
+        atom.selectionKey ?? atom.atomIndex,
       )
     }
   } else {

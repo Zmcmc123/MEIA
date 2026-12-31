@@ -4,9 +4,10 @@ from dataclasses import dataclass
 import math
 
 import numpy as np
-from ase.neighborlist import neighbor_list
 from matplotlib.tri import Triangulation
+from scipy import fft
 
+from .bond_rules import distance_neighbors
 from .i18n import LocalizedError
 
 # 水识别使用的 O–H、O–C 共价距离上限（Å）。
@@ -73,20 +74,14 @@ class InterfaceSurface(SurfaceMesh):
 
 
 def _water_indices(atoms):
-    i, j, distance = neighbor_list(
-        "ijd",
-        atoms,
-        {
-            ("O", "H"): WATER_OXYGEN_HYDROGEN_MAX_DISTANCE,
-            ("O", "C"): WATER_OXYGEN_CARBON_MAX_DISTANCE,
-        },
-    )
+    cutoff = max(WATER_OXYGEN_HYDROGEN_MAX_DISTANCE, WATER_OXYGEN_CARBON_MAX_DISTANCE)
+    i, j, distance, _ = distance_neighbors(atoms, cutoff)
     numbers = atoms.numbers
-    oh = np.flatnonzero((numbers[i] == 1) & (numbers[j] == 8))
+    oh = np.flatnonzero((numbers[i] == 1) & (numbers[j] == 8) & (distance < WATER_OXYGEN_HYDROGEN_MAX_DISTANCE))
     ordered = oh[np.lexsort((j[oh], distance[oh], i[oh]))]
     _, first = np.unique(i[ordered], return_index=True)
     count = np.bincount(j[ordered[first]], minlength=len(atoms))
-    bonded_to_carbon = i[(numbers[i] == 8) & (numbers[j] == 6)]
+    bonded_to_carbon = i[(numbers[i] == 8) & (numbers[j] == 6) & (distance < WATER_OXYGEN_CARBON_MAX_DISTANCE)]
     count[bonded_to_carbon] = 0
     return np.flatnonzero((numbers == 8) & (count == 2))
 
@@ -102,36 +97,42 @@ def _unwrap_heights(z, period):
     return continuous + shift, cut + period + shift
 
 
-def _axis(size):
+def _axis(size, preview):
+    if preview:
+        return np.linspace(0, size, min(32, max(16, math.ceil(size / .5))) + 1)
     return np.linspace(0, size, min(129, max(17, math.ceil(size / .16) + 1)))
 
 
-def _density(points, lengths, pbc_z, top, sigma, threshold):
+def _density(points, lengths, pbc_z, top, sigma, threshold, preview):
     """Periodic Gaussian convolution of a cloud-in-cell atom number density."""
     a, b, c = lengths
-    x, y = _axis(a), _axis(b)
+    x, y = _axis(a, preview), _axis(b, preview)
     bottom = top - c if pbc_z else points[:, 2].min() - 6 * sigma
     if not pbc_z:
         top = points[:, 2].max() + 6 * sigma
     height = top - bottom
     nz = min(512, max(32, math.ceil(height / .15)))
+    if preview:
+        nz = min(96, max(32, 8 * math.ceil(height / 3.2)))
     shape = np.array((len(x)-1, len(y)-1, nz))
     steps = np.array((a, b, height)) / shape
     frac = (points - (0, 0, bottom)) / steps
     base = np.floor(frac).astype(int)
     rem = frac - base
-    grid = np.zeros(shape)
+    # Keep the smaller moving grid in single precision through both transforms.
+    grid = np.zeros(shape, dtype=np.float32 if preview else np.float64)
     for corner in np.ndindex(2, 2, 2):
         weight = np.prod(np.where(corner, rem, 1-rem), axis=1)
         np.add.at(grid, tuple(((base + corner) % shape).T), weight)
     freq = [np.fft.fftfreq(n, step) for n, step in zip(shape[:2], steps[:2])]
     freq.append(np.fft.rfftfreq(nz, steps[2]))
-    fourier = np.fft.rfftn(grid)
+    transform = fft if preview else np.fft
+    fourier = transform.rfftn(grid)
     for axis, f in enumerate(freq):
         dims = [1, 1, 1]
         dims[axis] = len(f)
         fourier *= np.exp(-2*np.pi**2*sigma**2*f**2).reshape(dims)
-    density = np.fft.irfftn(fourier, s=tuple(shape), axes=(0, 1, 2)) / np.prod(steps)
+    density = transform.irfftn(fourier, s=tuple(shape), axes=(0, 1, 2)) / np.prod(steps)
     # Include the upper gas boundary, which is the repeated first grid plane.
     density = np.concatenate((density, density[:, :, :1]), axis=2)
     above = density >= threshold
@@ -161,7 +162,7 @@ def _kernel(x, y, sites, lengths, length):
     return (1+r+r*r/3)*np.exp(-r)
 
 
-def _fit(sites, lengths, length):
+def _fit(sites, lengths, length, preview):
     # Sites from several liquid layers cannot describe a single interface height.
     if np.diff(np.sort(sites[:, 2])).max(initial=0.0) > FIT_LAYER_GAP:
         raise _error("multilayer")
@@ -180,8 +181,8 @@ def _fit(sites, lengths, length):
         weights = np.linalg.solve(matrix, sites[:, 2]-mean)
     except np.linalg.LinAlgError as exc:
         raise _error("overlap") from exc
-    x = np.union1d(_axis(lengths[0]), sites[:, 0])
-    y = np.union1d(_axis(lengths[1]), sites[:, 1])
+    x = np.union1d(_axis(lengths[0], preview), sites[:, 0])
+    y = np.union1d(_axis(lengths[1], preview), sites[:, 1])
     if len(x)*len(y) > 100_000:
         raise _error("fit_limit")
     h = np.empty((len(y), len(x)))
@@ -197,7 +198,7 @@ def _fit(sites, lengths, length):
     return x, y, h, float(residual)
 
 
-def build_surface(atoms, settings):
+def build_surface(atoms, settings, *, preview=False):
     """Compute an upper surface in one source cell. Indices are zero-based."""
     if not (settings.enabled or settings.mark):
         return None
@@ -215,20 +216,20 @@ def build_surface(atoms, settings):
     if atoms.pbc[2]:
         points[:, 2], top = _unwrap_heights(points[:, 2], lengths[2])
     if settings.group == "outer":
-        reference = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold)
+        reference = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold, preview)
         outer = np.abs(points[:, 2] - _sample_height(*reference, points)) <= OUTER_SURFACE_TOLERANCE
         indices, points = indices[outer], points[outer]
         if not len(points):
             raise _error("empty")
     residual = None
     if settings.mode == "fit":
-        x, y, h, residual = _fit(points, lengths, settings.length)
+        x, y, h, residual = _fit(points, lengths, settings.length, preview)
     else:
-        x, y, h = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold)
+        x, y, h = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold, preview)
         h += settings.offset
     mesh = None
-    if settings.svg_detail != "original" and np.isfinite(h).any():
-        intervals = 18 if settings.svg_detail == "editable" else 36
+    if (preview or settings.svg_detail != "original") and np.isfinite(h).any():
+        intervals = 12 if preview else (18 if settings.svg_detail == "editable" else 36)
         sites = points[:, :2] if settings.mode == "fit" else None
         mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
     if mesh is None:

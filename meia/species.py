@@ -9,7 +9,7 @@ from typing import Iterable, Literal, Sequence
 from ase.formula import Formula
 
 from .bond_rules import ResolvedBond
-from .periodic_display import finite_bonded_groups
+from .periodic_display import PeriodicLink, finite_bonded_groups
 
 
 @dataclass(frozen=True)
@@ -61,11 +61,12 @@ _FORMULAS = {
     _oxoacid("C", 3, 1): "HCO3-",
     _oxoacid("C", 3, 2): "H2CO3",
 }
+SPECIES_TEMPLATES = tuple(_FORMULAS.values())
 _MAX_TEMPLATE_SIZE = max(map(len, _FORMULAS))
 
 
 def identify_species(
-    symbols: Sequence[str], topology_bonds: Sequence[ResolvedBond],
+    symbols: Sequence[str], topology_bonds: Sequence[ResolvedBond | PeriodicLink],
 ) -> tuple[SpeciesGroup, ...]:
     """整组匹配模板。未知有限分量仅按组成归类，单原子不推断价态。"""
     groups = defaultdict(list)

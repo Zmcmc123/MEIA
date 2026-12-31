@@ -8,7 +8,6 @@ from typing import Mapping, Sequence
 
 import numpy as np
 from ase import Atoms
-from ase.neighborlist import neighbor_list
 
 from .style import (
     HYDROGEN_BOND_MAX_DISTANCE,
@@ -20,7 +19,7 @@ from .style import (
 )
 from .bond_rules import (
     OverrideVisibility,
-    periodic_neighbor_source,
+    distance_neighbors,
 )
 from .geometry import clip_bond_to_spheres
 from .periodic_display import (
@@ -123,12 +122,7 @@ def resolve_hydrogen_bond_candidates(
     cutoff = float(
         np.nextafter(max(maximum, HYDROGEN_BOND_DONOR_MAX_DISTANCE), math.inf)
     )
-    first, second, distances, offsets = neighbor_list(
-        "ijdS",
-        periodic_neighbor_source(atoms),
-        cutoff=cutoff,
-        self_interaction=False,
-    )
+    first, second, distances, offsets = distance_neighbors(atoms, cutoff)
     is_hydrogen_oxygen = (atoms.numbers[first] == 1) & (atoms.numbers[second] == 8)
     hydrogens, oxygens = first[is_hydrogen_oxygen], second[is_hydrogen_oxygen]
     distances, offsets = distances[is_hydrogen_oxygen], offsets[is_hydrogen_oxygen]
@@ -242,7 +236,8 @@ def instantiate_periodic_hydrogen_bonds(
     if not isinstance(atom_selection, AtomSelectionSettings):
         raise TypeError("周期氢键实例必须使用 AtomSelectionSettings")
 
-    hidden = {item.atom_index for item in atom_selection.hidden_atoms}
+    hidden = atom_selection.hidden_sources
+    hidden_instances = atom_selection.hidden_instances
     overrides = {
         item.atom_index: item.visibility
         for item in atom_selection.hydrogen_bond_overrides
@@ -296,7 +291,7 @@ def instantiate_periodic_hydrogen_bonds(
             hydrogen_key = (candidate.hydrogen, hydrogen_replica)
             acceptor_key = (candidate.acceptor_oxygen, acceptor_replica)
             if any(
-                key not in periodic_display.atom_by_key
+                key in hidden_instances or key not in periodic_display.atom_by_key
                 for key in (donor_key, hydrogen_key, acceptor_key)
             ):
                 continue

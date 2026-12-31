@@ -380,6 +380,7 @@ def render_2d_section(
     include_2d: bool = True,
     measurements: tuple[Measurement, ...] = (),
     refresh_requested: bool = False,
+    manual: bool = False,
 ) -> ExportRecord | None:
     """渲染“2D 扁平化输出”区块，返回与当前预览一致的图像导出记录（可能是失败记录）。"""
     session_state = st.session_state
@@ -393,11 +394,13 @@ def render_2d_section(
             instances=complexity.atom_instance_count,
             artists=complexity.estimated_2d_artist_count,
         ))
+    if manual or complexity.manual_2d_recommended:
         refresh_requested = st.button(
             i18n.text("preview.refresh"), key="meia_refresh_2d_preview", use_container_width=True
         ) or (refresh_requested and status is not PreviewStatus.CURRENT)
 
-    preview_needed = should_render_preview(complexity, status, refresh_requested=refresh_requested)
+    preview_needed = refresh_requested if manual else should_render_preview(
+        complexity, status, refresh_requested=refresh_requested)
     if preview_needed:
         _generate_2d_outputs(
             atoms, output_context, preview_key, state.style.export.format,
@@ -444,8 +447,10 @@ def render_export_downloads(
             file_name=f"{safe_name}{STYLE_JSON_SUFFIX}",
             mime="application/json",
         )
+        if active.trajectory:
+            st.caption(i18n.text("md.snapshot_hint"))
         st.download_button(
-            label=i18n.text("export.download_workspace"),
+            label=i18n.text("md.download_snapshot" if active.trajectory else "export.download_workspace"),
             data=workspace_bytes,
             file_name=f"{safe_name}{WORKSPACE_JSON_SUFFIX}",
             mime="application/json",

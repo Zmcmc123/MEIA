@@ -13,6 +13,7 @@ from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 from ase.neighborlist import neighbor_list
 from matplotlib.colors import is_color_like
+from scipy.spatial import cKDTree
 from .i18n import LocalizedError
 
 # 原子轮廓与化学键共用的默认描边色。
@@ -107,6 +108,42 @@ def periodic_neighbor_source(atoms: Atoms) -> Atoms:
     masked = atoms.copy()
     masked.pbc = [bool(atoms.pbc[index]) and not degenerate[index] for index in range(3)]
     return masked
+
+
+def distance_neighbors(atoms: Atoms, cutoff: float):
+    """Return directed ijdS candidates. Keep ASE for skew and multi-image cells.
+
+    For a nonperiodic XYZ without a box, ASE can put every atom in a single
+    bin. The tree avoids quadratic pair arrays. For diagonal periodic boxes
+    the same query is exact only below half every periodic box length.
+    """
+    atoms = periodic_neighbor_source(atoms)
+    pbc = atoms.pbc
+    cell = atoms.cell.array
+    lengths = np.diag(cell)
+    if (len(atoms) < 64 or (pbc.any() and
+            (np.any(cell != np.diag(lengths)) or np.any(lengths[pbc] <= 2 * cutoff)))):
+        return neighbor_list("ijdS", atoms, cutoff=cutoff, self_interaction=False)
+    xyz = atoms.positions
+    points = xyz.copy()
+    box = None
+    if pbc.any():
+        box = np.where(pbc, lengths, 0.)
+        points[:, pbc] %= lengths[pbc]
+        # Rounding a tiny negative coordinate can produce exactly L.
+        points[:, pbc] %= lengths[pbc]
+    pad = 16 * np.finfo(float).eps * max(1., np.max(np.abs(xyz)), np.max(np.abs(cell)))
+    pairs = cKDTree(points, boxsize=box).query_pairs(cutoff + pad, output_type="ndarray")
+    i, j = pairs.T
+    delta = xyz[j] - xyz[i]
+    offsets = np.zeros_like(delta, dtype=int)
+    if pbc.any():
+        offsets[:, pbc] = -np.rint(delta[:, pbc] / lengths[pbc]).astype(int)
+        delta += offsets @ cell
+    distances = np.sqrt(np.einsum("ij,ij->i", delta, delta))
+    keep = distances < cutoff
+    i, j, distances, offsets = i[keep], j[keep], distances[keep], offsets[keep]
+    return np.r_[i, j], np.r_[j, i], np.tile(distances, 2), np.vstack((offsets, -offsets))
 
 
 def normalize_element_pair(element_a: str, element_b: str) -> ElementPair:
@@ -450,12 +487,7 @@ def resolve_bonds(atoms: Atoms, settings: BondSettings) -> BondResolution:
         return BondResolution((), (), MappingProxyType({}))
 
     cutoff = float(np.nextafter(maximum, math.inf))
-    first, second, distances, offsets = neighbor_list(
-        "ijdS",
-        periodic_neighbor_source(atoms),
-        cutoff=cutoff,
-        self_interaction=False,
-    )
+    first, second, distances, offsets = distance_neighbors(atoms, cutoff)
     overrides = {
         (override.atom_index, override.pair): override.visibility
         for override in settings.atom_overrides

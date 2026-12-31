@@ -1061,6 +1061,47 @@ def test_atom_controls_apply_independent_colors_and_restore_only_3d():
     assert (restored.brightness_3d, restored.depth_fade) == (.97, .24)
 
 
+def test_hide_picked_replicas_clear_and_restore_independently():
+    app, active = _loaded_app(Atoms("Ca", positions=[[1, 1, 1]], cell=[5, 5, 5], pbc=True))
+    state = app.session_state[VISUAL_STATE_KEY]
+    periodic = replace(state.style.cell_periodic, b=PeriodicRange(-1, 1))
+    app.session_state[VISUAL_STATE_KEY] = replace(state, style=replace(state.style, cell_periodic=periodic))
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_type="select_atoms", atom_indices=[0], atom_replicas=[[0, 0, -1, 0], [0, 0, 0, 0]])
+    app.run(timeout=30)
+
+    def submit(label):
+        next(b for b in app.button if b.label == label).click().run(timeout=30)
+        assert not app.exception and not app.error
+        app.run(timeout=30)
+        return app.session_state[VISUAL_STATE_KEY].atom_selection
+
+    def key(field):
+        return atom_selection_draft_widget_key(
+            "meia_atom_selection_" + field, app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY])
+
+    assert len(app.session_state[VISUAL_STATE_KEY].atom_selection.selected_replicas) == 2
+    app.checkbox(key=key("change_visibility")).check()
+    assert len(submit("应用原子操作").hidden_atoms) == 2
+    app.checkbox(key=key("clear")).check()
+    cleared = submit("仅更新选区")
+    assert not cleared.selected_atom_indices and not cleared.selected_replicas
+    picker = next(w for w in app.multiselect if w.label == "选择要恢复的原子或镜像")
+    assert set(picker.options) == {"Ca #1 · 主晶胞 [0, 0, 0]", "Ca #1 · 周期镜像 [0, -1, 0]"}
+    picker.set_value(["Ca #1 · 周期镜像 [0, -1, 0]"])
+    assert submit("恢复选中项").hidden_instances == {(0, (0, 0, 0))}
+    assert not submit("全部恢复").hidden_atoms
+
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_id="evt-2", event_type="select_atoms", atom_indices=[0], atom_replicas=[[0, 0, -1, 0]])
+    app.run(timeout=30)
+    app.checkbox(key=key("change_visibility")).check()
+    assert submit("应用原子操作").hidden_instances == {(0, (0, -1, 0))}
+    restored = submit("全部恢复")
+    assert restored.selected_replicas == ((0, (0, -1, 0)),)
+    assert app.multiselect(key=key("indices")).value == [0]
+
+
 def test_exclude_3d_selection_from_fade_then_clear_and_restore_by_number():
     app, active = _loaded_app()
     app.session_state["meia_3d_viewer"] = _viewer_event(
@@ -1210,3 +1251,140 @@ def test_species_table_and_batch_selection_can_skip_or_apply_atom_operations():
     app.multiselect(key=key("species")).set_value(["NO3-"])
     app.multiselect(key=key("elements")).set_value(["N"])
     assert submit("仅更新选区").selected_atom_indices == (*range(6), *range(10, 14))
+
+
+def test_local_trajectory_snapshot_relink_from_a_fresh_session(monkeypatch, tmp_path):
+    from meia.trajectory import picker
+    from meia.workspace import DOWNLOAD_BYTES_KEY
+
+    selected = tmp_path / "local path.xyz"
+    selected.write_bytes(b"1\nfirst\nH 0 0 0\n1\nnext\nH 1 0 0\n")
+    files = {}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: files.get(key))
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    monkeypatch.setattr(picker, "choose_file", lambda label: selected)
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    app.button(key="meia_choose_trajectory").click().run(timeout=30)
+    assert not app.exception and not app.error
+    original = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert original.trajectory.source == selected
+    data = app.session_state[DOWNLOAD_BYTES_KEY].workspace_bytes
+    files["meia_snapshot_upload"] = _Upload("local.workspace.meia.json", data)
+
+    def button(label):
+        return next(b for b in restored.button if b.label == label)
+
+    restored = _app_test(str(APP_PATH)).run(timeout=30)
+    assert button("确认导入工作状态快照").disabled
+    selected = selected.rename(tmp_path / "moved.xyz")
+    button("重新选择原轨迹文件").click().run(timeout=30)
+    assert not button("确认导入工作状态快照").disabled
+    restored.checkbox(key=app_module.SNAPSHOT_CONFIRM_KEY).check()
+    button("确认导入工作状态快照").click().run(timeout=30)
+    assert not restored.exception and not restored.error
+    linked = restored.session_state[ACTIVE_WORKSPACE_KEY]
+    assert linked.origin == "snapshot" and linked.trajectory.source == selected
+    assert linked.at_frame(1).atoms.positions[0, 0] == 1.
+
+
+def test_lammps_sibling_suggestion_can_be_edited_and_remembered(monkeypatch, tmp_path):
+    from meia.trajectory import picker
+
+    first = tmp_path / "all.lammpstrj"
+    first.write_text("ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n2\nITEM: BOX BOUNDS pp pp pp\n"
+                     "0 10\n0 10\n0 10\nITEM: ATOMS id type x y z\n1 2 1 2 3\n2 1 3 4 5\n")
+    second = tmp_path / "other" / first.name
+    second.parent.mkdir()
+    second.write_bytes(first.read_bytes())
+    (tmp_path / "input.lammps").write_text("pair_coeff * * H O\n")
+    choices = iter([first, second])
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    monkeypatch.setattr(picker, "choose_file", lambda label: next(choices))
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+
+    def choose():
+        app.button(key="meia_choose_trajectory").click().run(timeout=30)
+        assert not app.error and not app.exception
+        return next(i for i in app.text_input if i.label.startswith("类型 "))
+
+    field = choose()
+    assert field.value == "H O"
+    assert any("input.lammps" in c.value for c in app.caption)
+    field.input("C O")
+    next(i for i in app.checkbox if "本次会话" in i.label).check()
+    next(i for i in app.button if i.label == "确认元素映射").click().run(timeout=30)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY].trajectory.mapping == {1: "C", 2: "O"}
+    assert choose().value == "C O"
+
+
+def test_static_structure_analysis_exposes_both_distributions_and_csv():
+    atoms = Atoms("HO", positions=[[0., 0., 0.], [1., 0., 0.]], cell=[10]*3, pbc=True)
+    app, _ = _loaded_app(atoms)
+    menu = next(box for box in app.selectbox if box.label == "分析类型")
+    assert menu.options == ["径向分布函数 RDF", "原子数密度分布"]
+    for mode in ("rdf", "density"):
+        if mode == "density":
+            next(box for box in app.selectbox if box.label == "分析类型").select(mode).run(timeout=30)
+        next(button for button in app.button if button.label == "计算曲线").click().run(timeout=30)
+        assert not app.error and not app.exception
+        traces = [row for chart in app.get("plotly_chart") for row in json.loads(chart.proto.spec)["data"]
+                  if row["type"] == "scatter"]
+        assert len(traces) == 1 and len(traces[0]["x"]) == 100
+        assert traces[0]["name"] == ("H–O" if mode == "rdf" else "全部原子")
+        assert "下载曲线数据 CSV" in [b.label for b in app.get("download_button")]
+
+
+def test_reloaded_trajectory_accepts_surface_apply_and_keeps_frame(monkeypatch, tmp_path):
+    """A running Streamlit tab can outlive the workspace class used to index a trajectory."""
+    from meia import workspace
+    from meia.trajectory import controls
+    from meia.trajectory.readers import CellOptions
+
+    sites = [(x, y, z) for x in (1., 4.) for y in (1., 4.) for z in (3., 6., 9.)]
+    atoms = Atoms("OHH" * len(sites), cell=[6, 6, 18], pbc=True,
+                  positions=[(x + dx, y + dy, z) for x, y, z in sites
+                             for dx, dy in ((0., 0.), (.96, 0.), (-.24, .93))])
+    path = tmp_path / "slab.extxyz"
+    write(path, [atoms, atoms], format="extxyz")
+    monkeypatch.setattr(controls, "local_source", lambda _: path)
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    initial = app.session_state[ACTIVE_WORKSPACE_KEY]
+    options = CellOptions(pbc=(True, True, False))
+    app.session_state[ACTIVE_WORKSPACE_KEY] = initial.at_frame(1, options)
+
+    class ReloadedWorkspace(ActiveWorkspace):
+        pass
+
+    monkeypatch.setattr(workspace, "ActiveWorkspace", ReloadedWorkspace)
+    monkeypatch.setattr(controls, "ActiveWorkspace", ReloadedWorkspace)
+    app.run(timeout=30)
+    app.checkbox(key="meia_surface_show").check()
+    next(b for b in app.button if b.label == "应用曲面设置").click().run(timeout=30)
+    assert not app.exception and not app.error
+    assert app.session_state[VISUAL_STATE_KEY].surface.enabled
+    active = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert active.view_id == initial.view_id and active.frame == 1
+    assert active.cell_options.pbc == (True, True, False)
+    assert app.session_state["meia_md_index"][1] is active.trajectory
+    args = json.loads(app.get("component_instance")[0].proto.json_args)
+    assert args["figure"]["surface"]["faces"] and args["trajectory"]["animatedSurface"]
+
+    # Reload the reader and visual types too. The cached JSON is still valid,
+    # but the Python objects behind it no longer pass isinstance checks.
+    class NewReader(controls.Trajectory):
+        pass
+
+    class NewWorkspace(ReloadedWorkspace):
+        pass
+
+    monkeypatch.setattr(controls, "Trajectory", NewReader)
+    monkeypatch.setattr(workspace, "ActiveWorkspace", NewWorkspace)
+    monkeypatch.setattr(controls, "ActiveWorkspace", NewWorkspace)
+    app.session_state[VISUAL_STATE_KEY] = SimpleNamespace()
+    app.run(timeout=30)
+    assert not app.exception and not app.error
+    recovered = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert isinstance(recovered.trajectory, NewReader)
+    assert recovered.view_id == initial.view_id and recovered.frame == 1
+    assert app.session_state[VISUAL_STATE_KEY].surface.enabled
+    assert any("三角面片" in caption.value for caption in app.caption)

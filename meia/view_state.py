@@ -265,6 +265,7 @@ class AtomSelectionBatchEvent:
     structure_id: str
     view_revision: str
     atom_indices: tuple[int, ...]
+    replicas: tuple[tuple[int, tuple[int, int, int]], ...] = ()
 
 
 def _identity_string(value: object, name: str) -> str:
@@ -381,11 +382,22 @@ def parse_atom_selection_batch_event(
     indices = tuple(raw_indices)
     if indices != tuple(sorted(set(indices))):
         raise ViewerEventError("viewer atom_indices must be canonical")
+    raw_replicas = value.get("atom_replicas", [])
+    sources = set(indices)
+    if not isinstance(raw_replicas, list) or any(
+        not isinstance(row, list) or len(row) != 4 or any(type(n) is not int for n in row)
+        or row[0] not in sources for row in raw_replicas
+    ):
+        raise ViewerEventError("invalid selected atom replicas")
+    replicas = tuple((i, (a, b, c)) for i, a, b, c in raw_replicas)
+    if len(set(replicas)) != len(replicas):
+        raise ViewerEventError("duplicate selected atom replicas")
     return AtomSelectionBatchEvent(
         event_id=event_id,
         structure_id=structure_id,
         view_revision=view_revision,
         atom_indices=indices,
+        replicas=replicas,
     )
 
 

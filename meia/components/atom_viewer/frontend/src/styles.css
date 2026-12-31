@@ -346,3 +346,51 @@ body {
   color: #b54747;
   font-size: 0.9rem;
 }
+
+#md {
+  padding: .65rem .85rem;
+  background: #f8fafc;
+  color: #26374a;
+  color-scheme: light;
+  border: 1px solid #dce3eb;
+  border-radius: .65rem;
+  font-size: .86rem;
+  font-variant-numeric: tabular-nums;
+  accent-color: #166b77;
+}
+.md-line, .md-line label, .md-transport { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
+.md-line { gap:.55rem 1rem; }
+.md-readout { color:#45596a; min-height:1.3rem; }
+#md-counter { color:#105a65; }
+#md-state { margin-left:auto; color:#9a4d17; }
+#md-track { width:100%; margin:.35rem 0 .5rem; cursor:pointer; }
+#md input[type=number], #md select, #md button {
+  font:inherit;
+  color:inherit;
+  background:white;
+  border:1px solid #ced8e0;
+  border-radius:.35rem;
+  padding:.25rem .4rem;
+  height:1.95rem;
+}
+#md input[type=number] { width:6.2rem; }
+#md #md-time { width:7.2rem; }
+#md #md-stride { width:4.2rem; }
+#md button { min-width:2.2rem; cursor:pointer; }
+#md button:hover { border-color:#166b77; }
+#md #md-play { color:white; background:#136975; min-width:5.2rem; border-color:#136975; }
+#md #md-play:hover { background:#0a515c; }
+#md button:disabled { opacity:.55; cursor:wait; }
+.md-options { margin-top:.6rem; padding-top:.55rem; border-top:1px solid #e0e7ef; }
+#md [hidden] { display:none; }
+
+#md-device { margin-top:.45rem; font-size:.75rem; color:#566879; overflow-wrap:anywhere; }
+
+#movie { margin-top:.55rem; border-top:1px solid #dce3eb; padding-top:.5rem; }
+#movie summary { color:#105a65; font-weight:600; cursor:pointer; }
+#movie-help { color:#526577; margin:.45rem 0; font-size:.8rem; }
+#movie-list { width:10rem; font:inherit; padding:.35rem; border-radius:.3rem; border:1px solid #ced8e0; }
+#movie #movie-start { background:#136975; color:white; }
+#movie-status, #movie-download { margin-top:.4rem; overflow-wrap:anywhere; }
+#movie-download { font-weight:600; color:#126b77; }
+#movie-image, #movie-video { max-width:100%; max-height:430px; display:block; margin:.55rem auto; }
