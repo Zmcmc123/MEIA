@@ -1,6 +1,6 @@
 [中文](README.md) | [English](README.en.md)
 
-# MEIA v0.14.0
+# MEIA v0.15.0
 
 **Molecular and Extended-system Illustration Assistant**
 

@@ -1,6 +1,6 @@
 # MEIA Third-Party Notices
 
-This file records third-party software used by or distributed with MEIA 0.14.0. The [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) applies only to copyrightable MEIA material owned by Xiaomei_974. It does not replace, narrow, or relicense any third-party component.
+This file records third-party software used by or distributed with MEIA 0.15.0. The [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) applies only to copyrightable MEIA material owned by Xiaomei_974. It does not replace, narrow, or relicense any third-party component.
 
 ## Python environment dependencies
 
