@@ -2,7 +2,7 @@
 
 # MEIA tutorial · From atomic structures to 2D and 3D figures
 
-Xiaomei_974 & codex · MEIA v0.14.0
+Xiaomei_974 & codex · MEIA v0.15.0
 
 To reproduce the interface figure, download the [gas–liquid close-up workspace](../examples/gas.workspace.meia.json) and open it as described in Section 2. Section 5 shows how to keep CO₂ in full color while fading one water molecule. To start from a raw structure, use `CONTCAR` and compare the two sets of bond rules in Section 7.
 
@@ -42,7 +42,7 @@ The first structure file opens immediately. To replace an existing structure, co
 
 **Open the gas–liquid close-up.** Download the raw JSON from the GitHub file page or use the copy in `examples`.
 
-1. Choose `gas.workspace.meia.json` under **Import Workspace Snapshot (JSON)**. The snapshot includes coordinates, so you can open it without the XYZ file. MEIA v0.14.0 can read this snapshot even if it displays a notice that v0.13.0 created it.
+1. Choose `gas.workspace.meia.json` under **Import Workspace Snapshot (JSON)**. The snapshot includes coordinates, so you can open it without the XYZ file. MEIA v0.15.0 can read this snapshot even if it displays a notice that v0.13.0 created it.
 2. Check the source name `gamma_5L.xyz` and the count of 617 atoms. To keep your current workspace, download a snapshot first as described in Section 10.
 3. Check **I confirm replacing the currently imported structure** and click **Import Workspace Snapshot**. This replaces the structure in the current session and leaves the original file on disk unchanged.
 4. Look for CO₂ above the translucent surface and the water layer below. Sections 3–6 use this snapshot. The atom numbers in those sections refer to this structure only.
