@@ -1061,6 +1061,47 @@ def test_atom_controls_apply_independent_colors_and_restore_only_3d():
     assert (restored.brightness_3d, restored.depth_fade) == (.97, .24)
 
 
+def test_hide_picked_replicas_clear_and_restore_independently():
+    app, active = _loaded_app(Atoms("Ca", positions=[[1, 1, 1]], cell=[5, 5, 5], pbc=True))
+    state = app.session_state[VISUAL_STATE_KEY]
+    periodic = replace(state.style.cell_periodic, b=PeriodicRange(-1, 1))
+    app.session_state[VISUAL_STATE_KEY] = replace(state, style=replace(state.style, cell_periodic=periodic))
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_type="select_atoms", atom_indices=[0], atom_replicas=[[0, 0, -1, 0], [0, 0, 0, 0]])
+    app.run(timeout=30)
+
+    def submit(label):
+        next(b for b in app.button if b.label == label).click().run(timeout=30)
+        assert not app.exception and not app.error
+        app.run(timeout=30)
+        return app.session_state[VISUAL_STATE_KEY].atom_selection
+
+    def key(field):
+        return atom_selection_draft_widget_key(
+            "meia_atom_selection_" + field, app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY])
+
+    assert len(app.session_state[VISUAL_STATE_KEY].atom_selection.selected_replicas) == 2
+    app.checkbox(key=key("change_visibility")).check()
+    assert len(submit("应用原子操作").hidden_atoms) == 2
+    app.checkbox(key=key("clear")).check()
+    cleared = submit("仅更新选区")
+    assert not cleared.selected_atom_indices and not cleared.selected_replicas
+    picker = next(w for w in app.multiselect if w.label == "选择要恢复的原子或镜像")
+    assert set(picker.options) == {"Ca #1 · 主晶胞 [0, 0, 0]", "Ca #1 · 周期镜像 [0, -1, 0]"}
+    picker.set_value(["Ca #1 · 周期镜像 [0, -1, 0]"])
+    assert submit("恢复选中项").hidden_instances == {(0, (0, 0, 0))}
+    assert not submit("全部恢复").hidden_atoms
+
+    app.session_state["meia_3d_viewer"] = _viewer_event(
+        app, active, event_id="evt-2", event_type="select_atoms", atom_indices=[0], atom_replicas=[[0, 0, -1, 0]])
+    app.run(timeout=30)
+    app.checkbox(key=key("change_visibility")).check()
+    assert submit("应用原子操作").hidden_instances == {(0, (0, -1, 0))}
+    restored = submit("全部恢复")
+    assert restored.selected_replicas == ((0, (0, -1, 0)),)
+    assert app.multiselect(key=key("indices")).value == [0]
+
+
 def test_exclude_3d_selection_from_fade_then_clear_and_restore_by_number():
     app, active = _loaded_app()
     app.session_state["meia_3d_viewer"] = _viewer_event(

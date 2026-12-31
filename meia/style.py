@@ -30,7 +30,7 @@ from .bond_rules import (
     normalize_element_pair,
 )
 from .i18n import LocalizedError
-from .periodic_display import CellPeriodicSettings
+from .periodic_display import AtomInstanceKey, CellPeriodicSettings, LatticeShift
 from .view_state import CameraState, rotation_matrix_to_camera
 
 
@@ -831,12 +831,18 @@ def _canonical_bond_overrides(overrides: Iterable[object]) -> tuple[object, ...]
 
 @dataclass(frozen=True, order=True)
 class HiddenAtom:
-    """一个按原始文件顺序定位的隐藏原子。"""
+    """replica 是相对周期整理后基础像的平移。旧快照省略时隐藏全部副本。"""
 
     atom_index: int
     atom_symbol: str
+    replica: LatticeShift | None = None
 
     def __post_init__(self) -> None:
+        if self.replica is not None and (
+            not isinstance(self.replica, tuple) or len(self.replica) != 3
+            or any(type(v) is not int for v in self.replica)
+        ):
+            raise ValueError("周期副本偏移必须是三个整数")
         if (
             isinstance(self.atom_index, bool)
             or not isinstance(self.atom_index, int)
@@ -904,6 +910,16 @@ class AtomSelectionSettings:
     hydrogen_bond_overrides: tuple[AtomHydrogenBondOverride, ...] = ()
     default_color_strength: float = 1.0
     fade_exempt_indices: tuple[int, ...] = ()
+    # 只记录点选过镜像的源编号，未指定的选区默认指向主副本。
+    selected_replicas: tuple[AtomInstanceKey, ...] = ()
+
+    @property
+    def hidden_sources(self) -> frozenset[int]:
+        return frozenset(h.atom_index for h in self.hidden_atoms if h.replica is None)
+
+    @property
+    def hidden_instances(self) -> frozenset[AtomInstanceKey]:
+        return frozenset((h.atom_index, h.replica) for h in self.hidden_atoms if h.replica is not None)
 
     def __post_init__(self) -> None:
         for name in ("selected_atom_indices", "fade_exempt_indices"):
@@ -927,11 +943,22 @@ class AtomSelectionSettings:
         object.__setattr__(
             self, "bond_overrides", _canonical_bond_overrides(self.bond_overrides)
         )
-        object.__setattr__(
-            self,
-            "hidden_atoms",
-            _canonical_indexed_records(self.hidden_atoms, HiddenAtom, "隐藏记录"),
-        )
+        if not all(isinstance(item, HiddenAtom) for item in self.hidden_atoms):
+            raise TypeError("隐藏记录必须由 HiddenAtom 组成")
+        if len(self.hidden_sources) + len(self.hidden_instances) != len(self.hidden_atoms):
+            raise ValueError("原子隐藏记录重复")
+        if self.hidden_sources.intersection(i for i, _ in self.hidden_instances):
+            raise ValueError("同一原子不能同时隐藏全部和指定副本")
+        object.__setattr__(self, "hidden_atoms", tuple(sorted(self.hidden_atoms)))
+        selected = set(self.selected_atom_indices)
+        for index, replica in self.selected_replicas:
+            if (type(index) is not int or index not in selected
+                    or not isinstance(replica, tuple) or len(replica) != 3
+                    or any(type(v) is not int for v in replica)):
+                raise ValueError("选区副本必须包含选中的原子编号和三个整数偏移")
+        if len(set(self.selected_replicas)) != len(self.selected_replicas):
+            raise ValueError("选区副本重复")
+        object.__setattr__(self, "selected_replicas", tuple(sorted(self.selected_replicas)))
         object.__setattr__(
             self,
             "hydrogen_bond_overrides",

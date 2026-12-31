@@ -214,6 +214,10 @@ def create_3d_figure(
         views=interface_views(atoms, render_context),
         viewport=asdict(config.viewport) if config.viewport else None,
     )
+    if config.selected_replicas:
+        webgl["selectedReplicas"] = [[i, *shift] for i, shift in config.selected_replicas]
+    if not webgl_only and any(any(a.replica_translation) for a in visible_instances):
+        webgl["selectionReplicas"] = [list(a.replica_translation) for a in visible_instances]
     if webgl_only:
         webgl.update(points=positions.tolist(), source=source_atom_indices)
     else:
@@ -259,12 +263,8 @@ def create_3d_figure(
         ))
 
         if selected_atom_indices is not None:
-            selected_set = set(highlighted)
-            selected_instance_rows = [
-                index
-                for index, source_index in enumerate(source_atom_indices)
-                if source_index in selected_set
-            ]
+            selected_set = config.selection_keys(highlighted)
+            selected_instance_rows = [r for key, r in row.items() if key in selected_set]
             selection_positions = (
                 positions[selected_instance_rows]
                 if selected_instance_rows

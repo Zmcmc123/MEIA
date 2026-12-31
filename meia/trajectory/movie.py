@@ -70,7 +70,9 @@ class ProjectionSequence:
     def render(self, index, width, height):
         atoms = self.active.at_frame(index).atoms
         topology = build_render_topology(atoms, self.state, playback=True)
-        context = compose_render_context(atoms, self.state, topology, surface_builder=self.surface)
+        context = compose_render_context(
+            atoms, self.state, topology, surface_builder=self.surface, fixed_instances=True,
+        )
         focus = _primary(context, self.tracking.follow)
         viewport = self.viewport if focus is None else replace(self.viewport, origin=focus.tolist(), pan=(0., 0.))
         config = replace(context.config, viewport=viewport, rotation_matrix=self.matrix, dpi=100)

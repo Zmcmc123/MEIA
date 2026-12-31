@@ -43,6 +43,7 @@ from meia.sidebar import (
     load_visual_state,
     render_atom_cell_form,
     render_atom_selection_form,
+    render_hidden_atoms,
     render_bond_form,
     render_cell_periodic_form,
     render_export_form,
@@ -106,6 +107,26 @@ FORM_WIDGET_PREFIXES = (
     "meia_export_form_",
 )
 RESET_WIDGET_KEYS = ("meia_processed_selection_event_id", "meia_pending_atom_selection_indices")
+
+# Streamlit 1.38 的侧栏外层在展开长表单后可能沿用旧的触控板滚动上限。
+# 将滚动交给可收缩的内容区，保留原生惯性；DOM 结构不匹配时沿用默认布局。
+SIDEBAR_SCROLL_STYLE = """
+<style id="meia-sidebar-scroll">
+[data-testid="stSidebarContent"]:has(> [data-testid="stSidebarUserContent"]) {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+}
+[data-testid="stSidebarContent"] > [data-testid="stSidebarHeader"] {
+    flex: none;
+}
+[data-testid="stSidebarContent"] > [data-testid="stSidebarUserContent"] {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+</style>
+"""
 
 
 def _initialize_i18n() -> I18n:
@@ -394,6 +415,7 @@ def _resolve_cached_render_context(active: ActiveWorkspace, state: Visualization
         state,
         _resolve_cached_topology(active, state),
         structure_id=active.structure_id,
+        fixed_instances=active.trajectory is not None,
         surface_builder=lambda atoms, settings: session_surface(active, settings),
     )
 
@@ -581,7 +603,14 @@ def _apply_viewer_event(raw_event, active, visual_state, applied_view, component
             )
             if selection is None:
                 return
-            updated = replace_selected_indices(visual_state.atom_selection, selection.atom_indices, len(active.atoms))
+            current = visual_state.atom_selection
+            retained = context.config.selection_keys()
+            if any(key not in retained and (key not in context.periodic_display.atom_by_key
+                                            or key[0] in context.hidden_atom_indices)
+                   for key in selection.replicas):
+                raise ViewerEventError("selected replica is no longer visible")
+            updated = replace_selected_indices(current, selection.atom_indices, len(active.atoms))
+            updated = replace(updated, selected_replicas=selection.replicas)
             store_visual_state(session_state, replace_atom_selection(visual_state, updated))
             session_state["meia_processed_selection_event_id"] = selection.event_id
             session_state["meia_pending_atom_selection_indices"] = updated.selected_atom_indices
@@ -654,12 +683,26 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
         if active is not None:
             with st.expander(i18n.text("sidebar.selection"), expanded=False):
                 topology = _resolve_cached_topology(active, visual_state)
+
+                def restore_hidden(restored):
+                    commit(replace_atom_selection(load_visual_state(st.session_state), restored))
+                    # “已隐藏”后缀变化会让 Streamlit 重建多选控件，显式保留已确认的选区。
+                    key = atom_selection_draft_widget_key(
+                        "meia_atom_selection_indices", _selection_draft_revision(st.session_state))
+                    st.session_state[key] = list(restored.selected_atom_indices)
+
+                render_hidden_atoms(visual_state.atom_selection, atoms, topology.periodic_display, i18n, restore_hidden)
                 submitted = render_atom_selection_form(
                     visual_state.atom_selection, atoms, topology.bond_resolution.match_counts, i18n,
                     species=topology.species,
                 )
                 if submitted is not None:
-                    selection_changed = submitted.selected_atom_indices != visual_state.atom_selection.selected_atom_indices
+                    previous = visual_state.atom_selection
+                    selection_changed = (submitted.selected_atom_indices != previous.selected_atom_indices
+                                         or submitted.selected_replicas != previous.selected_replicas)
+                    if submitted.hidden_atoms != previous.hidden_atoms:
+                        st.session_state["meia_reset_visibility"] = True
+                        selection_changed = True
                     visual_state = commit(replace_atom_selection(visual_state, submitted))
                     # Refresh the list and consume one-shot operations before another selection.
                     revision = _selection_draft_revision(st.session_state)
@@ -672,7 +715,7 @@ def _render_global_forms(active, visual_state, default_style, i18n: I18n):
                         st.session_state["meia_pending_atom_selection_indices"] = submitted.selected_atom_indices
                         st.rerun()
             if active.trajectory:
-                tracking_controls(active, visual_state, topology.species, i18n)
+                tracking_controls(active, visual_state, topology, i18n)
             surface_state = render_surface_controls(active, visual_state, i18n)
             if surface_state.surface != visual_state.surface:
                 commit(surface_state)
@@ -733,6 +776,11 @@ def _render_structure_notices(render_context, visual_state, i18n: I18n, *, frame
     diagnostic = _periodic_diagnostic_notice(render_context, i18n)
     if diagnostic is not None:
         st.warning(diagnostic)
+    display = render_context.periodic_display
+    if display.extra_image_count:
+        st.caption(i18n.text("periodic.extra_images", count=display.extra_image_count))
+    if display.omitted_forced_bonds:
+        st.warning(i18n.text("periodic.omitted_forced", count=display.omitted_forced_bonds))
     hidden = render_context.hidden_atom_indices
     if not any(i.source_atom_index not in hidden for i in render_context.periodic_display.atom_instances):
         st.caption(i18n.text("structure.no_visible_atoms"))
@@ -838,6 +886,10 @@ def main() -> None:
     )
     i18n = _render_locale_selector(_initialize_i18n())
     _consume_reset_widget_reinitialize(st.session_state)
+    if st.session_state.pop("meia_reset_visibility", False):
+        key = atom_selection_draft_widget_key(
+            "meia_atom_selection_change_visibility", _selection_draft_revision(st.session_state))
+        st.session_state[key] = False
     pending_selection = st.session_state.pop("meia_pending_atom_selection_indices", None)
     if pending_selection is not None:
         revision = _selection_draft_revision(st.session_state)
@@ -898,6 +950,7 @@ def main() -> None:
     visual_state, export_name, download_container, include_3d, include_2d, request = _render_global_forms(
         active, visual_state, default_style, i18n
     )
+    st.sidebar.html(SIDEBAR_SCROLL_STYLE)
     if active is None:
         with st.sidebar:
             st.caption(i18n.text("file.empty_sidebar_help"))

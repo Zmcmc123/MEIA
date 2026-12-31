@@ -16,13 +16,14 @@ from .controls import export_frame
 from .motion import Tracking
 
 
-def tracking_controls(active, state, groups, i18n):
+def tracking_controls(active, state, topology, i18n):
     t = i18n.text
     key = "meia_track_" + active.view_id
     old = st.session_state.get(key, Tracking())
     size = len(active.atoms)
-    choices = sorted(set(SPECIES_TEMPLATES).union((g.key for g in groups), old.species))
-    hidden = {item.atom_index for item in state.atom_selection.hidden_atoms}
+    choices = sorted(set(SPECIES_TEMPLATES).union((g.key for g in topology.species), old.species))
+    hidden = state.atom_selection.hidden_sources
+    instances = state.atom_selection.hidden_instances
     with st.expander(t("motion.title")):
         st.caption(t("motion.help"))
         with st.form(key + "_form"):
@@ -43,7 +44,11 @@ def tracking_controls(active, state, groups, i18n):
                 return
             st.session_state[key] = Tracking(tuple(species), trails, length, follow-1 if follow else None)
         current = st.session_state.get(key, old)
-        if hidden.intersection(current.trails) or current.follow in hidden:
+        tracked = set(current.trails)
+        if current.follow is not None:
+            tracked.add(current.follow)
+        if any(i in hidden or all((i, shift) in instances for shift in topology.periodic_display.replica_translations)
+               for i in tracked):
             st.warning(t("motion.hidden"))
 
 

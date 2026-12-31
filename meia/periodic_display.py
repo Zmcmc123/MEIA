@@ -13,8 +13,10 @@ import numpy as np
 from ase import Atoms
 
 from .bond_rules import (
+    AtomBondOverride,
     DEGENERATE_CELL_LENGTH_ANGSTROM,
     ElementPair,
+    OverrideVisibility,
     ResolvedBond,
     degenerate_pbc_axes,
     normalize_element_pair,
@@ -158,6 +160,8 @@ class PeriodicDisplay:
     bond_instances: tuple[BondDisplayInstance, ...]
     diagnostics: tuple[PeriodicDisplayDiagnostic, ...]
     atom_by_key: Mapping[AtomInstanceKey, AtomDisplayInstance]
+    extra_image_count: int = 0
+    omitted_forced_bonds: int = 0
 
 
 @dataclass(frozen=True)
@@ -756,6 +760,12 @@ def _in_cell_shifts(atoms: Atoms) -> tuple[LatticeShift, ...]:
     return tuple(map(tuple, shifts.tolist()))
 
 
+def primary_cell_offsets(atoms: Atoms, display: PeriodicDisplay) -> tuple[LatticeShift, ...]:
+    """基础像所在晶胞。周期整理后的主副本也可能落在晶胞外。"""
+    return tuple(_subtract_shifts(base, inside) for base, inside in
+                 zip(display.base_image_shifts, _in_cell_shifts(atoms)))
+
+
 def _base_image_shifts(
     atoms: Atoms,
     edges: tuple[_GraphEdge, ...],
@@ -816,7 +826,7 @@ def _base_image_shifts(
     )
 
 
-def _canonical_source_edge(edge: _GraphEdge) -> tuple[int, int, LatticeShift]:
+def _canonical_source_edge(edge: ResolvedBond) -> tuple[int, int, LatticeShift]:
     forward = (edge.i, edge.j, edge.offset)
     reverse = (edge.j, edge.i, negate_shift(edge.offset))
     return min(forward, reverse)
@@ -829,6 +839,111 @@ def _replica_translations(settings: CellPeriodicSettings) -> tuple[LatticeShift,
             range(settings.b.start, settings.b.end),
             range(settings.c.start, settings.c.end),
         )
+    )
+
+
+def _atom_instance(atoms, cell, base_shifts, index, replica) -> AtomDisplayInstance:
+    shift = add_shifts(base_shifts[index], replica)
+    return AtomDisplayInstance(
+        source_atom_index=index,
+        replica_translation=replica,
+        image_shift=shift,
+        position=atoms.positions[index] + np.dot(shift, cell),
+        instance_id=f"atom_{index:04d}__image_{shift_token(shift)}",
+    )
+
+
+def _bond_instance(
+    bond: ResolvedBond, atom_i: AtomDisplayInstance, atom_j: AtomDisplayInstance,
+) -> BondDisplayInstance:
+    source_i, source_j, source_offset = _canonical_source_edge(bond)
+    first, second = sorted((
+        (atom_i.source_atom_index, atom_i.image_shift),
+        (atom_j.source_atom_index, atom_j.image_shift),
+    ))
+    return BondDisplayInstance(
+        source_bond=bond,
+        atom_i_key=(bond.i, atom_i.replica_translation),
+        atom_j_key=(bond.j, atom_j.replica_translation),
+        bond_instance_id=(
+            f"{bond.bond_id}__source_{source_i}_{source_j}"
+            f"_offset_{shift_token(source_offset)}"
+            f"__display_{first[0]}_{shift_token(first[1])}"
+            f"__{second[0]}_{shift_token(second[1])}"
+        ),
+    )
+
+
+def exclude_hidden_instances(
+    display: PeriodicDisplay, hidden: frozenset[AtomInstanceKey],
+) -> PeriodicDisplay:
+    """只裁掉指定显示实例和相连的键，保留缓存的拓扑和基础像。"""
+    if not hidden:
+        return display
+    by_key = {key: atom for key, atom in display.atom_by_key.items() if key not in hidden}
+    return replace(
+        display,
+        atom_instances=tuple(by_key.values()),
+        bond_instances=tuple(b for b in display.bond_instances
+                             if b.atom_i_key not in hidden and b.atom_j_key not in hidden),
+        atom_by_key=MappingProxyType(by_key),
+    )
+
+
+def complete_forced_bonds(
+    atoms: Atoms,
+    display: PeriodicDisplay,
+    visible: Sequence[ResolvedBond],
+    overrides: Sequence[AtomBondOverride],
+    hidden: frozenset[int],
+    hidden_instances: frozenset[AtomInstanceKey] = frozenset(),
+) -> PeriodicDisplay:
+    """只给完全缺失的强制显示键补一个端点，不改周期拓扑或已请求的晶胞。"""
+    anchors = {(o.atom_index, o.pair) for o in overrides if o.visibility is OverrideVisibility.SHOW}
+    if not anchors:
+        return display
+    present = {item.source_bond.bond_id for item in display.bond_instances}
+    missing = [
+        b for b in visible if b.visibility_source == "atom_show" and b.bond_id not in present
+        and b.i not in hidden and b.j not in hidden
+    ]
+    if not missing:
+        return display
+
+    # Prefer the original cell, or the nearest requested replica if it is outside the range.
+    replica = min(display.replica_translations, key=lambda t: sum(x*x for x in t))
+    by_key = dict(display.atom_by_key)
+    extra_atoms = []
+    extra_bonds = []
+    omitted = 0
+    cell = np.asarray(atoms.cell, dtype=float)
+    shifts = display.base_image_shifts
+    for bond in missing:
+        # Keep the endpoint with the saved override in place even after deselection.
+        anchor_i = (bond.i, bond.pair) in anchors
+        anchor, other = (bond.i, bond.j) if anchor_i else (bond.j, bond.i)
+        offset = bond.offset if anchor_i else negate_shift(bond.offset)
+        fixed = by_key[anchor, replica]
+        target = _subtract_shifts(add_shifts(fixed.image_shift, offset), shifts[other])
+        if (anchor, replica) in hidden_instances or (other, target) in hidden_instances:
+            continue
+        image = by_key.get((other, target))
+        if image is None:
+            if len(by_key) >= MAX_PERIODIC_ATOM_INSTANCES:
+                omitted += 1
+                continue
+            image = _atom_instance(atoms, cell, shifts, other, target)
+            by_key[other, target] = image
+            extra_atoms.append(image)
+        atom_i, atom_j = (fixed, image) if anchor_i else (image, fixed)
+        extra_bonds.append(_bond_instance(bond, atom_i, atom_j))
+    return replace(
+        display,
+        atom_instances=display.atom_instances + tuple(extra_atoms),
+        bond_instances=display.bond_instances + tuple(extra_bonds),
+        atom_by_key=MappingProxyType(by_key),
+        extra_image_count=len(extra_atoms),
+        omitted_forced_bonds=omitted,
     )
 
 
@@ -869,23 +984,7 @@ def build_periodic_display(
     atom_by_key: dict[AtomInstanceKey, AtomDisplayInstance] = {}
     for replica_translation in translations:
         for source_atom_index in range(len(atoms)):
-            image_shift = add_shifts(
-                base_shifts[source_atom_index],
-                replica_translation,
-            )
-            position = np.asarray(atoms.positions[source_atom_index], dtype=float) + np.dot(
-                np.asarray(image_shift, dtype=int),
-                cell,
-            )
-            instance = AtomDisplayInstance(
-                source_atom_index=source_atom_index,
-                replica_translation=replica_translation,
-                image_shift=image_shift,
-                position=position,
-                instance_id=(
-                    f"atom_{source_atom_index:04d}__image_{shift_token(image_shift)}"
-                ),
-            )
+            instance = _atom_instance(atoms, cell, base_shifts, source_atom_index, replica_translation)
             key = (source_atom_index, replica_translation)
             atom_instances.append(instance)
             atom_by_key[key] = instance
@@ -913,33 +1012,7 @@ def build_periodic_display(
             if dedupe_key in seen_bonds:
                 continue
             seen_bonds.add(dedupe_key)
-            atom_i = atom_by_key[atom_i_key]
-            atom_j = atom_by_key[atom_j_key]
-            source_i, source_j, source_offset = _canonical_source_edge(edge)
-            displayed_endpoints = tuple(
-                sorted(
-                    (
-                        (atom_i.source_atom_index, atom_i.image_shift),
-                        (atom_j.source_atom_index, atom_j.image_shift),
-                    )
-                )
-            )
-            first_displayed, second_displayed = displayed_endpoints
-            bond_instances.append(
-                BondDisplayInstance(
-                    source_bond=bond,
-                    atom_i_key=atom_i_key,
-                    atom_j_key=atom_j_key,
-                    bond_instance_id=(
-                        f"{bond.bond_id}__source_{source_i}_{source_j}"
-                        f"_offset_{shift_token(source_offset)}"
-                        f"__display_{first_displayed[0]}_"
-                        f"{shift_token(first_displayed[1])}"
-                        f"__{second_displayed[0]}_"
-                        f"{shift_token(second_displayed[1])}"
-                    ),
-                )
-            )
+            bond_instances.append(_bond_instance(bond, atom_by_key[atom_i_key], atom_by_key[atom_j_key]))
 
     return PeriodicDisplay(
         base_image_shifts=base_shifts,

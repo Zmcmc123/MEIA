@@ -306,6 +306,15 @@ def test_periodic_instance_any_hide_wins_over_any_show():
     assert instances[0].visibility_source == "atom_hide"
 
 
+def test_hydrogen_bond_depends_on_the_acceptor_image_only():
+    atoms, _, candidates, display = _periodic_hydrogen_bond_fixture()
+    for replica, expected in [((0, 0, 0), 1), ((-1, 0, 0), 0)]:
+        selection = AtomSelectionSettings(hidden_atoms=(HiddenAtom(2, "O", replica),))
+        bonds = hydrogen_bond_module.instantiate_periodic_hydrogen_bonds(
+            atoms, display, candidates, selection, {})
+        assert len(bonds) == expected
+
+
 def test_periodic_instance_removes_hidden_participant_and_missing_replica():
     """隐藏参与者或范围外受体仍生成虚线时必须失败。"""
     atoms, matched, candidates, display = _periodic_hydrogen_bond_fixture()

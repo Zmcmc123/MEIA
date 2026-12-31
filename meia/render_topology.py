@@ -42,6 +42,8 @@ from .periodic_display import (
     PeriodicDisplay,
     PeriodicRange,
     build_periodic_display,
+    complete_forced_bonds,
+    exclude_hidden_instances,
     normalize_periodic_settings,
 )
 from .view_state import camera_to_rotation_matrix
@@ -259,6 +261,7 @@ def _render_config(
         depth_fade=state.style.atom_cell.depth_fade,
         fade_exempt_indices=frozenset(state.atom_selection.fade_exempt_indices),
         selected_atom_indices=frozenset(state.atom_selection.selected_atom_indices),
+        selected_replicas=state.atom_selection.selected_replicas,
         show_legend=state.style.atom_cell.show_legend,
         atom_color_strengths=color_strengths,
         atom_default_color_strength=state.atom_selection.default_color_strength,
@@ -275,6 +278,7 @@ def compose_render_context(
     *,
     structure_id: str | None = None,
     surface_builder=build_surface,
+    fixed_instances: bool = False,
 ) -> RenderContext:
     """Apply cheap visual state to a validated topology result."""
     if not isinstance(topology, RenderTopology):
@@ -314,6 +318,21 @@ def compose_render_context(
         if bonds.hydrogen_bonds.draw
         else ()
     )
+    hidden = state.atom_selection.hidden_sources
+    hidden_instances = state.atom_selection.hidden_instances
+    # Trajectory buffers have a fixed row per requested replica. Static images
+    # can add endpoint images after hydrogen bonding and species analysis.
+    display = topology.periodic_display
+    if not fixed_instances:
+        display = complete_forced_bonds(
+            atoms, display, topology.bond_resolution.visible, bond_settings.atom_overrides,
+            hidden, hidden_instances,
+        )
+    if hidden_instances:
+        display = exclude_hidden_instances(display, hidden_instances)
+        # Source-level consumers (e.g. camera targets) only skip fully hidden atoms.
+        remaining = {a.source_atom_index for a in display.atom_instances}
+        hidden = hidden.union(i for i, _ in hidden_instances if i not in remaining)
     return RenderContext(
         surface_settings=state.surface,
         water_oxygens=topology.water_oxygens,
@@ -322,10 +341,8 @@ def compose_render_context(
         bond_settings=bond_settings,
         bond_resolution=topology.bond_resolution,
         periodic_topology_bonds=topology.periodic_topology_bonds,
-        periodic_display=topology.periodic_display,
+        periodic_display=display,
         hydrogen_bonds=hydrogen_bonds,
-        hidden_atom_indices=frozenset(
-            item.atom_index for item in state.atom_selection.hidden_atoms
-        ),
+        hidden_atom_indices=hidden,
         lattice_axes=lattice_axes_for(atoms, state.style.cell_periodic),
     )

@@ -27,7 +27,7 @@ from .bond_rules import (BondPairRule, BondSettings, BondStrokeStyle, BondStyle,
 from .i18n import I18n, Locale, LocalizedError
 from .interface_surface import SurfaceSettings, build_surface
 from .periodic_display import (CellPeriodicSettings, PeriodicRange, estimate_periodic_atom_instances,
-                               normalize_periodic_settings)
+                               add_shifts, normalize_periodic_settings, primary_cell_offsets)
 from .species import SpeciesGroup
 from .style import (LIMITS, AtomCellSettings, AtomSelectionSettings, BondModuleSettings, ExportSettings,
                    HydrogenBondSettings, NumericLimit, RadiusMode, SizeProfileSettings,
@@ -687,6 +687,44 @@ def _species_picker(
     return st.multiselect(t("selection.by_species"), list(labels), key=key, format_func=labels.__getitem__)
 
 
+def _replica_label(replica, i18n):
+    if replica is None:
+        return i18n.text("selection.all_replicas")
+    kind = i18n.text("selection.mirror" if any(replica) else "selection.primary")
+    return f"{kind} [{', '.join(map(str, replica))}]"
+
+
+def render_hidden_atoms(current: AtomSelectionSettings, atoms, display, i18n: I18n, on_restore) -> None:
+    """恢复操作独立于选区和原子操作表单，避免重复应用上一次隐藏。"""
+    if not current.hidden_atoms:
+        return
+    t = i18n.text
+    offsets = primary_cell_offsets(atoms, display)
+    records = {}
+    for h in current.hidden_atoms:
+        offset = offsets[h.atom_index]
+        cell = add_shifts(offset, h.replica) if h.replica is not None else None
+        label = f"{h.atom_symbol} #{h.atom_index + 1} · {_replica_label(cell, i18n)}"
+        if h.replica != cell:
+            label += " · " + t("selection.copy_offset", shift=str(list(h.replica)))
+        records[label] = h
+    st.markdown(t("selection.hidden_heading", count=len(records)))
+    st.caption("  ·  ".join(list(records)[:6]) + (" …" if len(records) > 6 else ""))
+    key = "meia_atom_selection_restore_items"
+
+    def restore(all_copies=False):
+        chosen = set(st.session_state[key])
+        remaining = () if all_copies else tuple(h for label, h in records.items() if label not in chosen)
+        st.session_state[key] = []
+        on_restore(replace(current, hidden_atoms=remaining))
+
+    with st.form("meia_atom_selection_restore", clear_on_submit=True):
+        st.multiselect(t("selection.hidden_picker"), list(records), key=key)
+        left, right = st.columns(2)
+        left.form_submit_button(t("selection.restore_picked"), on_click=restore)
+        right.form_submit_button(t("selection.restore_all"), on_click=restore, args=(True,))
+
+
 def render_atom_selection_form(
     current: AtomSelectionSettings,
     atoms: Atoms,
@@ -702,14 +740,25 @@ def render_atom_selection_form(
     counts = Counter(symbols)
     elements = sorted(counts, key=atomic_numbers.__getitem__)
     pairs = tuple(sorted(set(available_pairs)))
-    hidden = {item.atom_index for item in current.hidden_atoms}
+    hidden = current.hidden_sources
+    hidden_instances = current.hidden_instances
+    picked = {}
+    for index, replica in current.selected_replicas:
+        picked.setdefault(index, []).append(replica)
     raw_revision = st.session_state.get(ATOM_SELECTION_DRAFT_REVISION_KEY, 0)
     revision = raw_revision if isinstance(raw_revision, int) and raw_revision >= 0 else 0
     dk = lambda base: atom_selection_draft_widget_key(base, revision)  # noqa: E731
 
     def atom_label(index: int) -> str:
-        suffix = i18n.text("selection.hidden_suffix") if index in hidden else ""
-        return f"{symbols[index]} #{index + 1}{suffix}"
+        label = f"{symbols[index]} #{index + 1}"
+        suffix = i18n.text("selection.hidden_suffix")
+        if index in picked:
+            return label + " · " + " / ".join(
+                i18n.text("selection.copy_offset", shift=str(list(r)))
+                + (suffix if index in hidden or (index, r) in hidden_instances else "")
+                for r in picked[index]
+            )
+        return label + (suffix if index in hidden or (index, (0, 0, 0)) in hidden_instances else "")
 
     large_selection = len(atoms) >= LARGE_SELECTION_THRESHOLD
     page_selected, page_action, active_page = (), "add", None
@@ -785,6 +834,7 @@ def render_atom_selection_form(
                 "selection.fade.summary", count=len(current.fade_exempt_indices),
                 atoms=summary + (" …" if len(current.fade_exempt_indices) > 12 else ""),
             ))
+        st.caption(i18n.text("selection.replica_help"))
         change_visibility = _checkbox(
             i18n.text("selection.change_visibility"), dk("meia_atom_selection_change_visibility"))
         visibility_choice = _choice(
@@ -796,6 +846,8 @@ def render_atom_selection_form(
             i18n.text("selection.hydrogen_rule"), PAIR_VISIBILITY_CODES,
             dk("meia_atom_selection_hydrogen_bond_visibility"), pair_text,
         )
+        if pairs:
+            st.caption(i18n.text("selection.force_help"))
         pair_choices = {
             pair: _choice(i18n.text("selection.bond_rule", pair=f"{pair[0]}–{pair[1]}"),
                           PAIR_VISIBILITY_CODES, dk(f"meia_atom_selection_pair_{pair[0]}_{pair[1]}"),
@@ -832,6 +884,8 @@ def render_atom_selection_form(
 
     def candidate() -> AtomSelectionSettings:
         selected = replace_selected_indices(current, selected_indices(), len(atoms))
+        if replace_selection:
+            selected = replace(selected, selected_replicas=())
         if select_only:
             return selected
         operation = AtomSelectionOperation(

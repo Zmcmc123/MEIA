@@ -1,3 +1,4 @@
+import { highlights } from "./selection-state.mjs"
 // Instanced spheres, split cylinders, and depth-sorted translucent interfaces.
 import {instanceBuffers, surfaceBuffers} from "./scene.mjs"
 
@@ -230,9 +231,7 @@ export function createRenderer(graph, unavailable) {
       }
       spheres = quad
     }
-    const highlights = new Set(selected)
-    for (const index of scene.dynamic ?? []) highlights.add(index)
-    const buffers = instanceBuffers(scene, highlights)
+    const buffers = instanceBuffers(scene, highlights(scene, selected))
     upload(spheres, buffers.balls)
     upload(rods, buffers.rods)
     ordinary = buffers.ordinary

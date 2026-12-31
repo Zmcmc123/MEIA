@@ -2,7 +2,7 @@ import { Streamlit } from "streamlit-component-lib"
 import { cameraApplyButtonState, camerasEqual, makeApplyCameraEvent, normalizeCamera } from "./camera-state.mjs"
 import { cameraFromAxisPreset, normalizeAngleStep, orbitCamera, orbitFromArrow } from "./camera-controls.mjs"
 import { installSelectionTouchGuard, isPrimarySelectionPointer, shouldBlockViewerGesture } from "./selection-interactions.mjs"
-import { addAtomIndices, makeAtomSelectionBatchEvent, normalizeAtomIndices, toggleAtomIndex } from "./selection-state.mjs"
+import { addAtomIndices, makeAtomSelectionBatchEvent, selectionKey, selectionFromPython, highlights, toggleAtomIndex } from "./selection-state.mjs"
 import { SelectionSpatialIndex } from "./selection-spatial-index.mjs"
 import { formatViewerMessage, normalizeViewerLocale, normalizeViewerMessages } from "./viewer-messages.mjs"
 import { loadViewerSessionState, reconcileViewerSessionState, saveViewerSessionState } from "./viewer-session-state.mjs"
@@ -288,7 +288,7 @@ function render(exporting = false, snapshot = null, capture = null) {
   const ctx = target.getContext("2d")
   if (!exporting) historyLines.draw(ctx, view, width, height)
   drawAnnotations(ctx, width, height, draftCamera, axes, scene, projectedAtoms,
-                  new Set(exporting ? [] : [...draftSelectedIndices, ...(scene.dynamic ?? [])]))
+                  exporting ? new Set() : highlights(scene, draftSelectedIndices))
   if ((!exporting && !capture) || activeArgs.export_measurements) {
     const marks = measurements.marks(view, projectedAtoms, width, height, exporting, snapshot)
     drawMeasurementMarks(ctx, marks, width, height)
@@ -454,7 +454,11 @@ function onRender(event) {
     const next = normalizeCamera(args.applied_camera)
     const changed = args.structure_id !== structureId || viewKey(args.view_revision) !== viewKey(viewRevision)
     referenceBounds = player.fit(args.figure.bounds)
-    const selection = normalizeAtomIndices(args.selected_atom_indices ?? [])
+    const replicas = args.trajectory?.replicas ?? args.figure.selectionReplicas
+    if (replicas) {
+      args.figure.selectionKeys = replicas.map((shift, row) => selectionKey(args.figure.source[row], shift))
+    }
+    const selection = selectionFromPython(args.selected_atom_indices ?? [], args.figure.selectedReplicas)
     const confirmed = pendingCameraId && args.applied_event_id === pendingCameraId
       && args.structure_id === structureId && camerasEqual(next, draftCamera)
     if (changed && !confirmed) {
@@ -719,7 +723,7 @@ viewerWrap.addEventListener("pointerup", event => {
     if (atom !== null) {
       draftSelectedIndices = toggleAtomIndex(
         draftSelectedIndices,
-        atom.atomIndex,
+        atom.selectionKey ?? atom.atomIndex,
       )
     }
   } else {

@@ -491,7 +491,15 @@ def _atom_selection(symbols: Sequence[str]) -> _Obj:
                                 check=partial(_check_strengths, symbols=symbols)),
         "bond_overrides": _Arr(f"{_A}bond_overrides", lambda at: _atom_item(at, _bond_override, elements=_element_pair,
                                                                             visibility=_visibility)),
-        "hidden_atoms": _Arr(f"{_A}hidden_atoms", lambda at: _atom_item(at, HiddenAtom)),
+        "hidden_atoms": _Arr(f"{_A}hidden_atoms", lambda at: _atom_item(
+            at, HiddenAtom, replica=lambda label: _Leaf(
+                label, lambda v, name: tuple(_array(v, name)), list, optional=True))),
+        "selected_replicas": _Leaf(
+            f"{_A}selected_replicas",
+            lambda v, name: tuple((i, (a, b, c)) for i, a, b, c in
+                                  (_array(row, name) for row in _array(v, name))),
+            lambda keys: [[i, *shift] for i, shift in keys], optional=True, default=(),
+        ),
         "hydrogen_bond_overrides": _Arr(f"{_A}hydrogen_bond_overrides",
                                         lambda at: _atom_item(at, AtomHydrogenBondOverride, visibility=_visibility)),
     }, make=partial(_selection_settings, symbols=symbols))
@@ -506,6 +514,8 @@ def _selection_mapping(settings: AtomSelectionSettings, symbols: Sequence[str] |
                      for index, strength in enumerate(resolved_color_strengths(settings, len(symbols))) if strength != 1.0]
     mapping = {"selected_indices": list(settings.selected_atom_indices),
                "color_overrides": lists["color_overrides"].dump(settings.color_overrides)}
+    if settings.selected_replicas:
+        mapping["selected_replicas"] = lists["selected_replicas"].dump(settings.selected_replicas)
     if settings.fade_exempt_indices:
         mapping["fade_exempt_indices"] = list(settings.fade_exempt_indices)
     if symbols is None:

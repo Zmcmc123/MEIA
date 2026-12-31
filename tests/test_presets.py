@@ -321,6 +321,19 @@ def test_style_import_rejects_normalized_display_over_instance_limit():
         apply_style_preset(current, imported, atoms)
 
 
+def test_snapshot_preserves_independent_hidden_copies_and_mirror_selection():
+    snapshot = _workspace_snapshot()
+    selection = replace(snapshot.state.atom_selection, selected_replicas=((1, (0, -1, 0)),),
+                        hidden_atoms=(HiddenAtom(0, "C", (0, 0, 0)), HiddenAtom(0, "C", (1, 0, 0))))
+    payload = workspace_snapshot_to_json(replace(snapshot, state=replace(snapshot.state, atom_selection=selection)))
+    assert parse_preset(payload).state.atom_selection == selection
+    for bad in ([0, 1], [0, True, 0], [0, 0, 0], None):
+        data = json.loads(payload)
+        data["atom_selection"]["hidden_atoms"][1]["replica"] = bad
+        with pytest.raises(ValueError):
+            parse_preset(json.dumps(data))
+
+
 def test_workspace_snapshot_round_trip_restores_structure_and_all_atom_state():
     snapshot = _workspace_snapshot()
 

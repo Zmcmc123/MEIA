@@ -112,7 +112,7 @@ export function drawAnnotations(ctx, width, top, camera, axes, scene, projected,
   ctx.clip()
   const marks = new Set(scene.marks)
   for (const p of projected) {
-    const picked = selected.has(p.atomIndex)
+    const picked = selected.has(p.selectionKey ?? p.atomIndex)
     if (!picked && !marks.has(p.row)) continue
     circle(ctx, p.x, p.y, Math.max(5, p.radius + 2.5))
     ctx.strokeStyle = "rgba(255,255,255,.9)"

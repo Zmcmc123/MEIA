@@ -274,7 +274,9 @@ def test_motion_matches_static_periodic_positions_and_bonds(wrap, group):
 
 
 @pytest.mark.parametrize("repeat", [1, 2])
-def test_motion_tracks_boundary_chains_and_visible_replicas(repeat):
+@pytest.mark.parametrize("hide_primary", [False, True])
+def test_motion_tracks_boundary_chains_and_visible_replicas(repeat, hide_primary):
+    from meia.style import HiddenAtom
     from meia.periodic_display import PeriodicRange
     from meia.trajectory.motion import MotionGeometry
     atoms = Atoms("C4", positions=[[8.0, 0, 0], [9.4, 0, 0], [.8, 0, 0], [2.2, 0, 0]],
@@ -283,6 +285,9 @@ def test_motion_tracks_boundary_chains_and_visible_replicas(repeat):
     settings = replace(state.style.cell_periodic, a=PeriodicRange(0, repeat),
                        wrap_into_cell=True, unwrap_bonded_groups=True)
     state = replace(state, style=replace(state.style, cell_periodic=settings))
+    if hide_primary:
+        state = replace(state, atom_selection=replace(
+            state.atom_selection, hidden_atoms=(HiddenAtom(1, "C", (0, 0, 0)),)))
     shifts, edges = MotionGeometry(atoms, state).resolve(atoms)
     ctx = resolve_render_context(atoms, state)
     np.testing.assert_array_equal(shifts, ctx.periodic_display.base_image_shifts)

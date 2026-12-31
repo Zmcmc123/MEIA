@@ -37,9 +37,11 @@ class MotionGeometry:
         self.selected = []
         self.state = state
         self.settings = state.style.cell_periodic
-        self.hidden = {item.atom_index for item in state.atom_selection.hidden_atoms}
+        self.hidden = state.atom_selection.hidden_sources
+        self.hidden_instances = state.atom_selection.hidden_instances
         self.rows = np.full(len(atoms), -1, dtype=int)
-        visible = [i for i in range(len(atoms)) if i not in self.hidden]
+        visible = [i for i in range(len(atoms))
+                   if i not in self.hidden and (i, (0, 0, 0)) not in self.hidden_instances]
         self.rows[visible] = np.arange(len(visible))
         self.simple = not state.atom_selection.bond_overrides and all(
             axis.start == 0 and axis.end == 1 for axis in (self.settings.a, self.settings.b, self.settings.c)
@@ -97,7 +99,8 @@ class MotionGeometry:
         self.selected = selected_members(atoms, topology.periodic_topology_bonds, self.species)
         display = topology.periodic_display
         keys = ((a.source_atom_index, a.replica_translation) for a in display.atom_instances
-                if a.source_atom_index not in self.hidden)
+                if a.source_atom_index not in self.hidden
+                and (a.source_atom_index, a.replica_translation) not in self.hidden_instances)
         rows = {key: row for row, key in enumerate(keys)}
         edges = [(rows[b.atom_i_key], rows[b.atom_j_key]) for b in display.bond_instances
                  if b.source_bond.visible and b.atom_i_key in rows and b.atom_j_key in rows]

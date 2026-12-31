@@ -236,7 +236,8 @@ def instantiate_periodic_hydrogen_bonds(
     if not isinstance(atom_selection, AtomSelectionSettings):
         raise TypeError("周期氢键实例必须使用 AtomSelectionSettings")
 
-    hidden = {item.atom_index for item in atom_selection.hidden_atoms}
+    hidden = atom_selection.hidden_sources
+    hidden_instances = atom_selection.hidden_instances
     overrides = {
         item.atom_index: item.visibility
         for item in atom_selection.hydrogen_bond_overrides
@@ -290,7 +291,7 @@ def instantiate_periodic_hydrogen_bonds(
             hydrogen_key = (candidate.hydrogen, hydrogen_replica)
             acceptor_key = (candidate.acceptor_oxygen, acceptor_replica)
             if any(
-                key not in periodic_display.atom_by_key
+                key in hidden_instances or key not in periodic_display.atom_by_key
                 for key in (donor_key, hydrogen_key, acceptor_key)
             ):
                 continue
