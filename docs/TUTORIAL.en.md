@@ -2,7 +2,7 @@
 
 # MEIA tutorial · From atomic structures to 2D and 3D figures
 
-Xiaomei_974 & codex · MEIA v0.15.0
+Xiaomei_974 & codex · MEIA v0.16.0
 
 To reproduce the interface figure, download the [gas–liquid close-up workspace](../examples/gas.workspace.meia.json) and open it as described in Section 2. Section 5 shows how to keep CO₂ in full color while fading one water molecule. To start from a raw structure, use `CONTCAR` and compare the two sets of bond rules in Section 7.
 
@@ -38,11 +38,17 @@ Open the `Local URL` printed in the terminal, usually `http://localhost:8501`, i
 
 The first structure file opens immediately. To replace an existing structure, compare the filenames and atom counts, check **I confirm replacing the currently imported structure** and click **Import Structure File**. The new structure opens with the default style and an empty selection. If you cancel or the file cannot be read, your current structure, view and selection stay intact.
 
+**Switch between structures.** Use **File → Choose a local structure or trajectory** to open files from different folders. Under **Switch structure file**, select an entry such as `slab-a/POSCAR` or `slab-b/POSCAR` to restore your last edits. Browser uploads and external snapshots usually omit the folder. Enter its name below the menu or leave it blank for `Unspecified/filename`. Duplicate labels get a short identifier.
+
+Confirming a structure or workspace import or switching files saves the current structure, selection, applied view and style to a `.workspace.meia.json` file. Each structure keeps its latest snapshot. Submit forms, pause playback and apply the view before switching. Measurements and unsubmitted changes are excluded. Closing or refreshing the page does not trigger a save. Download any versions you want to keep as described in Section 10.
+
+Direct local desktop sessions show the cache directory below the menu. On macOS it defaults to `~/Library/Caches/MEIA/workspaces`. The cache contains atomic coordinates. You can clear it after closing the app. Remote sessions have separate temporary caches. In a new session, locate the original trajectory to resume playback or restore only the embedded frame.
+
 ![The three file inputs for structures, styles and workspaces beside the 3D preview of CONTCAR](images/tutorial-en/01-file-import-overview.jpg)
 
 **Open the gas–liquid close-up.** Download the raw JSON from the GitHub file page or use the copy in `examples`.
 
-1. Choose `gas.workspace.meia.json` under **Import Workspace Snapshot (JSON)**. The snapshot includes coordinates, so you can open it without the XYZ file. MEIA v0.15.0 can read this snapshot even if it displays a notice that v0.13.0 created it.
+1. Choose `gas.workspace.meia.json` under **Import Workspace Snapshot (JSON)**. The snapshot includes coordinates, so you can open it without the XYZ file. MEIA v0.16.0 can read this snapshot even if it displays a notice that v0.13.0 created it.
 2. Check the source name `gamma_5L.xyz` and the count of 617 atoms. To keep your current workspace, download a snapshot first as described in Section 10.
 3. Check **I confirm replacing the currently imported structure** and click **Import Workspace Snapshot**. This replaces the structure in the current session and leaves the original file on disk unchanged.
 4. Look for CO₂ above the translucent surface and the water layer below. Sections 3–6 use this snapshot. The atom numbers in those sections refer to this structure only.
@@ -63,11 +69,11 @@ The first structure file opens immediately. To replace an existing structure, co
 
 **Wrapping.** Apply the cell and periodic axes first. Wrapping and bonded-group settings take effect immediately. To keep every atom center in the primary cell along periodic directions, enable wrapping, disable bonded grouping and display one cell. With grouping enabled, individual atoms can extend beyond the boundary. Check the active mode under the player.
 
-**Open large trajectories.** On the computer running MEIA, connect via `localhost` or `127.0.0.1`. Select **File → Choose a local trajectory** and pick the file in the desktop dialog. MEIA indexes files directly on disk, including files over 200 MB. No directory setup is needed. Keep the file unchanged while browsing. Direct local sessions fetch frames in the background. The readout above the timeline shows measured FPS. When loading falls behind, playback slows to preserve the chosen stride. Distant seeks may require buffering. Surface statistics, extraction and snapshots refer to the last synchronized frame and update on pause or release. macOS uses the system dialog. Windows and Linux desktops require Tk. For remote use, upload files or ask the administrator to set `MEIA_TRAJECTORY_DIR` to a dedicated directory. Anyone with access to the app can read the listed trajectories.
+**Open large trajectories.** On the computer running MEIA, connect via `localhost` or `127.0.0.1`. Select **File → Choose a local structure or trajectory** and pick the file in the desktop dialog. MEIA indexes files directly on disk, including files over 200 MB. No directory setup is needed. Keep the file unchanged while browsing. Direct local sessions fetch frames in the background. The readout above the timeline shows measured FPS. When loading falls behind, playback slows to preserve the chosen stride. Distant seeks may require buffering. Surface statistics, extraction and snapshots refer to the last synchronized frame and update on pause or release. macOS uses the system dialog. Windows and Linux desktops require Tk. For remote use, upload files or ask the administrator to set `MEIA_TRAJECTORY_DIR` to a dedicated directory. Anyone with access to the app can read the listed trajectories.
 
 **Save and resume.** Pause and apply the desired view. Below the extraction controls, expand **Save style and trajectory workspace** and select **Download trajectory workspace snapshot**. The `.workspace.meia.json` file contains the frame, applied visual settings, type mapping, cell, periodic axes, timestep and playback options. It omits the full trajectory and disk path. Select **File → Import Workspace Snapshot (JSON)**. If the source is unavailable, choose **Locate original trajectory** or upload the original file, then confirm. MEIA checks the contents even when the file has moved or been renamed. A mismatch leaves the workspace unchanged. Select **Restore the embedded frame only** to view a still without the original.
 
-**Animated surface.** For an orthogonal cell periodic along a and b, open **Gas–liquid interface surface**, check **Show surface** and click **Apply surface settings**. During normal playback and scrubbing, the player updates a simplified mesh each frame and shows **Live surface** above the timeline. A frame without a valid surface clears the mesh and displays a notice. **Smooth playback** skips surface calculation and display while playing or scrubbing. Pausing, releasing the slider and exporting still images use the selected quality.
+**Animated surface.** For an orthogonal or skew cell periodic along a and b, open **Gas–liquid interface surface**, check **Show surface** and click **Apply surface settings**. During normal playback and scrubbing, the player updates a simplified mesh each frame and shows **Live surface** above the timeline. A frame without a valid surface clears the mesh and displays a notice. **Smooth playback** skips surface calculation and display while playing or scrubbing. Pausing, releasing the slider and exporting still images use the selected quality.
 
 ### Analyze a structure or trajectory
 
@@ -92,7 +98,7 @@ The 3D view shows shaded spheres with outlines. Each half of a bond takes its co
 | --- | --- |
 | Rotate, pan and zoom | With selection mode off, drag to rotate, Shift-drag or middle-drag to pan, and scroll to zoom |
 | Set a precise direction | Set **Angle Step** and use the arrows, or click `a (100)`, `b (010)` or `c (001)` |
-| Inspect an interface | Click **Gas–liquid** or **Solid–liquid**. MEIA estimates the framing from the water layer and substrate. Each button is available when MEIA detects the corresponding interface |
+| Inspect an interface | Click **Gas–liquid** or **Solid–liquid**. MEIA estimates the framing from the water layer and substrate. Hover over an unavailable button to see why |
 | Return to the whole structure | Click **Full view**, then **Apply Current View** |
 
 **Click Apply Current View to copy orientation, zoom and pan to 2D.** A close-up keeps the entire structure in memory. For large systems, click **Generate/Update 2D Preview** if prompted.
@@ -165,7 +171,7 @@ MEIA uses the distance rules in **Bonds** for pairs marked for periodic unwrappi
 
 ## 6. Adjust the gas–liquid surface
 
-Click **Gas–liquid** for a closer look at the water layer. The camera controls change the framing. Use **Gas–liquid interface surface** in the sidebar to generate the surface. MEIA displays the upper interface along +c within one source cell. This requires a complete orthorhombic cell with periodic a and b directions.
+Click **Gas–liquid** for a closer look at the water layer. The camera controls change the framing. Use **Gas–liquid interface surface** in the sidebar to generate the surface. Use a complete orthogonal or skew cell with periodic a and b directions. MEIA shows one in-plane repeat of the upper surface. It measures height along the normal to the ab plane pointing towards +c. If c is tilted, atoms crossing the c boundary also shift laterally.
 
 ![Gas–liquid surface controls and the smooth number-density isosurface calculated from all water oxygens](images/tutorial-en/07-interface-surface.jpg)
 

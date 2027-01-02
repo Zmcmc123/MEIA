@@ -47,7 +47,7 @@ class MotionGeometry:
             axis.start == 0 and axis.end == 1 for axis in (self.settings.a, self.settings.b, self.settings.c)
         )
         # Include the default cutoffs for pairs that may first appear later.
-        # New matches need the full rule classification, including visibility.
+        # New matches can change the classification of an entire element pair.
         bonds = state.style.bonds
         explicit = {rule.pair: rule for rule in bonds.pair_rules}
         shape = (len(chemical_symbols),) * 2
@@ -72,9 +72,14 @@ class MotionGeometry:
         i, j, d, offsets = distance_neighbors(atoms, self.cutoff)
         z = atoms.numbers
         a, b = z[i], z[j]
-        match = (i <= j) & (d >= self.minimum[a, b]) & (d <= self.maximum[a, b])
-        if np.any(match & (self.generated[a, b] | (i == j))):
+        match = (d >= self.minimum[a, b]) & (d <= self.maximum[a, b])
+        generated = match & self.generated[a, b]
+        threshold = self.state.style.bonds.defaults.long_distance_threshold_angstrom
+        if np.any(match & (i == j)) or np.any(generated & (d <= threshold)):
             return self._full(atoms)
+        # As in _classify_generated_pair_rules, when even the shortest match
+        # is long, the pair is neither drawn nor used for unwrapping/species.
+        match &= (i < j) & ~generated
         i, j, offsets = i[match], j[match], offsets[match]
         shifts = (np.asarray(_in_cell_shifts(atoms)) if self.settings.wrap_into_cell
                   else np.zeros((len(atoms), 3), dtype=int))
@@ -92,7 +97,11 @@ class MotionGeometry:
         visible = self.draw[z[i], z[j]] & (self.rows[i] >= 0) & (self.rows[j] >= 0)
         # Never draw a long line between opposite sides of a wrapped box.
         visible &= np.all(shifts[i] + offsets == shifts[j], axis=1)
-        return shifts, np.column_stack((self.rows[i[visible]], self.rows[j[visible]]))
+        edges = np.column_stack((self.rows[i[visible]], self.rows[j[visible]]))
+        if generated.any():
+            # Preserve the full topology's endpoint order for these frames.
+            edges = edges[np.lexsort((edges[:, 1], edges[:, 0]))]
+        return shifts, edges
 
     def _full(self, atoms):
         topology = build_render_topology(atoms, self.state, playback=True)

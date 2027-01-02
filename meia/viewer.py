@@ -199,6 +199,8 @@ def create_3d_figure(
         positions, radii, atoms.cell.array, config.show_unit_cell,
         surface.vertices if surface is not None and render_context.surface_settings.enabled else None,
     )
+    view_reasons = {}
+    targets = interface_views(atoms, render_context, reasons=view_reasons)
     webgl = dict(
         symbols=symbols, measurementCell=measurement_cell(atoms),
         imageShifts=[list(i.image_shift) for i in visible_instances]
@@ -211,7 +213,7 @@ def create_3d_figure(
         bonds=[], lines=[], marks=[], legend=legend if config.show_legend else [],
         bondRadius=float(radii.mean() * config.bond_width_ratio / 2) if len(radii) else 0.,
         brightness=config.brightness_3d, fade=config.depth_fade, transparent=config.transparent,
-        views=interface_views(atoms, render_context),
+        views=targets, viewReasons=view_reasons,
         viewport=asdict(config.viewport) if config.viewport else None,
     )
     if config.selected_replicas:

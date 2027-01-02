@@ -1,6 +1,6 @@
 [中文](README.md) | [English](README.en.md)
 
-# MEIA v0.15.0
+# MEIA v0.16.0
 
 **Molecular and Extended-system Illustration Assistant**
 
@@ -15,12 +15,13 @@ MEIA is an atomistic-structure visualization application for interactive inspect
 ## Features
 
 - **Import structures** from POSCAR, CONTCAR, CIF, XYZ, LAMMPS data and other formats.
+- **Switch structures** by folder and filename in **File**. MEIA saves the applied workspace before switching and keeps the latest snapshot for each structure.
 - **Play MD trajectories** from CP2K XYZ, EXTXYZ, PDB or LAMMPS text dumps. Track atoms, measure and extract one frame. Try the [synthetic water pair](examples/meia-water-pair.xyz) with its [cell file](examples/meia-water-pair.cell).
 - **Analyze trajectories** with distance, angle, RDF and density plots. Select species dynamically, draw trails and follow atoms. Direct local sessions support 2D and 3D PNG sequences plus MP4, WebM and GIF with FFmpeg. See the [tutorial](docs/TUTORIAL.en.md).
 - **Frame a view** in 3D and apply the same rotation, zoom and pan to 2D.
 - **Style the model** with separate 2D and 3D palettes, adjustable atom sizes, bonds, hydrogen bonds and unit cells.
 - **Highlight selected atoms** by changing their color, hiding neighbors or excluding them from depth fade.
-- **Inspect interfaces** with a gas–liquid surface and close-ups of the gas–liquid and solid–liquid regions.
+- **Inspect interfaces** in orthogonal or skewed cells with a gas–liquid surface and close-ups of the gas–liquid and solid–liquid regions.
 - **Export figures** as PNG, SVG or PDF. Save a workspace or reuse a style for batch rendering.
 
 ## Download the project without Git

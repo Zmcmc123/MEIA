@@ -254,6 +254,31 @@ test("surface vertices and faces stay with their own frame, even across gaps", (
   assert.throws(()=>storeCoordinates(cache,meta,data.slice(0,-1).buffer,2,3),/Invalid coordinate/)
 })
 
+test("cold playback requests a small batch and adapts to delivery time", t => {
+  const {field, tick} = playerHarness(t)
+  let now = 0
+  const sent = [], drawn = []
+  const player = trajectoryPlayer(msg => sent.push(msg), item => drawn.push(item.index), () => {}, () => now)
+  const md = {index:0, token:"A", total:179, ids:[1], replicas:[[0,0,0]], messages:{}, windowSize:327}
+  player.mount("id", md, [0])
+  assert.equal(sent.length,0)
+  field("md-play").onclick()
+  tick(0)
+  assert.deepEqual(sent[0].indices,[1,2,3,4])
+  now = 400
+  const window = {records:sent[0].indices.map(index => ({index,cell:0})), cells:[{axes:null,lines:[]}]}
+  player.receive({md_chunk:{token:"A",request:sent[0].event_id,window},frames:new Float32Array(12).buffer})
+  tick(now)
+  assert.deepEqual(drawn,[1])
+  assert.deepEqual(sent[1].indices,[5,6,7])
+  // A pause with only a few cached frames must not trigger a full batch on resume.
+  field("md-play").onclick()
+  player.mount("id", {...md, index:1, ack:sent.at(-1).event_id}, [0])
+  field("md-play").onclick()
+  tick(now)
+  assert.deepEqual(sent.at(-1).indices,[5,6,7,8])
+})
+
 test("slow windows pace consecutive frames instead of stalling at every batch", t => {
   const {field, tick} = playerHarness(t)
   let now=0, pending, delay

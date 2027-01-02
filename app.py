@@ -64,8 +64,8 @@ from meia.state import (
     replace_selected_indices,
     reset_visual_modules_from_style,
 )
+from meia.trajectory import picker
 from meia.trajectory.controls import cell_controls, extraction_controls, indexed_upload, local_source
-from meia.trajectory.picker import trajectory_picker
 from meia.trajectory.panels import analysis_panel, tracking_controls
 from meia.trajectory.playback import FORWARDED, trajectory_viewer
 from meia.trajectory.readers import FORMATS, CellOptions, Trajectory
@@ -82,10 +82,14 @@ from meia.view_state import (
     update_applied_view,
 )
 from meia.workspace import (DOWNLOAD_BYTES_KEY, ActiveWorkspace, PendingUpload, SnapshotImport, SnapshotImportStatus,
-                            UploadedStructure, confirm_pending_snapshot)
+                            UploadedStructure, confirm_pending_snapshot, stage_snapshot)
+from meia.workspace_cache import WorkspaceCache, cache_filename
 
 
 ACTIVE_WORKSPACE_KEY = "meia_active_workspace"
+WORKSPACE_CACHE_KEY = "meia_workspace_cache"
+SWITCH_KEY = "meia_workspace_switch"
+SWITCH_REQUEST_KEY = "meia_workspace_switch_request"
 UPLOADED_WORKSPACE_KEY = "meia_uploaded_workspace"
 PENDING_UPLOAD_KEY = "meia_pending_structure_upload"
 VISUAL_STRUCTURE_ID_KEY = "meia_visual_state_structure_id"
@@ -166,6 +170,8 @@ def _render_locale_selector(i18n: I18n) -> I18n:
 
 def _read_uploaded_structure(uploaded) -> Atoms:
     """把上传内容写入带原扩展名的临时文件，再交给 ASE 读取。"""
+    if isinstance(uploaded, Path):
+        return read_structure(uploaded)
     with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{uploaded.name}") as tmp:
         tmp.write(uploaded.getvalue())
         tmp_path = tmp.name
@@ -296,12 +302,13 @@ def _active_workspace_from_upload(
         candidate = stored
     else:
         workspace = prepared or ActiveWorkspace.from_upload(_read_uploaded_structure(uploaded), uploaded.name)
-        candidate = UploadedStructure(workspace, payload_sha256)
+        candidate = UploadedStructure(workspace, payload_sha256, uploaded if isinstance(uploaded, Path) else None)
     if current is not None:
         st.session_state[PENDING_UPLOAD_KEY] = PendingUpload(candidate)
         return current, False
     st.session_state[ACTIVE_WORKSPACE_KEY] = candidate.workspace
     st.session_state[UPLOADED_WORKSPACE_KEY] = candidate
+    _workspace_cache(st.session_state).activate(candidate.workspace, path=candidate.local_path)
     return candidate.workspace, True
 
 
@@ -316,6 +323,9 @@ def _offer_upload_restore(active, payload_sha256: str | None, i18n: I18n) -> Non
         or not isinstance(stored, UploadedStructure)
         or stored.payload_sha256 != payload_sha256
     ):
+        return
+    cache = st.session_state.get(WORKSPACE_CACHE_KEY)
+    if cache and cache.directory and (cache.directory / cache_filename(stored.workspace, stored.local_path)).is_file():
         return
     source = stored.workspace.source_name
     if st.button(i18n.text("file.restore_upload", source=source), key="meia_restore_upload"):
@@ -365,11 +375,12 @@ def _render_pending_upload(active: ActiveWorkspace, default_style: StylePreset, 
         return
     try:
         normalize_periodic_settings(candidate.atoms, default_style.style.cell_periodic)
-        _reset_visual_state_for_structure(candidate, default_style, force=True)
+        state = initial_state(candidate.atoms, default_style)
     except (TypeError, ValueError, RuntimeError) as exc:
         st.error(i18n.error_text(exc, "file.structure_read_failed"))
         return
-    st.session_state[ACTIVE_WORKSPACE_KEY] = candidate
+    if not _replace_workspace(st.session_state, candidate, state, i18n, path=upload.local_path):
+        return
     st.session_state[UPLOADED_WORKSPACE_KEY] = upload
     st.session_state.pop(PENDING_UPLOAD_KEY)
     st.session_state[SNAPSHOT_CONFIRM_KEY] = False
@@ -429,27 +440,57 @@ def _adopt_visual_state(session_state, active, state, baseline) -> None:
     _clear_buffered_visual_widgets(session_state)
 
 
-def _snapshot_source(active, reference, i18n):
+def _workspace_cache(session) -> WorkspaceCache:
+    cache = session.get(WORKSPACE_CACHE_KEY)
+    if cache is None:
+        cache = session[WORKSPACE_CACHE_KEY] = WorkspaceCache(desktop=picker.local_desktop())
+    return cache
+
+
+def _replace_workspace(session, active, state, i18n, *, path=None, cache_name=None) -> bool:
+    """候选已通过校验。先保存离开前的已应用状态，写入失败则维持原工作区。"""
+    cache = _workspace_cache(session)
+    previous = session.get(ACTIVE_WORKSPACE_KEY)
+    if previous is not None:
+        try:
+            cache.save(session, previous, load_visual_state(session))
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            st.error(i18n.text("file.cache_save_failed", error=type(exc).__name__))
+            return False
+        if (cache_name is None and active.origin == "snapshot" and not active.trajectory
+                and not previous.trajectory and active.source_name == previous.source_name
+                and active.structure_id == previous.structure_id):
+            cache_name = cache.current
+    cache.activate(active, name=cache_name, path=path)
+    _adopt_visual_state(session, active, state, state.style if active.origin == "snapshot" else None)
+    for key in (APPLIED_MEASUREMENTS_KEY, MEASUREMENT_REFRESH_KEY, MEASUREMENT_REQUEST_KEY,
+                "meia_view_control_token", SWITCH_REQUEST_KEY, *RESET_WIDGET_KEYS):
+        session.pop(key, None)
+    return True
+
+
+def _snapshot_source(active, reference, i18n, *, prefix="meia_relink_"):
     """Use an already authorized source or require the user to select the original again."""
     t = i18n.text
     st.caption(t("md.snapshot_ref", file=reference.source_name, frame=reference.frame + 1, count=reference.count))
-    key = "meia_relink_" + reference.sha256
+    key = prefix + reference.sha256
     if st.checkbox(t("md.frame_only"), key=key + "_still"):
         return True, None
     indexed = st.session_state.get("meia_md_index")
-    for source in (active.trajectory if active else None, indexed[1] if indexed else None):
+    sources = _workspace_cache(st.session_state).trajectories
+    for source in (active.trajectory if active else None, indexed[1] if indexed else None, *sources.values()):
         if reference.matches(source):
             st.caption(t("md.linked", file=source.name))
             return True, source
     st.info(t("md.relink"))
-    file = trajectory_picker(i18n, key, relink=True)
+    file = picker.trajectory_picker(i18n, key, relink=True)
     if file is None:
         file = st.file_uploader(t("md.reupload"), type=[ext[1:] for ext in FORMATS], key=key + "_upload")
     return file is not None, file
 
 
 def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: bool, i18n: I18n,
-                            source=None) -> None:
+                            source=None, cache_name=None) -> None:
     """先完成快照规范化与校验，成功后才同时替换会话状态。"""
     try:
         if confirmed and source is not None and not isinstance(source, Trajectory):
@@ -461,21 +502,74 @@ def _apply_pending_snapshot(session_state, flow: SnapshotImport, *, confirmed: b
     except (PresetError, TypeError, ValueError) as exc:
         st.error(i18n.error_text(exc, "file.snapshot_not_applied"))
         return
+    if not _replace_workspace(session_state, activated, normalized_state, i18n, cache_name=cache_name):
+        return
     if activated.trajectory:
         reference = flow.pending.snapshot.trajectory
         session_state["meia_dt_" + activated.view_id] = reference.timestep_fs
         session_state["meia_playback_" + activated.view_id] = reference.playback
     flow.complete()
-    _adopt_visual_state(session_state, activated, normalized_state, normalized_state.style)
-    session_state.pop(APPLIED_MEASUREMENTS_KEY, None)
-    session_state.pop(MEASUREMENT_REFRESH_KEY, None)
     # 覆盖对象变化时使旧勾选失效，保留已解析文件和用户的取消决定。
     pending = session_state.get(PENDING_UPLOAD_KEY)
     if isinstance(pending, PendingUpload) and not pending.cancelled:
         session_state[PENDING_UPLOAD_KEY] = PendingUpload(pending.upload)
-    session_state["meia_processed_selection_event_id"] = None
     session_state["meia_notice"] = i18n.text("md.snapshot_applied" if activated.trajectory else "file.snapshot_applied")
     st.rerun()
+
+
+def _request_workspace_switch(options):
+    session = st.session_state
+    session[SWITCH_REQUEST_KEY] = options.get(session[SWITCH_KEY])
+
+
+def _render_workspace_switcher(active, i18n):
+    session = st.session_state
+    t = i18n.text
+    cache = _workspace_cache(session)
+    if active is not None and cache.current is None:
+        cache.activate(active)
+    menu = st.empty()
+    if active is not None:
+        # 普通浏览器上传只带文件名。这里只接受显示用的单级目录名。
+        folder_key = "meia_folder_" + cache.current
+        if "/" not in cache.labels[cache.current] or folder_key in session:
+            folder = st.text_input(t("file.folder"), key=folder_key, max_chars=255,
+                                   help=t("file.folder_help")).strip()
+            folder = Path(folder.replace("\\", "/")).name
+            cache.labels[cache.current] = f"{folder}/{active.source_name}" if folder else active.source_name
+    try:
+        entries = cache.entries(t("file.folder_unknown"))
+    except OSError:
+        st.error(t("file.cache_list_failed"))
+        return
+    if not entries:
+        return
+    choice = session.pop(SWITCH_REQUEST_KEY, None)
+    if choice and choice != cache.current:
+        try:
+            snapshot = cache.read(choice)
+        except (OSError, ValueError, TypeError):
+            st.error(t("file.cache_read_failed"))
+        else:
+            reference = snapshot.trajectory
+            source = cache.trajectories.get(choice) if reference else None
+            ready = True
+            target = choice
+            if reference and not reference.matches(source):
+                ready, source = _snapshot_source(active, reference, i18n, prefix="meia_cache_relink_")
+                if source is None:
+                    target = None  # 单帧另存，保留原轨迹快照
+                if not ready and not st.button(t("file.cache_cancel"), key="meia_cancel_switch"):
+                    session[SWITCH_REQUEST_KEY] = choice
+            if ready:
+                session[SNAPSHOT_CONFIRM_KEY] = False
+                _apply_pending_snapshot(session, SnapshotImport(pending=stage_snapshot(snapshot)),
+                                        confirmed=True, i18n=i18n, source=source, cache_name=target)
+    options = {label: name for name, label in entries.items()}
+    session[SWITCH_KEY] = entries.get(cache.current)
+    menu.selectbox(t("file.switch"), list(options), index=None, key=SWITCH_KEY, placeholder=t("file.switch_hint"),
+                   on_change=_request_workspace_switch, args=(options,), help=t("file.switch_help"))
+    st.caption(t("file.cache_path", path=str(cache.directory)) if cache.desktop else t("file.cache_session"))
 
 
 def _periodic_diagnostic_notice(render_context, i18n: I18n | None = None) -> str | None:
@@ -917,7 +1011,8 @@ def main() -> None:
         i18n.text("file.module"), expanded=st.session_state.get(ACTIVE_WORKSPACE_KEY) is None
     )
     with file_module:
-        structure_upload = trajectory_picker(i18n, "meia_choose_trajectory") or st.file_uploader(
+        switcher = st.empty()
+        structure_upload = picker.trajectory_picker(i18n, "meia_choose_trajectory") or st.file_uploader(
             i18n.text("file.upload_structure"), help=i18n.text("file.upload_structure_help"), key="meia_structure_upload"
         )
         try:
@@ -935,10 +1030,12 @@ def main() -> None:
                                                              error_type=type(exc).__name__, detail=str(exc)))
             st.error(i18n.error_text(exc, "file.structure_read_failed"))
             active, replaced_structure = st.session_state.get(ACTIVE_WORKSPACE_KEY), False
-        else:
-            if active is not None:
-                _render_pending_upload(active, default_style, i18n)
-                _offer_upload_restore(active, upload_sha256, i18n)
+            upload_sha256 = None
+        with switcher.container():
+            _render_workspace_switcher(active, i18n)
+        if active is not None:
+            _render_pending_upload(active, default_style, i18n)
+            _offer_upload_restore(active, upload_sha256, i18n)
         if active and active.trajectory and active.trajectory.kind == "dump":
             st.number_input(i18n.text("md.dt"), min_value=0., value=0., format="%.6f",
                             key="meia_dt_" + active.view_id)

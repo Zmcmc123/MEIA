@@ -1,4 +1,4 @@
-"""Pick a trajectory on the local desktop. Never accept server paths from a browser."""
+"""Pick a structure on the local desktop. Never accept server paths from a browser."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import streamlit as st
 from streamlit import runtime
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
+from ..io import SUPPORTED_STRUCTURE_EXTENSIONS, is_supported_structure_filename
 from .readers import FORMATS
 
 
@@ -55,7 +56,7 @@ root = Tk()
 root.withdraw()
 root.attributes("-topmost", True)
 print(filedialog.askopenfilename(parent=root, title=sys.argv[1],
-      filetypes=[("MD", sys.argv[2]), ("*", "*")]))
+      filetypes=[("MEIA", sys.argv[2]), ("*", "*")]))
 root.destroy()
 """
 
@@ -66,15 +67,17 @@ def choose_file(title):
     if sys.platform == "darwin":
         command = ["/usr/bin/osascript", "-e", _MAC_DIALOG, title]
     else:
-        patterns = " ".join("*" + suffix for suffix in FORMATS)
+        patterns = "POSCAR CONTCAR " + " ".join("*" + suffix for suffix in sorted(
+            set(FORMATS) | SUPPORTED_STRUCTURE_EXTENSIONS))
         command = [sys.executable, "-X", "utf8", "-c", _TK_DIALOG, title, patterns]
     result = subprocess.run(command, capture_output=True, encoding="utf-8", check=True, timeout=300)
     name = result.stdout.rstrip("\r\n")
     if not name:
         return None
     path = Path(name)
-    if not path.is_absolute() or path.suffix.lower() not in FORMATS or not path.is_file() or path.is_symlink():
-        raise ValueError("Unsupported trajectory")
+    supported = path.suffix.lower() in FORMATS or is_supported_structure_filename(path.name)
+    if not path.is_absolute() or not supported or not path.is_file() or path.is_symlink():
+        raise ValueError("Unsupported structure")
     return path
 
 
@@ -90,14 +93,16 @@ def trajectory_picker(i18n, key, *, relink=False):
             with st.spinner(t("md.picker_wait")):
                 path = choose_file(label)
             if path is not None:
+                if relink and path.suffix.lower() not in FORMATS:
+                    raise ValueError("Unsupported trajectory")
                 st.session_state[path_key] = path
         except ValueError:
-            st.error(t("md.local_format"))
+            st.error(t("md.local_format" if relink else "file.upload_structure_help"))
         except (OSError, subprocess.SubprocessError):
             st.error(t("md.local_unavailable"))
     selected = st.session_state.get(path_key)
     if selected:
-        st.text(selected.name)
+        st.text(f"{selected.parent.name}/{selected.name}")
         if st.button(t("md.clear_local"), key=key + "_clear"):
             del st.session_state[path_key]
             st.rerun()

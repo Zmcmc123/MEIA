@@ -101,7 +101,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
   let sources, radii, waitingFor
   let source, md, current, playing = false, syncing = false, pending, serial = 0
   let timer, last, failure, dragging = false, reference, fitKey
-  let requestedAt, deliveryMs = 0, startedAt, draws, actualFps
+  let requestedAt, deliveryMs = 0, batchSize, startedAt, draws, actualFps
   const storageKey = "meia.trajectory.v1"
   // Streamlit can replace the iframe after a full-page rerun. Retain only
   // the latest transport settings and camera bounds, never the trajectory.
@@ -234,6 +234,7 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
     if (md.total < 2 || syncing) return
     playing = true
     setBusy(true, fast.checked)
+    batchSize = Math.min(md.windowSize, 64)
     deliveryMs = draws = actualFps = 0
     startedAt = null
     readout()
@@ -244,15 +245,16 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
   function prefetch(starting = false) {
     if (!playing || pending != null) return
     if (coordinates.size === md.total) return
-    const limit = Math.min(md.windowSize,64)
-    const ahead = upcoming(current.index, range(), limit*2)
+    const ahead = upcoming(current.index, range(), batchSize*2)
     const ready = ahead.findIndex(i => !coordinates.has(i))
-    if (ready < 0) return
+    if (ready < 0 || ready > batchSize) return
+    // Start with four frames when cold. On resume, size the first request
+    // to the frames already buffered in the chosen direction and stride.
+    if (starting) batchSize = Math.min(batchSize, Math.max(4, ready))
     // Prefer whole batches. Retain a full window of headroom to absorb
     // variable read times, without evicting frames we still need to draw.
-    if (ready > limit) return
-    request(ahead.slice(ready).filter(i => !coordinates.has(i)).slice(0,limit))
-    return starting && ready < Math.min(limit, Math.ceil(Number(el("fps").value)*.8))
+    request(ahead.slice(ready).filter(i => !coordinates.has(i)).slice(0,batchSize))
+    return starting && ready < Math.min(batchSize, Math.ceil(Number(el("fps").value)*.8))
   }
 
   function tick(now) {
@@ -309,9 +311,11 @@ export function trajectoryPlayer(send, present, setBusy, clock = () => performan
       const count = reply.window.records.length
       // If sustained throughput is below the target, slow the clock evenly.
       // A partial tail, cache hole or one-frame scrub is not a throughput sample.
-      if (playing && count === Math.min(md.windowSize,64)) {
+      if (playing && count === batchSize) {
         const sample = (clock()-requestedAt)/count
         deliveryMs = deliveryMs ? .7*deliveryMs + .3*sample : sample
+        // Aim for about 300 ms of work per request. Grow gradually on fast reads.
+        batchSize = Math.min(md.windowSize, 64, 2*count, Math.max(2, Math.round(300/deliveryMs)))
       }
       cancelAnimationFrame(timer)
       if (dragging) timer = requestAnimationFrame(scrub)

@@ -140,19 +140,9 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
                                  if a.source_atom_index not in context.hidden_atom_indices])
         if controls_key in st.session_state:
             options["playback"] = asdict(st.session_state[controls_key])
-        data = None
         if first or animated != previous:
-            # Only warm a short window for costly ASE readers or long files.
-            count = min(len(source.frames), size)
-            if tracking.species or len(source.frames) > size or source.kind != "xyz" or source.name.lower().endswith(".extxyz"):
-                count = min(count, 32)
-            start = min(active.frame, len(source.frames) - count)
-            try:
-                options["window"], data = window(list(range(start, start + count)))
-            except ValueError:
-                # A malformed future frame must not block loading a valid frame.
-                options["window"], data = window([active.frame])
-            # Keep the channel for movie export even when all frames fit in the first window.
+            # The paused scene already comes from RenderContext. Decode playback
+            # windows only when the player requests them, never on a form rerun.
             reader = replace(active, trajectory=source.fork())
             channel = local_channel(partial(coordinate_window, reader, timestep=timestep,
                                             state=state, smooth=smooth, tracking=tracking),
@@ -160,7 +150,7 @@ def trajectory_viewer(active, state, i18n, change_frame, render_frame):
         if channel is not None:
             options["channel"] = channel.options
         with slot:
-            return atom_viewer(**kwargs, trajectory=options, coordinates=data)
+            return atom_viewer(**kwargs, trajectory=options)
 
     @st.fragment
     def display():

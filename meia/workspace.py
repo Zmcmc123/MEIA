@@ -7,6 +7,7 @@ from datetime import datetime
 from enum import Enum
 from hashlib import sha256
 import json
+from pathlib import Path
 from uuid import uuid4
 
 from ase import Atoms
@@ -213,6 +214,7 @@ class UploadedStructure:
 
     workspace: ActiveWorkspace
     payload_sha256: str
+    local_path: Path | None = None
 
     def matches(self, filename: str, payload_sha256: str) -> bool:
         return self.payload_sha256 == payload_sha256 and self.workspace.source_name == filename
