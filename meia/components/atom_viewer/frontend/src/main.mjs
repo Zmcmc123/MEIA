@@ -508,7 +508,8 @@ function onRender(event) {
     for (const control of presets) {
       const mode = control.dataset.preset
       control.disabled = mode !== "full" && !scene.views[mode]
-      control.title = control.disabled ? text("preset.unavailable") : control.textContent
+      const reason = scene.viewReasons?.[mode] ?? "unavailable"
+      control.title = control.disabled ? text("preset." + reason) : control.textContent
     }
     render()
     setDirtyState()

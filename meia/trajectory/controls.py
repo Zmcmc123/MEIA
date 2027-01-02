@@ -90,8 +90,10 @@ def indexed_upload(file, digest, i18n):
         stored = st.session_state["meia_md_index"] = key, source
     else:
         source = stored[1]
+    # A single XYZ/PDB structure should also reopen from its embedded coordinates
+    # when it was chosen in the desktop dialog.
     if (len(source.frames) == 1 and not source.truncated and source.kind != "dump"
-            and not isinstance(file, Path) and Path(file.name).suffix.lower() != ".extxyz"):
+            and Path(file.name).suffix.lower() != ".extxyz"):
         return True, None
     if source.types and not source.mapping and not _map_elements(source, i18n.text):
         return False, None

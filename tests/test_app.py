@@ -638,6 +638,133 @@ def test_upload_and_snapshot_confirmations_are_independent(monkeypatch):
     assert not remaining.value
 
 
+def test_workspace_cache_isolates_remote_uploads_and_same_name_versions(monkeypatch, tmp_path):
+    from meia.workspace_cache import WorkspaceCache
+
+    monkeypatch.setenv("MEIA_CACHE_DIR", str(tmp_path))
+    cache = WorkspaceCache(desktop=False)
+    other = WorkspaceCache(desktop=False)
+    state = VisualizationState(load_default_style().style)
+    for symbol in ("H", "He"):
+        active = ActiveWorkspace.from_upload(Atoms(symbol), "same.xyz")
+        cache.activate(active)
+        cache.save({}, active, state)
+    entries = cache.entries("Unspecified")
+    assert len(set(entries.values())) == 2
+    assert all(label.startswith("Unspecified/same.xyz · ") for label in entries.values())
+    assert not other.entries("Unspecified") and not list(tmp_path.iterdir())
+    with pytest.raises(ValueError):
+        cache.read("../outside.workspace.meia.json")
+    assert {cache.read(name).structure.symbols for name in entries} == {("H",), ("He",)}
+
+
+def test_workspace_switch_local_folders_and_atomic_overwrite(monkeypatch, tmp_path):
+    from meia.trajectory import picker
+    from meia.presets import parse_preset
+
+    monkeypatch.setenv("MEIA_CACHE_DIR", str(tmp_path / "cache"))
+    paths = [tmp_path / folder / "POSCAR" for folder in ("界面一", "界面二")]
+    for path in paths:
+        path.parent.mkdir()
+        path.write_text("sample\n1.0\n8 0 0\n0 8 0\n0 0 8\nH\n1\nDirect\n0 0 0\n")
+    choices = iter(paths)
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    monkeypatch.setattr(picker, "choose_file", lambda label: next(choices))
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+
+    def choose():
+        app.button(key="meia_choose_trajectory").click().run(timeout=30)
+        assert not app.error and not app.exception
+
+    def switch(label):
+        app.selectbox(key=app_module.SWITCH_KEY).select(label).run(timeout=30)
+        assert not app.exception
+
+    choose()
+    cache = app.session_state[app_module.WORKSPACE_CACHE_KEY]
+    first = cache.directory / cache.current
+    assert not first.exists()
+    app.text_input(key=atom_selection_draft_widget_key(
+        "meia_atom_selection_range", app.session_state[ATOM_SELECTION_DRAFT_REVISION_KEY],
+    )).input("1")
+    next(b for b in app.button if b.label == "仅更新选区").click().run(timeout=30)
+    choose()
+    assert _selected(app) == (0,) and not first.exists()
+    next(c for c in app.checkbox if c.label == "我确认覆盖当前已导入结构").check()
+    next(b for b in app.button if b.label == "确认导入构型文件").click().run(timeout=30)
+    assert not app.error and not app.exception
+    second = cache.directory / cache.current
+    assert second != first and not second.exists()
+    assert str(tmp_path) not in first.read_text()
+    assert parse_preset(first.read_bytes()).state.atom_selection.selected_atom_indices == (0,)
+    assert not _selected(app)
+    assert set(app.selectbox(key=app_module.SWITCH_KEY).options) == {"界面一/POSCAR", "界面二/POSCAR"}
+    switch("界面一/POSCAR")
+    assert not app.error and _selected(app) == (0,) and second.exists()
+    original = first.read_bytes()
+    app.session_state[VISUAL_STATE_KEY] = VisualizationState(load_default_style().style)
+    with monkeypatch.context() as ctx:
+        def fail_replace(*args):
+            raise PermissionError("read-only")
+
+        ctx.setattr("meia.workspace_cache.os.replace", fail_replace)
+        switch("界面二/POSCAR")
+    assert app.error and cache.current == first.name and first.read_bytes() == original
+    assert app.selectbox(key=app_module.SWITCH_KEY).value == "界面一/POSCAR"
+    switch("界面二/POSCAR")
+    assert not app.error and cache.current == second.name
+    assert not parse_preset(first.read_bytes()).state.atom_selection.selected_atom_indices
+    assert set(cache.directory.iterdir()) == {first, second}
+    first.write_bytes(b"broken")
+    switch("界面一/POSCAR")
+    assert app.error and cache.current == second.name
+    first.write_bytes(original)
+    fresh = _app_test(str(APP_PATH)).run(timeout=30)
+    fresh.selectbox(key=app_module.SWITCH_KEY).select("界面一/POSCAR").run(timeout=30)
+    assert not fresh.error and not fresh.exception and _selected(fresh) == (0,)
+
+
+def test_workspace_switch_trajectory_after_snapshot_import(monkeypatch, tmp_path):
+    from meia.trajectory import picker
+    from meia.trajectory.readers import CellOptions
+
+    monkeypatch.setenv("MEIA_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(picker, "local_desktop", lambda: True)
+    files = {"meia_structure_upload": _Upload("pos.xyz", b"1\nfirst\nH 0 0 0\n1\nnext\nH 1 0 0\n")}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: files.get(key))
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    cache = app.session_state[app_module.WORKSPACE_CACHE_KEY]
+    app.text_input(key="meia_folder_" + cache.current).input("run/step2").run(timeout=30)
+    active = app.session_state[ACTIVE_WORKSPACE_KEY]
+    opts = CellOptions(fixed=(10., 0., 0., -1., 10., 0., 0., 0., 12.), pbc=(True, True, False))
+    app.session_state[ACTIVE_WORKSPACE_KEY] = active.at_frame(1, opts)
+    snapshot = build_workspace_snapshot(Atoms("C"), "snap.xyz", VisualizationState(load_default_style().style),
+                                        "snapshot", meia_version)
+    files["meia_snapshot_upload"] = _Upload("test.workspace.meia.json", workspace_snapshot_to_json(snapshot).encode())
+    app.run(timeout=30)
+    app.checkbox(key=app_module.SNAPSHOT_CONFIRM_KEY).check()
+    next(b for b in app.button if b.label == "确认导入工作状态快照").click().run(timeout=30)
+    assert not app.error and not app.exception
+    assert app.session_state[ACTIVE_WORKSPACE_KEY].source_name == "snap.xyz"
+    assert len(list(cache.directory.iterdir())) == 1
+    files.clear()
+    app.run(timeout=30)
+    app.selectbox(key=app_module.SWITCH_KEY).select("step2/pos.xyz").run(timeout=30)
+    assert not app.error and not app.exception
+    restored = app.session_state[ACTIVE_WORKSPACE_KEY]
+    assert restored.frame == 1 and restored.trajectory.token != active.trajectory.token
+    assert restored.atoms.cell[1, 0] == -1. and restored.atoms.pbc.tolist() == [True, True, False]
+    assert len(list(cache.directory.iterdir())) == 2
+    fresh = _app_test(str(APP_PATH)).run(timeout=30)
+    fresh.selectbox(key=app_module.SWITCH_KEY).select("step2/pos.xyz").run(timeout=30)
+    assert not fresh.error and not fresh.exception
+    assert ACTIVE_WORKSPACE_KEY not in fresh.session_state
+    next(c for c in fresh.checkbox if c.label == "仅恢复快照中的静态单帧").check().run(timeout=30)
+    assert not fresh.exception and not fresh.error
+    assert fresh.session_state[ACTIVE_WORKSPACE_KEY].trajectory is None
+    assert fresh.session_state[ACTIVE_WORKSPACE_KEY].atoms.positions[0, 0] == 1.
+
+
 def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tmp_path):
     """应用快照后，上传器仍是同一载荷时不得被覆盖，并提供返回上传构型的入口。"""
     source = tmp_path / "water.xyz"
@@ -675,6 +802,7 @@ def test_snapshot_workspace_can_return_to_the_uploaded_structure(monkeypatch, tm
     assert session_state[PENDING_UPLOAD_KEY].upload.workspace is uploaded
     assert _active_workspace_from_upload(_Upload("water.xyz", payload), digest) == (snapshot_ws, False)
     fake = _ImportBoundaryStreamlit(session_state, {"确认导入构型文件"})
+    session_state[VISUAL_STATE_KEY] = VisualizationState(load_default_style().style)
     monkeypatch.setattr(app_module, "st", fake)
     _render_pending_upload(snapshot_ws, load_default_style(), I18n(Locale.ZH_CN))
     assert session_state[ACTIVE_WORKSPACE_KEY] is uploaded
@@ -1253,10 +1381,43 @@ def test_species_table_and_batch_selection_can_skip_or_apply_atom_operations():
     assert submit("仅更新选区").selected_atom_indices == (*range(6), *range(10, 14))
 
 
+def test_trajectory_cell_and_in_cell_refresh_only_read_the_displayed_frame(monkeypatch):
+    from meia.trajectory.readers import Trajectory
+
+    xyz = b"2\nframe\nO 10.2 1 1\nH 11.16 1 1\n" * 40
+    files = {"meia_structure_upload": _Upload("pos.xyz", xyz)}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: files.get(key))
+    reads = []
+    raw = Trajectory.raw
+
+    def record_read(self, index):
+        reads.append(index)
+        return raw(self, index)
+
+    monkeypatch.setattr(Trajectory, "raw", record_read)
+    app = _app_test(str(APP_PATH)).run(timeout=30)
+    active = app.session_state[ACTIVE_WORKSPACE_KEY]
+    prefix = "meia_basis_" + active.trajectory.token
+    app.session_state[ACTIVE_WORKSPACE_KEY] = active.at_frame(17)
+    reads.clear()
+    files[prefix + "_file"] = _Upload("cell.inp", b"&CELL\n A 10 0 0\n B -0.04 12 0\n C 0 0 14\n&END CELL")
+    app.radio(key=prefix + "_mode").set_value("file").run(timeout=30)
+    next(b for b in app.button if b.label == "应用晶胞与周期方向").click().run(timeout=30)
+    assert app.session_state[ACTIVE_WORKSPACE_KEY].atoms.pbc.all()
+    app.checkbox(key="meia_cell_periodic_wrap_into_cell").check()
+    next(b for b in app.button if b.label == "应用晶胞与周期性设置").click().run(timeout=30)
+    assert not app.exception and not app.error
+    args = json.loads(app.get("component_instance")[0].proto.json_args)
+    assert args["trajectory"]["index"] == 17 and args["trajectory"]["total"] == 40
+    assert args["figure"]["points"][0][0] == pytest.approx(.2)
+    assert set(reads) == {17}
+
+
 def test_local_trajectory_snapshot_relink_from_a_fresh_session(monkeypatch, tmp_path):
     from meia.trajectory import picker
     from meia.workspace import DOWNLOAD_BYTES_KEY
 
+    monkeypatch.setenv("MEIA_CACHE_DIR", str(tmp_path / "cache"))
     selected = tmp_path / "local path.xyz"
     selected.write_bytes(b"1\nfirst\nH 0 0 0\n1\nnext\nH 1 0 0\n")
     files = {}
@@ -1290,6 +1451,7 @@ def test_local_trajectory_snapshot_relink_from_a_fresh_session(monkeypatch, tmp_
 def test_lammps_sibling_suggestion_can_be_edited_and_remembered(monkeypatch, tmp_path):
     from meia.trajectory import picker
 
+    monkeypatch.setenv("MEIA_CACHE_DIR", str(tmp_path / "cache"))
     first = tmp_path / "all.lammpstrj"
     first.write_text("ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n2\nITEM: BOX BOUNDS pp pp pp\n"
                      "0 10\n0 10\n0 10\nITEM: ATOMS id type x y z\n1 2 1 2 3\n2 1 3 4 5\n")

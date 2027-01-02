@@ -225,3 +225,138 @@ def test_trajectory_preview_mesh_follows_surface_by_default_and_is_frame_specifi
     no_layer = replace(animated, surface=replace(animated.surface, group="custom", indices=(0,), threshold=.08))
     meta, _ = coordinate_window(active, [0], 0., state=no_layer)
     assert meta["records"][0]["mesh"] == [0, 0]
+
+
+def skew_slab():
+    # The last water layer crosses the tilted c face. Every O keeps the two H
+    # from the same molecule, including those wrapped through an oblique edge.
+    cell = np.array([[8.4, 0, 0], [3.6, 8.4, 0], [2., -1.1, 14.]])
+    xyz = slab()
+    xyz.positions[xyz.positions[:, 2] < 3, 2] += 14.
+    xyz.positions[:, 0] += xyz.positions[:, 1] * 3.6 / 8.4
+    xyz.cell = cell
+    xyz.wrap()
+    return xyz
+
+
+@pytest.mark.parametrize("periodic_c", [True, False])
+def test_skew_interface_views_use_plane_normal_and_actual_area(periodic_c):
+    from meia.interface_surface import interface_views
+
+    # 27 waters, area 81, thickness 6. The product of edge lengths would fail
+    # the density threshold in this equivalent, highly sheared lattice.
+    a = Atoms(cell=[[9, 0, 0], [63, 9, 0], [5, -3, 24]], pbc=[True, True, periodic_c])
+    for z in (7., 10., 13.):
+        for x in (1., 4., 7.):
+            for y in (1., 4., 7.):
+                a += Atoms("OH2", positions=[[x, y, z], [x+.95, y, z], [x-.2, y+.94, z]])
+    for z in (2., 5.):
+        a += Atoms("Si4", positions=[[x, y, z] for x in (2., 6.) for y in (2., 6.)])
+    a.rotate(37, 'x', rotate_cell=True)
+    ctx = resolve_render_context(a, VisualizationState(style=load_default_style().style))
+    views = interface_views(a, ctx)
+    assert set(views) == {"solid", "gas"}
+    normal = np.cross(a.cell[0], a.cell[1]) / 81
+    for kind, height in (("gas", 13.7), ("solid", 6.)):
+        np.testing.assert_allclose(views[kind]["up"], normal, atol=1e-10)
+        assert np.dot(views[kind]["center"], normal) == pytest.approx(height)
+        assert np.linalg.norm(views[kind]["eye"]) == pytest.approx(1.)
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_skew_density_periodic_edges_and_full_lattice_shifts(preview):
+    atoms = skew_slab()
+    original = atoms.copy()
+    settings = SurfaceSettings(enabled=True, sigma=1.5, svg_detail="original")
+    mesh = build_surface(atoms, settings, preview=preview)
+    assert atoms == original
+    assert mesh.indices == tuple(range(27)) and mesh.coverage == 1
+    assert np.all(np.isfinite(mesh.vertices)) and len(mesh.faces)
+    for vector in atoms.cell.array[:2]:
+        # Opposite boundaries are translated by the actual lattice vectors.
+        xy = mesh.vertices[:, :2] @ np.linalg.inv(atoms.cell.array[:2, :2])
+        col = int(vector[1] != 0)
+        lo = np.isclose(xy[:, col], xy[:, col].min())
+        hi = np.isclose(xy[:, col], xy[:, col].max())
+        np.testing.assert_allclose(mesh.vertices[hi]-vector, mesh.vertices[lo], atol=1e-8)
+    atoms.positions[::3] += atoms.cell[1] - atoms.cell[0]
+    atoms.positions[:8] += atoms.cell[2]
+    shifted = build_surface(atoms, settings, preview=preview)
+    np.testing.assert_allclose(shifted.vertices, mesh.vertices, atol=2e-5)
+    atoms.rotate(57, 'y', rotate_cell=True)
+    raised = build_surface(atoms, replace(settings, offset=1.25), preview=preview)
+    normal = np.cross(*atoms.cell.array[:2])
+    normal /= np.linalg.norm(normal)
+    np.testing.assert_allclose(raised.vertices @ normal, mesh.vertices[:, 2] + 1.25, atol=2e-5)
+
+
+def test_skew_outer_fit_retains_anchors_including_c_image():
+    atoms = skew_slab()
+    surface = build_surface(atoms, SurfaceSettings(enabled=True, mode="fit", group="outer", sigma=1.5))
+    assert set(surface.indices) == set(range(18, 27))
+    for site in atoms.positions[list(surface.indices)]:
+        delta = (surface.vertices - site) @ np.linalg.inv(atoms.cell.array)
+        assert np.min(np.linalg.norm(delta - np.rint(delta), axis=1)) < 1e-6
+
+
+def test_invalid_slab_is_rejected_before_surface_or_water_search():
+    from meia.interface_surface import slab_water_indices
+    atoms = slab()
+    atoms.cell[1] = atoms.cell[0]*2
+    assert not slab_water_indices(atoms)
+    with pytest.raises(LocalizedError, match="cell"):
+        build_surface(atoms, SurfaceSettings(enabled=True))
+
+
+def test_skew_fft_matches_direct_gaussian_sum_over_periodic_images():
+    from itertools import product
+    from meia.interface_surface import _Slab, _smooth_density
+
+    # Use a source exactly on the grid to isolate the metric and c translation
+    # from the interpolation used to deposit arbitrary atom positions.
+    atoms = Atoms(cell=[[8, 0, 0], [-3, 6, 0], [2, 1.5, 7]], pbc=True)
+    slab = _Slab.from_atoms(atoms)
+    grid = np.zeros((28, 27, 32))
+    site = (5, 8, 30)
+    grid[site] = 1.
+    sigma = 1.15
+    steps = slab.lengths / grid.shape
+    rho = _smooth_density(grid, slab, steps, sigma, True)
+    origin = (np.array(site)/grid.shape) @ atoms.cell.array
+    images = origin + np.array(list(product(range(-3, 4), repeat=3))) @ atoms.cell.array
+    for ijk in [(6, 9, 0), (5, 8, 30), (10, 15, 32), (24, 1, 7)]:
+        point = (np.array(ijk)*steps) @ slab.basis
+        r2 = np.sum((images-point)**2, axis=1)
+        expected = np.exp(-r2/(2*sigma**2)).sum() / (2*np.pi*sigma**2)**1.5
+        assert rho[ijk] == pytest.approx(expected, abs=1e-10)
+
+
+def test_unavailable_closeups_report_specific_localized_reasons():
+    from meia.interface_surface import interface_views
+
+    a = skew_slab()
+    state = VisualizationState(style=load_default_style().style)
+    def check(atoms, **expected):
+        context = resolve_render_context(atoms, state)
+        reasons = {}
+        targets = interface_views(atoms, context, reasons=reasons)
+        assert reasons == expected
+        assert set(targets) == {"gas", "solid"} - set(expected)
+        for reason in reasons.values():
+            for locale in Locale:
+                assert I18n(locale).text("viewer.preset." + reason)
+
+    check(a, solid="substrate")
+    check(a[:5], gas="water", solid="water")
+    wall = a + Atoms("Si3", positions=[[1, 1, 2.8], [4, 1, 2.8], [7, 1, 2.8]])
+    check(wall, gas="wall", solid="substrate")
+    a.pbc[0] = False
+    check(a, gas="cell", solid="cell")
+    a.pbc[0] = True
+    bulk = a.copy()
+    # Restore the unwrapped top layer before closing the vacuum gap.
+    bulk.positions[bulk.positions[:, 2] < 3] += bulk.cell[2]
+    bulk.cell[2, 2] = 8.4
+    check(bulk, gas="gap", solid="substrate")
+    a.cell[0] *= 10
+    check(a, gas="sparse", solid="sparse")

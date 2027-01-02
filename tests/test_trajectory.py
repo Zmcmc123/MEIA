@@ -273,6 +273,40 @@ def test_motion_matches_static_periodic_positions_and_bonds(wrap, group):
     assert not len(edges)
 
 
+def test_motion_skips_only_new_pairs_classified_as_long(monkeypatch):
+    from meia.trajectory import motion as playback_motion
+
+    atoms = Atoms("CaSi2OH2", cell=[12]*3, pbc=True, positions=[
+        [0, 1, 1], [5, 1, 1], [5, 6, 1], [6, 6, 6], [6.96, 6, 6], [5.76, 6.93, 6],
+    ])
+    state = initial_state(atoms, load_default_style())
+    motion = playback_motion.MotionGeometry(atoms, state)
+    full = motion._full
+    calls = []
+
+    def unordered_neighbors(frame, cutoff):
+        i, j, d, offsets = distance_neighbors(frame, cutoff)
+        order = np.lexsort((-j, -i))
+        return i[order], j[order], d[order], offsets[order]
+
+    def record_full(frame):
+        calls.append(frame.positions[1, 0])
+        return full(frame)
+
+    monkeypatch.setattr(playback_motion, "distance_neighbors", unordered_neighbors)
+    monkeypatch.setattr(motion, "_full", record_full)
+    # Both distances belong to the same new pair. Its shortest match decides
+    # whether all matches participate in drawing and unwrapping in this frame.
+    atoms.positions[2] = [2.7, 1, 1]
+    for x in (9.4, 10., 9.4):
+        atoms.positions[1, 0] = x
+        shifts, edges = motion.resolve(atoms)
+        expected_shifts, expected_edges = full(atoms)
+        np.testing.assert_array_equal(shifts, expected_shifts)
+        np.testing.assert_array_equal(edges, expected_edges)
+    assert calls == [10.]
+
+
 @pytest.mark.parametrize("repeat", [1, 2])
 @pytest.mark.parametrize("hide_primary", [False, True])
 def test_motion_tracks_boundary_chains_and_visible_replicas(repeat, hide_primary):

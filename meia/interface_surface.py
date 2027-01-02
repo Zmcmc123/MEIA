@@ -73,6 +73,46 @@ class InterfaceSurface(SurfaceMesh):
     max_residual: float | None
 
 
+@dataclass(frozen=True)
+class _Slab:
+    """Coordinates are distances along a, b and the unit normal pointing towards c."""
+    basis: np.ndarray
+    lengths: np.ndarray
+    area: float
+    shear: np.ndarray  # lateral displacement per Å of normal height
+
+    @classmethod
+    def from_atoms(cls, atoms):
+        if not all(atoms.pbc[:2]):
+            return None
+        a, b, c = atoms.cell.array
+        if not np.isfinite(atoms.cell.array).all() or np.linalg.matrix_rank(atoms.cell.array) < 3:
+            return None
+        normal = np.cross(a, b)
+        area = np.linalg.norm(normal)
+        normal /= area
+        if normal @ c < 0:
+            normal = -normal
+        lengths = np.array([np.linalg.norm(a), np.linalg.norm(b), normal @ c])
+        basis = np.array([a / lengths[0], b / lengths[1], normal])
+        shear = np.linalg.solve(basis.T, c)[:2] / lengths[2]
+        shear[np.abs(shear) < 1e-12] = 0.
+        return cls(basis, lengths, area, shear)
+
+    def project(self, positions, periodic):
+        points = positions @ np.linalg.inv(self.basis)
+        top = points[:, 2].max()
+        if periodic:
+            z, top = _unwrap_heights(points[:, 2], self.lengths[2])
+            # Move through the full c vector, including its in-plane displacement.
+            points[:, :2] += (z - points[:, 2])[:, None] * self.shear
+            points[:, 2] = z
+        # Centre one a–b tile over the film, then work along the physical normal.
+        origin = np.median(points[:, 2]) * self.shear
+        points[:, :2] = (points[:, :2] - origin) % self.lengths[:2]
+        return points, top, origin @ self.basis[:2]
+
+
 def _water_indices(atoms):
     cutoff = max(WATER_OXYGEN_HYDROGEN_MAX_DISTANCE, WATER_OXYGEN_CARBON_MAX_DISTANCE)
     i, j, distance, _ = distance_neighbors(atoms, cutoff)
@@ -103,9 +143,9 @@ def _axis(size, preview):
     return np.linspace(0, size, min(129, max(17, math.ceil(size / .16) + 1)))
 
 
-def _density(points, lengths, pbc_z, top, sigma, threshold, preview):
+def _density(points, slab, pbc_z, top, sigma, threshold, preview):
     """Periodic Gaussian convolution of a cloud-in-cell atom number density."""
-    a, b, c = lengths
+    a, b, c = slab.lengths
     x, y = _axis(a, preview), _axis(b, preview)
     bottom = top - c if pbc_z else points[:, 2].min() - 6 * sigma
     if not pbc_z:
@@ -116,7 +156,10 @@ def _density(points, lengths, pbc_z, top, sigma, threshold, preview):
         nz = min(96, max(32, 8 * math.ceil(height / 3.2)))
     shape = np.array((len(x)-1, len(y)-1, nz))
     steps = np.array((a, b, height)) / shape
-    frac = (points - (0, 0, bottom)) / steps
+    local = points - (0, 0, bottom)
+    if pbc_z:
+        local[:, :2] -= local[:, 2, None] * slab.shear
+    frac = local / steps
     base = np.floor(frac).astype(int)
     rem = frac - base
     # Keep the smaller moving grid in single precision through both transforms.
@@ -124,17 +167,7 @@ def _density(points, lengths, pbc_z, top, sigma, threshold, preview):
     for corner in np.ndindex(2, 2, 2):
         weight = np.prod(np.where(corner, rem, 1-rem), axis=1)
         np.add.at(grid, tuple(((base + corner) % shape).T), weight)
-    freq = [np.fft.fftfreq(n, step) for n, step in zip(shape[:2], steps[:2])]
-    freq.append(np.fft.rfftfreq(nz, steps[2]))
-    transform = fft if preview else np.fft
-    fourier = transform.rfftn(grid)
-    for axis, f in enumerate(freq):
-        dims = [1, 1, 1]
-        dims[axis] = len(f)
-        fourier *= np.exp(-2*np.pi**2*sigma**2*f**2).reshape(dims)
-    density = transform.irfftn(fourier, s=tuple(shape), axes=(0, 1, 2)) / np.prod(steps)
-    # Include the upper gas boundary, which is the repeated first grid plane.
-    density = np.concatenate((density, density[:, :, :1]), axis=2)
+    density = _smooth_density(grid, slab, steps, sigma, pbc_z)
     above = density >= threshold
     valid = above.any(axis=2) & ~above[:, :, -1]
     ix, iy = np.nonzero(valid)
@@ -143,6 +176,38 @@ def _density(points, lengths, pbc_z, top, sigma, threshold, preview):
     lower, upper = density[ix, iy, iz], density[ix, iy, iz+1]
     h[ix, iy] = bottom + (iz + (lower-threshold)/(lower-upper))*steps[2]
     return x, y, np.pad(h.T, ((0, 1), (0, 1)), mode="wrap")
+
+
+def _smooth_density(grid, slab, steps, sigma, periodic):
+    """Isotropic Cartesian Gaussian on a fractional FFT grid, sampled along the normal."""
+    nx, ny, nz = grid.shape
+    fx = fft.fftfreq(nx, steps[0])[:, None]
+    fy = fft.rfftfreq(ny, steps[1])[None, :]
+    fz = fft.fftfreq(nz, steps[2])
+    # The inverse plane metric converts lattice frequencies to physical |k|².
+    cos = slab.basis[0] @ slab.basis[1]
+    sin = slab.area / np.prod(slab.lengths[:2])
+    k2 = fx**2 + ((fy - cos * fx) / sin)**2
+    scale = -2 * np.pi**2 * sigma**2
+    spectrum = fft.rfftn(grid, axes=(0, 2, 1))
+    spectrum *= (np.exp(scale * k2) / (np.prod(steps) * sin))[:, :, None]
+    if periodic and np.any(slab.shear):
+        # A tilted c changes both the reciprocal normal frequency and the
+        # in-plane origin of each slice. Keep only one extra 2D filter in memory.
+        shift = fx * slab.shear[0] + fy * slab.shear[1]
+        for i, f in enumerate(fz):
+            spectrum[:, :, i] *= np.exp(scale * (f - shift)**2)
+        planes = fft.ifft(spectrum, axis=2, overwrite_x=True)
+        phase = -2j * np.pi * steps[2] * shift
+        end = fft.irfft2(planes[:, :, 0] * np.exp(phase*nz), s=(nx, ny))
+        for i in range(1, nz):
+            planes[:, :, i] *= np.exp(phase*i)
+        values = fft.irfft2(planes, s=(nx, ny), axes=(0, 1))
+    else:
+        spectrum *= np.exp(scale * fz**2)
+        values = fft.irfftn(spectrum, s=(nx, nz, ny), axes=(0, 2, 1))
+        end = values[:, :, 0]
+    return np.concatenate((values, end[:, :, None]), axis=2)
 
 
 def _sample_height(x, y, z, points):
@@ -155,14 +220,20 @@ def _sample_height(x, y, z, points):
             + (1-u)*v*z[j+1, i] + u*v*z[j+1, i+1])
 
 
-def _kernel(x, y, sites, lengths, length):
-    dx = np.sin((x[:, None]-sites[:, 0]) * np.pi / lengths[0]) * lengths[0] / np.pi
-    dy = np.sin((y[:, None]-sites[:, 1]) * np.pi / lengths[1]) * lengths[1] / np.pi
-    r = np.sqrt(5) / length * np.hypot(dx, dy)
+def _kernel(x, y, sites, slab, length):
+    a, b = slab.lengths[:2]
+    u = (x[:, None]-sites[:, 0]) * np.pi / a
+    v = (y[:, None]-sites[:, 1]) * np.pi / b
+    dx, dy = np.sin(u) * a / np.pi, np.sin(v) * b / np.pi
+    # Periodic chord lengths with the local oblique cross term. The cosine
+    # factors keep the signed cross term continuous at both tile boundaries.
+    cos = slab.basis[0] @ slab.basis[1]
+    d2 = dx**2 + dy**2 + 2*cos*dx*dy*np.cos(u)*np.cos(v)
+    r = np.sqrt(5 * np.maximum(0., d2)) / length
     return (1+r+r*r/3)*np.exp(-r)
 
 
-def _fit(sites, lengths, length, preview):
+def _fit(sites, slab, length, preview):
     # Sites from several liquid layers cannot describe a single interface height.
     if np.diff(np.sort(sites[:, 2])).max(initial=0.0) > FIT_LAYER_GAP:
         raise _error("multilayer")
@@ -176,18 +247,18 @@ def _fit(sites, lengths, length, preview):
     if len(xy) > 512:
         raise _error("fit_limit")
     mean = sites[:, 2].mean()
-    matrix = _kernel(*sites[:, :2].T, sites, lengths, length)
+    matrix = _kernel(*sites[:, :2].T, sites, slab, length)
     try:
         weights = np.linalg.solve(matrix, sites[:, 2]-mean)
     except np.linalg.LinAlgError as exc:
         raise _error("overlap") from exc
-    x = np.union1d(_axis(lengths[0], preview), sites[:, 0])
-    y = np.union1d(_axis(lengths[1], preview), sites[:, 1])
+    x = np.union1d(_axis(slab.lengths[0], preview), sites[:, 0])
+    y = np.union1d(_axis(slab.lengths[1], preview), sites[:, 1])
     if len(x)*len(y) > 100_000:
         raise _error("fit_limit")
     h = np.empty((len(y), len(x)))
     for j, v in enumerate(y):
-        h[j] = mean + _kernel(x, np.full_like(x, v), sites, lengths, length) @ weights
+        h[j] = mean + _kernel(x, np.full_like(x, v), sites, slab, length) @ weights
     residual = np.abs(h[np.searchsorted(y, sites[:, 1]), np.searchsorted(x, sites[:, 0])] - sites[:, 2]).max()
     # Interpolating through the sites alone is not enough: a runaway surface can
     # still pass through them, so heights must stay near the site range.
@@ -202,39 +273,33 @@ def build_surface(atoms, settings, *, preview=False):
     """Compute an upper surface in one source cell. Indices are zero-based."""
     if not (settings.enabled or settings.mark):
         return None
-    lengths = atoms.cell.lengths()
-    if (not all(atoms.pbc[:2]) or min(lengths) <= 0
-            or not np.allclose(atoms.cell.angles(), 90, atol=1e-6)):
+    slab = _Slab.from_atoms(atoms)
+    if slab is None:
         raise _error("cell")
-    basis = np.asarray(atoms.cell) / lengths[:, None]
     indices = np.asarray(settings.indices, dtype=int) if settings.group == "custom" else _water_indices(atoms)
     if not len(indices) or indices.max() >= len(atoms):
         raise _error("empty")
-    points = atoms.positions[indices] @ basis.T
-    points[:, :2] %= lengths[:2]
-    top = float(points[:, 2].max())
-    if atoms.pbc[2]:
-        points[:, 2], top = _unwrap_heights(points[:, 2], lengths[2])
+    points, top, origin = slab.project(atoms.positions[indices], atoms.pbc[2])
     if settings.group == "outer":
-        reference = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold, preview)
+        reference = _density(points, slab, atoms.pbc[2], top, settings.sigma, settings.threshold, preview)
         outer = np.abs(points[:, 2] - _sample_height(*reference, points)) <= OUTER_SURFACE_TOLERANCE
         indices, points = indices[outer], points[outer]
         if not len(points):
             raise _error("empty")
     residual = None
     if settings.mode == "fit":
-        x, y, h, residual = _fit(points, lengths, settings.length, preview)
+        x, y, h, residual = _fit(points, slab, settings.length, preview)
     else:
-        x, y, h = _density(points, lengths, atoms.pbc[2], top, settings.sigma, settings.threshold, preview)
+        x, y, h = _density(points, slab, atoms.pbc[2], top, settings.sigma, settings.threshold, preview)
         h += settings.offset
     mesh = None
     if (preview or settings.svg_detail != "original") and np.isfinite(h).any():
         intervals = 12 if preview else (18 if settings.svg_detail == "editable" else 36)
         sites = points[:, :2] if settings.mode == "fit" else None
-        mesh = _simplified_mesh(x, y, h, basis, intervals, sites)
+        mesh = _simplified_mesh(x, y, h, slab.basis, intervals, sites)
     if mesh is None:
-        mesh = _grid_mesh(x, y, h, basis)
-    return InterfaceSurface(mesh.vertices, mesh.faces, mesh.colors, tuple(map(int, indices)),
+        mesh = _grid_mesh(x, y, h, slab.basis)
+    return InterfaceSurface(mesh.vertices + origin, mesh.faces, mesh.colors, tuple(map(int, indices)),
                             float(np.isfinite(h).mean()), residual)
 
 
@@ -285,58 +350,72 @@ def _grid_mesh(x, y, h, basis):
 
 
 def _shade_mesh(vertices, faces, basis):
+    # Shade in an orthonormal slab frame after restoring the true a–b angle.
+    vertices = vertices @ basis
+    if np.linalg.det(basis) < 0:
+        faces = faces[:, [0, 2, 1]]
     triangles = vertices[faces]
     normals = np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0])
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-25)
-    light = np.clip((normals @ [.34, -.72, .60] - .47) / .25, 0, 1)
+    light_dir = .34*basis[0] - .72*np.cross(basis[2], basis[0]) + .60*basis[2]
+    light = np.clip((normals @ light_dir - .47) / .25, 0, 1)
     dark, pale = np.array([105, 126, 193]), np.array([215, 223, 247])
     colors = (dark + light[:, None]*(pale-dark)) / 255
     used, remap = np.unique(faces.ravel(), return_inverse=True)
-    return SurfaceMesh(vertices[used] @ basis, remap.reshape(-1, 3), colors)
+    return SurfaceMesh(vertices[used], remap.reshape(-1, 3), colors)
 
 
 def slab_water_indices(atoms):
     """Cheap exclusions before doing the same minimum-image O–H test as the surface."""
-    if (not all(atoms.pbc[:2]) or min(atoms.cell.lengths()) <= 0
-            or not np.allclose(atoms.cell.angles(), 90, atol=1e-6)
-            or np.count_nonzero(atoms.numbers == 8) < 6
-            or np.count_nonzero(atoms.numbers == 1) < 12):
+    if (np.count_nonzero(atoms.numbers == 8) < 6
+            or np.count_nonzero(atoms.numbers == 1) < 12
+            or _Slab.from_atoms(atoms) is None):
         return ()
     return tuple(map(int, _water_indices(atoms)))
 
 
-def interface_views(atoms, context):
-    """Camera targets only. Infer a water film along c, never modify its geometry."""
+def interface_views(atoms, context, *, reasons=None):
+    """Estimate camera targets along the slab normal and explain unavailable views."""
+    views = {}
+    if reasons is None:
+        reasons = {}
+
+    def unavailable(reason):
+        for kind in ("gas", "solid"):
+            if kind not in views:
+                reasons[kind] = reason
+        return views
+
+    slab = _Slab.from_atoms(atoms)
+    if slab is None:
+        return unavailable("cell")
     surface = context.surface
     has_surface = surface is not None and len(surface.faces) and context.surface_settings.enabled
     water = [i for i in context.water_oxygens if i not in context.hidden_atom_indices]
-    if not has_surface and len(water) < 6:
-        return {}
-    lengths = atoms.cell.lengths()
-    basis = np.asarray(atoms.cell) / lengths[:, None]
-    normal = basis[2]
-    heights = atoms.positions @ normal
-    views = {}
+    normal = slab.basis[2]
+    period = slab.lengths[2]
 
     def focus(kind, height):
         az, el = (1.77, .064) if kind == "gas" else (1.44, .12)
-        eye = np.array([np.sin(az)*np.cos(el), -np.cos(az)*np.cos(el), np.sin(el)]) @ basis
-        center = np.array([lengths[0]/2, lengths[1]/2, height]) @ basis
+        x = slab.basis[0]
+        eye = np.cos(el)*(np.sin(az)*x - np.cos(az)*np.cross(normal, x)) + np.sin(el)*normal
+        a, b, c = atoms.cell.array
+        center = (a + b)/2 + height/period*c
         views[kind] = dict(center=center.tolist(), eye=eye.tolist(), up=normal.tolist(),
                            span=13.2 if kind == "gas" else 15.5)
 
     if has_surface:
         focus("gas", float(np.median(surface.vertices @ normal)))
     if len(water) < 6:
-        return views
-    period = lengths[2]
+        return unavailable("water")
+    heights = atoms.positions @ normal
     liquid = heights[water]
     if atoms.pbc[2]:
         liquid, _ = _unwrap_heights(liquid, period)
     # Exclude isolated molecules in the vapour. Reject gas-like sparse clouds.
     low, high = np.percentile(liquid, [4, 96])
-    if len(water) / (lengths[0] * lengths[1] * max(2., high-low)) < .009:
-        return views
+    if len(water) / (slab.area * max(2., high-low)) < .009:
+        return unavailable("sparse")
 
     # Repeated substrate elements, not isolated solutes, must border the film.
     support = ~np.isin(atoms.numbers, [1, 2, 6, 7, 8, 9, 10, 17, 18, 36, 54])
@@ -348,12 +427,19 @@ def interface_views(atoms, context):
         contact = solid[(solid >= low - 4) & (solid <= low + 1.5)]
         if len(contact) >= 3 and np.count_nonzero(solid < low - 2) >= 2:
             focus("solid", float((low + np.percentile(contact, 90)) / 2))
+    if "solid" not in views:
+        reasons["solid"] = "substrate"
 
     # The dry side must have a real gap, not a second solid wall or bulk water.
     gap = period - np.ptp(liquid) if atoms.pbc[2] else period - high
     above = heights[support] - high
     if atoms.pbc[2]:
         above %= period
-    if not has_surface and gap >= 4 and np.count_nonzero((above >= 0) & (above < 4)) < 3:
-        focus("gas", float(high + .7))
+    if not has_surface:
+        if gap < 4:
+            reasons["gas"] = "gap"
+        elif np.count_nonzero((above >= 0) & (above < 4)) >= 3:
+            reasons["gas"] = "wall"
+        else:
+            focus("gas", float(high + .7))
     return views

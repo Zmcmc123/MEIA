@@ -1,6 +1,6 @@
 [中文](README.md) | [English](README.en.md)
 
-# MEIA v0.15.0
+# MEIA v0.16.0
 
 **Molecular and Extended-system Illustration Assistant**
 
@@ -15,12 +15,13 @@ MEIA 是用于原子构型交互检查和出版级二维/三维示意图制作�
 ## 功能概览
 
 - **导入构型**　支持 POSCAR、CONTCAR、CIF、XYZ 和 LAMMPS data 等格式。
+- **切换结构**　在“文件”里按所在文件夹和文件名切换。离开前自动保存当前已应用的工作状态，每个结构保留一份最新快照。
 - **播放 MD 轨迹**　载入 CP2K XYZ、EXTXYZ、PDB 或 LAMMPS 文本 dump，追踪原子、测量并提取当前帧。可试用[双水分子演示轨迹](examples/meia-water-pair.xyz)和[配套晶胞](examples/meia-water-pair.cell)。
 - **分析与动画**　绘制距离、角度、RDF 和数密度曲线。动态选择物种、显示轨迹线并跟随原子。本机直连支持二维和三维 PNG 序列，安装 FFmpeg 后可导出 MP4、WebM、GIF。参见[使用教程](docs/TUTORIAL.zh-CN.md)。
 - **调整视角**　在 3D 中旋转、平移和缩放，将相同的取景范围应用到 2D。
 - **调整样式**　独立设置 2D 和 3D 配色，调整原子大小、化学键、氢键和晶胞。
 - **突出重点**　选中原子后，可单独调色、隐藏，或让它们不随远景变淡。
-- **观察界面**　绘制气液界面曲面，切换全景、气液特写和固液特写。
+- **观察界面**　在正交或斜晶胞中绘制气液界面曲面，切换全景、气液特写和固液特写。
 - **导出与复用**　导出 PNG、SVG 或 PDF，保存工作快照，或用同一套风格批量出图。
 
 ## 下载项目
